@@ -1,0 +1,77 @@
+{
+  "app": "planar_magnetics_studio",
+  "settings_version": 3,
+  "app_version": "7.6.0",
+  "coil": {
+    "core": "ER23/3.6/13",
+    "material": "3F36_simple",
+    "gap_mm": "0.30",
+    "adhesive_um": "0",
+    "margins": {
+      "pcb2core_din": 0.15,
+      "pcb2core_dout": 0.15,
+      "pcb2core_a": 0.15,
+      "pcb2core_bd": 0.15,
+      "pcb2core_c": 0.15,
+      "slot_radius_mm": null,
+      "cu2pcb_in": 0.3,
+      "cu2pcb_out": 0.3,
+      "cu2cu": 0.6,
+      "via_area_dia": 2.3,
+      "via_drill_mm": 0.5,
+      "via_plating_um": 35.0,
+      "vias_per_site": 4,
+      "cu2core_z": 0.2,
+      "r_fillet_outer": null,
+      "r_round_inner": null,
+      "pcb2core_use_global": true,
+      "pcb2core_global": 0.15,
+      "conformal_coated": false
+    },
+    "show_core": true,
+    "show_pcb": true,
+    "annotate": true
+  },
+  "winding": {
+    "kind": "Inductor",
+    "axis_mode": "fit",
+    "chirality": "CW",
+    "windings": [
+      {
+        "name": "P1",
+        "turns": 3,
+        "parallel": 2
+      }
+    ]
+  },
+  "stack": {
+    "cu_weight": "2 oz",
+    "diel_value": "5",
+    "diel_unit": "mil",
+    "diel_material": "Polyimide",
+    "pcb_placement": {
+      "mode": "centered",
+      "height_mm": null
+    },
+    "default_f_khz": "350",
+    "default_temp_C": "25",
+    "er": "3.4",
+    "tan_d": "0.002",
+    "layers": [
+      "P1",
+      "P1",
+      "P1",
+      "P1",
+      "P1",
+      "P1"
+    ],
+    "layer_turns": [
+      1,
+      1,
+      2,
+      2,
+      3,
+      3
+    ]
+  }
+}
