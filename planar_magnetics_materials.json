@@ -1,0 +1,627 @@
+{
+ "schema": "planar_magnetics_materials",
+ "schema_version": 1,
+ "conventions": {
+  "model_naming": "one entry per MODEL of a material: <grade>_simple uses mu_i only (linear, no loss unless core_loss.modeled). Later models of the same grade (<grade>_BH with a bh_curve dataset, <grade>_u_vs_f with a mu_vs_f dataset) coexist as separate entries; base_material links them all to the vendor grade named in the cores file, which is what the per-core material dropdown filters on.",
+  "core_loss": "A populated Ferroxcube piecewise model uses the W/m3 formula and temperature terms specified in that record. Generic modeled=true coefficients use Pv[kW/m3] = Cm * f[Hz]^x * B[T]^y. When coefficients are unavailable, loss_reference_points (f_kHz, B_mT, T_C, Pv_kW_m3) are fitted in log space at one reference temperature. Without coefficients or points, core loss is unavailable.",
+  "stubs": "entries with mu_i.value = null are placeholders awaiting datasheet values; the app skips them when populating dropdowns. Fill and they appear.",
+  "datasets": "bh_curve: list of [H_A_m, B_mT] pairs. mu_vs_f: list of [f_kHz, mu_real, mu_imag] triplets. Both null until a *_BH / *_u_vs_f model is created."
+ },
+ "materials": [
+  {
+   "name": "3C95_simple",
+   "base_material": "3C95",
+   "model": "simple",
+   "vendor": "Ferroxcube",
+   "source": "Ferroxcube 3C95 data sheet, 2015 October 02 (supersedes September 2008)",
+   "mu_i": {
+    "value": 3000,
+    "tol_pct": 20,
+    "T_C": 25,
+    "conditions": "<=10 kHz, 0.25 mT"
+   },
+   "mu_a": {
+    "value": 5000,
+    "T_C": 100,
+    "conditions": "25 kHz, 200 mT",
+    "note": "amplitude permeability; well above mu_i, so an UNGAPPED design biased to high flux sees more inductance than the mu_i chain predicts. Irrelevant once a ground gap dominates the reluctance."
+   },
+   "core_loss": {
+    "modeled": true,
+    "model": "ferroxcube_piecewise",
+    "Pv_formula": "Cm*f^x*B^y*(Ct2*T^2 - Ct1*T + Ct)  [W/m3, f Hz, B T, T degC]",
+    "source": "Ferroxcube 'Steinmetz coefficients' workbook (FXCStainmetzCoefficients.xls, last revised 2019-12-19). Pv[W/m3] = Cm*f^x*B^y*(Ct2*T^2 - Ct1*T + Ct), f in Hz, B in TESLA, T in degrees C; divide by 1000 for kW/m3 (= mW/cm3). Verified against the workbook's own computed cells to 1e-6 relative and against the 3C95 material datasheet (305 vs 290 kW/m3 typical at 100 kHz/200 mT/100 C, +5%).",
+    "f_tabulated_Hz": [
+     20000.0,
+     400001.0
+    ],
+    "bands": [
+     {
+      "f_min_Hz": 20000.0,
+      "f_max_Hz": 150000.0,
+      "Cm": 92.1664345263209,
+      "x": 1.045,
+      "y": 2.44,
+      "Ct2": 4.61615221123512e-05,
+      "Ct1": 0.00793978180332441,
+      "Ct": 1.33236295920893
+     },
+     {
+      "f_min_Hz": 150000.0,
+      "f_max_Hz": 300000.0,
+      "Cm": 0.00747061809845703,
+      "x": 1.955,
+      "y": 3.07,
+      "Ct2": 6.05769230769231e-05,
+      "Ct1": 0.0126,
+      "Ct": 1.65423076923077
+     },
+     {
+      "f_min_Hz": 300000.0,
+      "f_max_Hz": 400001.0,
+      "Cm": 0.000786960124969482,
+      "x": 2.055,
+      "y": 2.535,
+      "Ct2": 9.54995276745385e-05,
+      "Ct1": 0.00977915163387275,
+      "Ct": 1.02291988664189
+     }
+    ],
+    "note": "Tabulated only to 400 kHz. The temperature polynomial is normalised to ~1.0 at 100 C and is the flat-loss evidence for this material: x1.192 at 20 C, x1.022 at 60 C, x1.044 at 120 C - shallower than 3C97 (x1.270 at 20 C).",
+    "T_valid_C": [
+     20,
+     120
+    ],
+    "T_valid_note": "the temperature polynomial is fitted over the workbook's 20-120 C sweep. Outside that it is an EXTRAPOLATION - which matters directly for space cold-start: at -40 C the polynomial returns x1.57 relative to 100 C, and that number is not backed by Ferroxcube data."
+   },
+   "loss_reference_points": [
+    {
+     "f_kHz": 100,
+     "B_mT": 200,
+     "T_C": 100,
+     "Pv_kW_m3": 290
+    }
+   ],
+   "loss_at_25C_kW_m3": {
+    "f_kHz": 100,
+    "B_mT": 200,
+    "Pv_kW_m3": 350,
+    "note": "kept OUT of loss_reference_points on purpose: the 3C95 calculation uses temperature-dependent piecewise coefficients. Recorded here because the 350 -> 290 kW/m3 fall from 25 to 100 C is the flat-loss-vs-temperature behaviour this material is chosen for (cf. Fig.5)."
+   },
+   "bulk_conductivity_S_m": 0.2,
+   "resistivity_ohm_m": 5,
+   "density_kg_m3": 4800,
+   "B_sat_mT": {
+    "25C": 530,
+    "100C": 410,
+    "at_H_A_m": 1200,
+    "conditions": "10 kHz"
+   },
+   "f_range_kHz": {
+    "min": 100,
+    "max": 500,
+    "note": "datasheet states power-transformer use up to 0.5 MHz; min is the lowest frequency plotted in the Pv curves (Fig.4), not a hard limit - the material is described as low-to-medium frequency."
+   },
+   "T_curie_C": 215,
+   "loss_factor_DF": 8e-06,
+   "alpha_F_per_K": {
+    "-40_to_25C": 1e-06,
+    "-10_to_55C": 1.5e-06,
+    "0_to_25C": 1.5e-06,
+    "25_to_55C": 1.5e-06,
+    "tol": "+/-2e-6 K^-1",
+    "conditions": "<=10 kHz, 0.25 mT"
+   },
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "datasets_available": "datasheet figures not yet digitised: Fig.1 mu_i vs T, Fig.2 B-H loops (25/100 C), Fig.3 mu_a vs B, Fig.4 Pv vs B at 100/200/400 kHz, Fig.5 Pv vs T, Fig.6 complex permeability vs f. Fig.2 feeds a 3C95_BH model and Fig.6 a 3C95_u_vs_f model.",
+   "notes": "Low-to-medium frequency power material, low losses across 25-100 C; targeted at broad-temperature applications. High mu_i (3000) and the flat loss-vs-temperature behaviour are the reasons to prefer it here.",
+   "loss_reference_points_core_set": {
+    "source": "Ferroxcube ER23/3.6/13 product specification 2020-02-28 (MAX, per set)",
+    "points": [
+     {
+      "f_kHz": 100,
+      "B_mT": 200,
+      "T_C": 100,
+      "W_per_set": 0.64,
+      "Pv_kW_m3": 478
+     },
+     {
+      "f_kHz": 100,
+      "B_mT": 200,
+      "T_C": 25,
+      "W_per_set": 0.7,
+      "Pv_kW_m3": 522
+     }
+    ],
+    "note": "core-spec MAXIMUM loss, ~1.5-1.65x the material datasheet TYPICAL values held in loss_reference_points. Kept separate so the Steinmetz fit stays on typical values; use these for worst-case thermal margin. Converted with Ve = 1340 mm3. Still a single (f,B) point, so it fixes neither exponent."
+   }
+  },
+  {
+   "name": "3C97_simple",
+   "base_material": "3C97",
+   "model": "simple",
+   "vendor": "Ferroxcube",
+   "source": "Ferroxcube 3C97 material specification, 2018 August 09 (supersedes June 2013)",
+   "mu_i": {
+    "value": 3000,
+    "tol_pct": 25,
+    "T_C": 25,
+    "conditions": "10 kHz, 0.25 mT",
+    "note": "same nominal mu_i as 3C95 but wider tolerance (25% vs 20%)"
+   },
+   "mu_a": {
+    "value": 5000,
+    "T_C": 25,
+    "conditions": "25 kHz, 200 mT",
+    "note": "amplitude permeability - NOTE quoted at 25 C, unlike the 3C95 figure which is at 100 C; not directly comparable. Same ungapped caveat: irrelevant once a ground gap dominates the reluctance."
+   },
+   "core_loss": {
+    "modeled": true,
+    "model": "ferroxcube_piecewise",
+    "Pv_formula": "Cm*f^x*B^y*(Ct2*T^2 - Ct1*T + Ct)  [W/m3, f Hz, B T, T degC]",
+    "source": "Ferroxcube 'Steinmetz coefficients' workbook (FXCStainmetzCoefficients.xls, last revised 2019-12-19). Pv[W/m3] = Cm*f^x*B^y*(Ct2*T^2 - Ct1*T + Ct), f in Hz, B in TESLA, T in degrees C; divide by 1000 for kW/m3 (= mW/cm3). Verified against the 3C97 material datasheet (2018-08-09) reference points: workbook gives 305 vs 320 kW/m3 typical at 100 kHz/200 mT/60 C (-5%) and 345 vs 380 at 140 C (-9%, and 140 C is an extrapolation of the 20-120 C temperature fit).",
+    "f_tabulated_Hz": [
+     20000.0,
+     400001.0
+    ],
+    "bands": [
+     {
+      "f_min_Hz": 20000.0,
+      "f_max_Hz": 150000.0,
+      "Cm": 42.36588301,
+      "x": 1.16,
+      "y": 2.8,
+      "Ct2": 6.35519e-05,
+      "Ct1": 0.01100719,
+      "Ct": 1.465
+     },
+     {
+      "f_min_Hz": 150000.0,
+      "f_max_Hz": 300000.0,
+      "Cm": 0.003448693,
+      "x": 1.99,
+      "y": 2.935,
+      "Ct2": 7.85219e-05,
+      "Ct1": 0.0136,
+      "Ct": 1.575
+     },
+     {
+      "f_min_Hz": 300000.0,
+      "f_max_Hz": 400001.0,
+      "Cm": 0.000449188,
+      "x": 2.055,
+      "y": 2.415,
+      "Ct2": 8.74899e-05,
+      "Ct1": 0.01403339,
+      "Ct": 1.528
+     }
+    ],
+    "note": "Tabulated only to 400 kHz, same ceiling as 3C95. Temperature polynomial normalised to ~1.0 at 100 C (band 1: 0.9998); its 20 C factor is x1.271 - the steeper-than-3C95 cold behaviour already cited in the 3C95_simple band note (3C95: x1.192 at 20 C). Consistent with the loss valley sitting at 50-150 C for this material.",
+    "T_valid_C": [
+     20,
+     120
+    ],
+    "T_valid_note": "temperature polynomial fitted over the workbook's 20-120 C sweep; outside that it is an EXTRAPOLATION. Note the datasheet's own 140 C reference point already sits outside the fitted range, and the 150 C long-term material limit (T_max_C) applies regardless."
+   },
+   "loss_reference_points": [
+    {
+     "f_kHz": 100,
+     "B_mT": 200,
+     "T_C": 60,
+     "Pv_kW_m3": 320
+    },
+    {
+     "f_kHz": 100,
+     "B_mT": 200,
+     "T_C": 140,
+     "Pv_kW_m3": 380
+    }
+   ],
+   "bulk_conductivity_S_m": 0.1,
+   "resistivity_ohm_m": 10,
+   "density_kg_m3": 4850,
+   "B_sat_mT": {
+    "25C": 550,
+    "100C": 430,
+    "140C": 360,
+    "at_H_A_m": 1200,
+    "conditions": "10 kHz"
+   },
+   "f_range_kHz": {
+    "min": 25,
+    "max": 500,
+    "note": "datasheet states power-transformer use up to 0.5 MHz; min is the lowest frequency in the Pv figures (25 kHz), not a hard limit - low-to-medium frequency material."
+   },
+   "T_curie_C": 215,
+   "T_max_C": {
+    "value": 150,
+    "note": "datasheet: material should not be exposed to temperatures exceeding 150 C for long time - a hard application constraint 3C95 does not carry."
+   },
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "datasets_available": "datasheet figures not yet digitised: Fig.1 complex permeability vs f, Fig.2 mu vs T, Fig.3 B-H loops (25/100/140 C), Fig.4 mu_a vs B, Fig.5 Pv vs B at 25/100/200/400 kHz (60 C solid / 140 C dash), Fig.6 Pv vs T. Fig.3 feeds a 3C97_BH model and Fig.1 a 3C97_u_vs_f model.",
+   "notes": "Low-to-medium frequency power material, low losses from 50 to 150 C - the loss valley sits HIGHER in temperature than 3C95's (25-100 C), which is why its reference points are quoted at 60/140 C. Loss-optimised for hot operation, the complement of 3C95's cold-start flatness; 150 C long-term exposure limit applies."
+  },
+  {
+   "name": "N97_simple",
+   "base_material": "N97",
+   "model": "simple",
+   "vendor": "TDK",
+   "source": "SIFERRIT material N97 datasheet, June 2025",
+   "mu_i": {
+    "value": 2300,
+    "tol_pct": 25,
+    "T_C": 25
+   },
+   "core_loss": {
+    "modeled": false,
+    "Cm": null,
+    "x": null,
+    "y": null,
+    "notes": "datasheet Pv reference points below allow a Steinmetz fit; promote to modeled=true once Cm/x/y are fitted and sanity-checked"
+   },
+   "loss_reference_points": [
+    {
+     "f_kHz": 25,
+     "B_mT": 200,
+     "T_C": 100,
+     "Pv_kW_m3": 45
+    },
+    {
+     "f_kHz": 100,
+     "B_mT": 200,
+     "T_C": 100,
+     "Pv_kW_m3": 300
+    },
+    {
+     "f_kHz": 300,
+     "B_mT": 100,
+     "T_C": 100,
+     "Pv_kW_m3": 340
+    },
+    {
+     "f_kHz": 500,
+     "B_mT": 50,
+     "T_C": 100,
+     "Pv_kW_m3": 205
+    }
+   ],
+   "bulk_conductivity_S_m": 0.125,
+   "resistivity_ohm_m": 8,
+   "density_kg_m3": 4850,
+   "B_sat_mT": {
+    "25C": 510,
+    "100C": 410,
+    "at_H_A_m": 1200
+   },
+   "Hc_A_m": {
+    "25C": 21,
+    "100C": 12
+   },
+   "f_range_kHz": {
+    "min": 25,
+    "max": 500
+   },
+   "T_curie_C": 230,
+   "bh_curve": null,
+   "mu_vs_f": null
+  },
+  {
+   "name": "3F35_simple",
+   "base_material": "3F35",
+   "model": "simple",
+   "vendor": "Ferroxcube",
+   "source": "Ferroxcube Data Handbook, 2013 Jul 31, material specification 3F35, p. 128",
+   "mu_i": {
+    "value": 1400,
+    "tol_pct": 20,
+    "T_C": 25
+   },
+   "core_loss": {
+    "modeled": false,
+    "Cm": null,
+    "x": null,
+    "y": null,
+    "notes": "Typical material loss reference points at 100 C."
+   },
+   "loss_reference_points": [
+    {
+     "f_kHz": 400,
+     "B_mT": 50,
+     "T_C": 100,
+     "Pv_kW_m3": 60
+    },
+    {
+     "f_kHz": 500,
+     "B_mT": 50,
+     "T_C": 100,
+     "Pv_kW_m3": 90
+    },
+    {
+     "f_kHz": 500,
+     "B_mT": 100,
+     "T_C": 100,
+     "Pv_kW_m3": 700
+    }
+   ],
+   "bulk_conductivity_S_m": 0.1,
+   "density_kg_m3": 4750,
+   "B_sat_mT": {
+    "25C": 500,
+    "100C": 420,
+    "at_H_A_m": 1200,
+    "conditions": "10 kHz"
+   },
+   "f_range_kHz": {
+    "min": 500,
+    "max": 1000
+   },
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "resistivity_ohm_m": 10,
+   "_props_note": "Bulk conductivity is the reciprocal of the grade-specific DC resistivity at 25 C. The 2020 ER23/3.6/13 set table does not list 3F35."
+  },
+  {
+   "name": "3F36_simple",
+   "base_material": "3F36",
+   "model": "simple",
+   "vendor": "Ferroxcube",
+   "source": "Ferroxcube 3F36 material specification, 2013 Jun 06",
+   "mu_i": {
+    "value": 1600,
+    "tol_pct": 20,
+    "T_C": 25,
+    "conditions": "<=10 kHz, 0.25 mT"
+   },
+   "core_loss": {
+    "modeled": true,
+    "model": "ferroxcube_piecewise",
+    "Pv_formula": "Cm*f^x*B^y*(Ct2*T^2 - Ct1*T + Ct)  [W/m3, f Hz, B T, T degC]",
+    "source": "Ferroxcube 'Steinmetz coefficients' workbook (FXCStainmetzCoefficients.xls, last revised 2019-12-19). Pv[W/m3] = Cm*f^x*B^y*(Ct2*T^2 - Ct1*T + Ct), f in Hz, B in TESLA, T in degrees C; divide by 1000 for kW/m3 (= mW/cm3). Verified against the workbook's own computed cells to 1e-6 relative and against the 3C95 material datasheet (305 vs 290 kW/m3 typical at 100 kHz/200 mT/100 C, +5%).",
+    "f_tabulated_Hz": [
+     100000.0,
+     1200000.0
+    ],
+    "bands": [
+     {
+      "f_min_Hz": 100000.0,
+      "f_max_Hz": 499999.0,
+      "Cm": 6.83,
+      "x": 1.43902,
+      "y": 3.26718,
+      "Ct2": 8.3946e-05,
+      "Ct1": 0.010783518,
+      "Ct": 1.232717265
+     },
+     {
+      "f_min_Hz": 500000.0,
+      "f_max_Hz": 799999.0,
+      "Cm": 0.000112499,
+      "x": 2.19515,
+      "y": 2.71986,
+      "Ct2": 8.92639e-05,
+      "Ct1": 0.011719438,
+      "Ct": 1.28161335
+     },
+     {
+      "f_min_Hz": 800000.0,
+      "f_max_Hz": 1200000.0,
+      "Cm": 2.23928e-07,
+      "x": 2.61053,
+      "y": 2.49772,
+      "Ct2": 6.11871e-05,
+      "Ct1": 0.006141983,
+      "Ct": 1.010843873
+     }
+    ],
+    "note": "Tabulated 100 kHz - 1.2 MHz, so unlike 3C95 this material is characterised at 500 kHz and above.",
+    "T_valid_C": [
+     20,
+     120
+    ],
+    "T_valid_note": "temperature polynomial fitted over 20-120 C; extrapolation outside that range is unsupported."
+   },
+   "loss_reference_points": [
+    {
+     "f_kHz": 500,
+     "B_mT": 50,
+     "T_C": 100,
+     "Pv_kW_m3": 90
+    },
+    {
+     "f_kHz": 500,
+     "B_mT": 100,
+     "T_C": 25,
+     "Pv_kW_m3": 700
+    },
+    {
+     "f_kHz": 500,
+     "B_mT": 100,
+     "T_C": 100,
+     "Pv_kW_m3": 700
+    }
+   ],
+   "bulk_conductivity_S_m": 0.0833,
+   "density_kg_m3": 4750,
+   "B_sat_mT": {
+    "25C": 520,
+    "100C": 420,
+    "at_H_A_m": 1200,
+    "conditions": "10 kHz",
+    "note": "CORRECTED from the carried-over v6.x figures 500/410, which predated the datasheet read; 2013 Jun 06 sheet gives ~520 / ~420 mT."
+   },
+   "f_range_kHz": {
+    "min": 500,
+    "max": 1000
+   },
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "resistivity_ohm_m": 12,
+   "_props_note": "mu_i tolerance (20%), mu_a, B_sat, rho (12 ohm-m -> sigma 0.0833 S/m), Tc and the 500 kHz loss reference points are direct reads from the 2013 Jun 06 material spec, replacing the 3F-family typicals carried over from the v6.x built-in library (rho was 2 ohm-m, sigma 0.5 - a 6x overestimate of core eddy conductivity). The 25 C and 100 C points at 500 kHz/100 mT are EQUAL (700 kW/m3): the fitter may take the same-f pair at 100 C for beta, but no same-B alpha pair exists here - alpha still comes from the piecewise workbook bands. density 4750 kg/m3 confirmed by the sheet.",
+   "mu_a": {
+    "value": 2400,
+    "T_C": 100,
+    "conditions": "25 kHz, 200 mT",
+    "note": "amplitude permeability; well above mu_i, so an UNGAPPED design biased to high flux sees more inductance than the mu_i chain predicts. Irrelevant once a ground gap dominates the reluctance."
+   },
+   "T_curie_C": 230
+  },
+  {
+   "name": "N87_simple",
+   "base_material": "N87",
+   "model": "simple",
+   "vendor": "TDK",
+   "source": null,
+   "mu_i": {
+    "value": null,
+    "tol_pct": null,
+    "T_C": 25
+   },
+   "core_loss": {
+    "modeled": false,
+    "Cm": null,
+    "x": null,
+    "y": null
+   },
+   "loss_reference_points": null,
+   "bulk_conductivity_S_m": null,
+   "density_kg_m3": null,
+   "B_sat_mT": null,
+   "f_range_kHz": null,
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "notes": "STUB - fill mu_i and data from the SIFERRIT N87 datasheet; skipped by the app until then"
+  },
+  {
+   "name": "N49_simple",
+   "base_material": "N49",
+   "model": "simple",
+   "vendor": "TDK",
+   "source": null,
+   "mu_i": {
+    "value": null,
+    "tol_pct": null,
+    "T_C": 25
+   },
+   "core_loss": {
+    "modeled": false,
+    "Cm": null,
+    "x": null,
+    "y": null
+   },
+   "loss_reference_points": null,
+   "bulk_conductivity_S_m": null,
+   "density_kg_m3": null,
+   "B_sat_mT": null,
+   "f_range_kHz": null,
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "notes": "STUB - fill from the SIFERRIT N49 datasheet"
+  },
+  {
+   "name": "N92_simple",
+   "base_material": "N92",
+   "model": "simple",
+   "vendor": "TDK",
+   "source": null,
+   "mu_i": {
+    "value": null,
+    "tol_pct": null,
+    "T_C": 25
+   },
+   "core_loss": {
+    "modeled": false,
+    "Cm": null,
+    "x": null,
+    "y": null
+   },
+   "loss_reference_points": null,
+   "bulk_conductivity_S_m": null,
+   "density_kg_m3": null,
+   "B_sat_mT": null,
+   "f_range_kHz": null,
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "notes": "STUB - fill from the SIFERRIT N92 datasheet"
+  },
+  {
+   "name": "N95_simple",
+   "base_material": "N95",
+   "model": "simple",
+   "vendor": "TDK",
+   "source": null,
+   "mu_i": {
+    "value": null,
+    "tol_pct": null,
+    "T_C": 25
+   },
+   "core_loss": {
+    "modeled": false,
+    "Cm": null,
+    "x": null,
+    "y": null
+   },
+   "loss_reference_points": null,
+   "bulk_conductivity_S_m": null,
+   "density_kg_m3": null,
+   "B_sat_mT": null,
+   "f_range_kHz": null,
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "notes": "STUB - vendor marks N95 'not for new designs'; fill only if a legacy build needs it"
+  },
+  {
+   "name": "PC95_simple",
+   "base_material": "PC95",
+   "model": "simple",
+   "vendor": "TDK",
+   "source": null,
+   "mu_i": {
+    "value": null,
+    "tol_pct": null,
+    "T_C": 25
+   },
+   "core_loss": {
+    "modeled": false,
+    "Cm": null,
+    "x": null,
+    "y": null
+   },
+   "loss_reference_points": null,
+   "bulk_conductivity_S_m": null,
+   "density_kg_m3": null,
+   "B_sat_mT": null,
+   "f_range_kHz": null,
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "notes": "STUB - fill from the PC95 material spec"
+  },
+  {
+   "name": "PC200_simple",
+   "base_material": "PC200",
+   "model": "simple",
+   "vendor": "TDK",
+   "source": null,
+   "mu_i": {
+    "value": null,
+    "tol_pct": null,
+    "T_C": 25
+   },
+   "core_loss": {
+    "modeled": false,
+    "Cm": null,
+    "x": null,
+    "y": null
+   },
+   "loss_reference_points": null,
+   "bulk_conductivity_S_m": null,
+   "density_kg_m3": null,
+   "B_sat_mT": null,
+   "f_range_kHz": null,
+   "bh_curve": null,
+   "mu_vs_f": null,
+   "notes": "STUB - fill from the PC200 material spec (1-4 MHz material)"
+  }
+ ]
+}

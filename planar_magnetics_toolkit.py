@@ -1,0 +1,6683 @@
+#!/usr/bin/env python3
+"""
+TOOLKIT VERSION v7.3.0  (__version__ below)
+  v7.3.0 Audited engineering and export calculations, catalog and settings
+      validation, and a revised four-stage desktop UI. The CLI shares the
+      same default design margins as the desktop app.
+  v7.2.0 CHIRALITY (WINDING SENSE) OPTION - "CW" | "CCW".
+      WindingPlan.chirality, default "CW" = every prior design
+      (byte-identical outputs, verified). "CCW" is the IN-PLANE y-axis
+      mirror of the CW artwork applied PER LAYER: x -> -x on each
+      layer's final geometry, with the top-to-bottom layer assignment,
+      turn map and z-positions untouched (current still enters L1).
+      Because the canonical outline is y-symmetric, this reduces
+      exactly to:
+        (a) computed region axes mirrored A -> 180 - A (an explicit
+            Winding.axis_deg override is honored verbatim, unmirrored:
+            you asked for that angle, you get it), and
+        (b) a chirality sign s (= plan.chi_sign, +1 CW / -1 CCW) on
+            every theta_v offset:
+              via k  (k = 0..n):  axis + s*(2k - n) * theta_v
+              turn j (j = 1..n):  rot = axis - 90 + s*(2j - 1 - n) * theta_v
+      Inductor example (axis 270): CW in-pad lands SW of the pole and
+      the out-pad SE; CCW swaps them - the mirrored twin for
+      anti-aligned-moment paralleled pairs (first-order stray-field
+      cancellation; the 2SF output-inductor pair is the motivating
+      part). DCR / ACR / MMF / capacitance / leakage / core loss are
+      chirality-invariant (mirror isometry) - asserted by the v7.2
+      audit. All artwork exports inherit chirality through
+      placements/vias; every export header now stamps the winding
+      sense (DXF 999 comment, KiCad title_block, Allegro header,
+      Maxwell header - Q3D and Eddy transform the Maxwell source, so
+      they inherit the stamp). via_geometry_check applies the same
+      sign and its cache key includes chirality. Capacitance
+      rasterization is chirality-canonicalized (masks evaluated at
+      chi_sign*rot, the CW-equivalent geometry): overlap areas are
+      exact mirror invariants, so a CCW twin reports bit-identical C
+      to its CW part instead of raster-quantization-shifted values.
+  v7.1.4 Capacitance report: per-interface bars now annotated with the
+      numeric C (pF); tick labels carry turn numbers (T#-T#, so
+      equal-turn zero-voltage interfaces are identifiable) and the
+      true separation when it differs from the stack dielectric
+      (blank-widened interfaces). Previously only bar heights showed.
+  v7.1.3 Single-winding L report: the mu_i tolerance band is now
+      propagated THROUGH the reluctance chain for gapped designs (raw
+      +/-20% on a 96%-gap-dominated 0.24 mm design is really ~+/-1%
+      on L); a gap-sensitivity line (+/-10 um) is printed alongside,
+      since the grind tolerance is the actual dominant term. Ungapped
+      designs keep the raw band (chain reduces to it at g=0).
+  v7.1.2 BUGFIX: the Maxwell/eddy shared geometry builder and the Q3D
+      export sized the PCB dielectric block from plan.total_layers,
+      which excludes v7.0 blank layers - with 2 blanks the board was
+      0.394 mm short and the top copper layers sat outside it. Both
+      z_top computations now use len(stack.layer_windings) (utilized
+      count), matching assemble_stack3d. Cosmetic: layer-check title
+      and Q3D header now report utilized (winding) counts.
+  v7.1.1 cu2cu 0.3 -> 0.6: IPC-2221 Table 6-1 uncoated external
+      conductor spacing for the 31-50 V band (35 V bus), removing the
+      conformal-coating dependency that 0.3 required. Verified cost:
+      +0.08 mohm on the ER23 3Tx3p choke at 100 C (3.18 -> 3.26).
+  v7.1 PLATFORM MARGIN DEFAULTS (design decision, 2026-08-11).
+      pcb2core_bd/din/dout/a: 0.20/0.15/0.20/0.20 -> 0.15 all (diametral,
+      against the MMC core - verified: derive() consumes the CoreDims
+      MMC properties). cu2pcb_in 0.375 -> 0.3, cu2pcb_out 0.5 -> 0.3,
+      cu2cu 0.5 -> 0.3. Rationale: MMC basis makes pcb2core floors
+      tails-multiplied; cu2pcb stays above the IPC-2221 0.25 mm routed-
+      edge working minimum; cu2cu stays ~2.4x the 2 oz etch floor.
+      REQUIRES fab-drawing note: internal routed cutouts <= +/-0.1 mm.
+      Net on ER23: track width 4.75 -> 5.075 mm. Saved settings files
+      carry margins explicitly and are unaffected.
+  v7.0 BLANK LAYERS + EXPLICIT TURN ASSIGNMENT + INDUCTOR REPORTS.
+      - BLANK_LAYER ("-") entries in Stackup.layer_windings: utilized
+        layer count may exceed the winding layer count (bounded by the
+        core-window budget as before). A blank keeps its copper
+        thickness in z (fixed platform stackup) but emits no coil, no
+        MMF step, no ACR layer, no capacitance electrode, and no
+        artwork in any export (all copper flows from placements).
+      - Stackup.layer_turns: optional explicit turn per layer in ANY
+        order (e.g. 2Tx2p palindrome 1,2,2,1). Parallel-branch index is
+        bookkeeping; validation requires each turn exactly `parallel`
+        times. None -> legacy k//p+1 occurrence rule, so every existing
+        settings file and script keeps its exact behavior.
+      - interface_capacitances(): per-interface separation now computed
+        from the layer indices, honouring blanks (n blanks between two
+        coils -> s = (n+1)*diel + n*cu); Palmer factor per interface.
+        Bit-identical to v6.x when no blanks. New s_mm key.
+      - Inductor (single-winding) reports: coupling() accepts one
+        winding (1x1 L = N^2*A_L(g,t), k=1); render_coupling_fig shows
+        L with the mu_i/A_L tolerance band and the L-vs-gap curve;
+        render_cap_fig reports intra-winding self-C with C_iso marked
+        n/a instead of dividing by zero in R_p_iso.
+      - GUI: "Utilized layers" spinbox (grow/shrink with trailing
+        blanks), "-" choice per layer, per-layer TURN spinbox with live
+        parallel-branch grouping and validation; settings JSON gains
+        layers-with-blanks + layer_turns (older files load unchanged).
+  v6.15 SHOW PCB on Screen 1: render_axes(show_pcb=) overlays the PCB
+      outline (Edge.Cuts square from via_ring_r + r_cap + pcb_margin,
+      centre hole at din_pcb, both leg-slot cutouts) in light green,
+      plus cu2pcb_in/out and pcb2core_bd/din margin callouts under the
+      Dimension callouts toggle. New "Show PCB" checkbox on Screen 1,
+      default ON, persisted in settings JSON (older files load with
+      the default). CLI draw path unchanged (show_pcb=False default).
+  v6.14 COMPLETE FERRITE MATERIAL DEFINITION IN THE FEA EXPORTS.
+      - The emitted ferrite AddMaterial now carries all five core
+        properties: permeability, conductivity, mass density, and
+        saturation flux density (the 100 C value preferred as the
+        conservative limit, 25 C fallback), alongside the Power-Ferrite
+        core-loss coefficients added by the loss block. Previously
+        density lived only on the loss EditMaterial and saturation was
+        never emitted. A missing JSON density is called out in a script
+        comment rather than silently omitted.
+      - Saturation is emitted as a material attribute (saturation_mag,
+        Tesla). The magnetostatic and eddy solves here are LINEAR-mu, so
+        it is carried for reference and for nonlinear setups, not
+        enforced - a BH curve is still required for a saturating run.
+  v6.13 FIX: core-loss EditMaterial was wiping mu_r and sigma.
+      - The v6.12 JSON-material core-loss block emitted an EditMaterial
+        that set only the loss properties. AEDT's EditMaterial REPLACES
+        the property set, so the omitted permeability and conductivity
+        reverted to their defaults (mu_r -> 1, sigma -> 0) - the ferrite
+        effectively vanished from the eddy solve (reported: 3C95
+        exported with mu_r = 1). The block now RE-STATES permeability
+        and conductivity (recomputed locally, since they are otherwise
+        local to the magnetostatic builder) so only core loss is added.
+      - Verified: 3C95 -> 3000, N97 -> 2300, 3F36 -> 1600 in every
+        emitted FERRITE permeability statement; none revert to 1.
+  v6.12 EDDY EXPORT NOW EMITS CORE LOSS FOR JSON MATERIALS.
+      - BUG (found on 3C95): export_maxwell_eddy_script() only wrote
+        Power-Ferrite coefficients for ACT materials in the in-code
+        MATERIAL_LIBRARY. A JSON-library material reached the solver
+        with NO loss model at all - no cm/x/y, nothing. A new branch
+        emits Power Ferrite from the JSON material: Ferroxcube-piecewise
+        materials contribute the band covering the solve frequency with
+        the temperature factor folded into cm (Maxwell has no T term),
+        modeled cm/x/y are emitted verbatim, and anything else is
+        reconstructed from steinmetz_fit()'s anchor. An out-of-range
+        frequency/temperature prints a WARNING in the script.
+      - The ACT (frequency-dependent mu_e) path is now gated on the mat
+        actually being ACT-shaped (loss_pts_100C present), so a JSON
+        material whose grade NAME collides with an ACT grade (3F36) no
+        longer crashes into the ACT branch - it takes the JSON branch.
+      - export_maxwell_eddy_script() gains temp_C (default 25.0) for
+        the temperature factor above; the GUI passes the solution
+        temperature through.
+  v6.11 SOLUTION TEMPERATURE.
+      - export_q3d_script() gains temp_C (default 20.0, the previous
+        hard-coded value) and passes it to
+        write_q3d_expected_matrices(), so the expected R/L/C targets are
+        stated at the temperature actually being solved.
+      - GUI (studio v6.11): "Solution temperature (C)" sits directly
+        under the default analysis frequency on the layer-stackup
+        screen, default 25 C, validated -75..250 C, saved as
+        stack.default_temp_C. It pre-fills the DC-resistance,
+        AC-resistance and operating-point windows and the Q3D export
+        dialog, each of which keeps its own field.
+      - NOTE the two behaviour changes this default carries: the DCR /
+        ACR windows previously pre-filled 20 C (now 25), and the
+        operating-point window previously pre-filled 100 C (now 25).
+        The latter is NOT cosmetic - operating_point() picks the
+        saturation limit at 100 C when temp >= 60 C and at 25 C below
+        that (410 vs 510 mT on N97), and with v6.10's Ferroxcube model
+        core loss is now temperature-dependent too. Set the
+        operating-point field back to the real hot-spot temperature
+        before reading a saturation verdict.
+  v6.10 FERROXCUBE PIECEWISE CORE-LOSS MODEL.
+      - ferroxcube_Pv_kW_m3() implements the vendor workbook form
+            Pv[W/m3] = Cm*f^x*B^y*(Ct2*T^2 - Ct1*T + Ct)
+        f in Hz, B in TESLA, T in degrees C (workbook tabulates mW/cm3
+        = kW/m3, i.e. the above / 1000). Coefficients are BANDED in
+        frequency and discontinuous across the joins, so the band is
+        selected from the operating frequency; outside the tabulated
+        span the nearest band is used and out_of_range is set. A
+        separate T_valid_C window (the workbook's 20-120 C sweep) sets
+        T_out_of_range - relevant because cold-start extrapolation is
+        not vendor-backed.
+      - steinmetz_fit(mat, f_hz, T_C) routes materials whose core_loss
+        model is "ferroxcube_piecewise" through the band lookup and
+        returns alpha=x, beta=y anchored AT the operating frequency, so
+        the existing Pv_ref*(f/f_ref)^alpha*(B/B_ref)^beta consumer
+        reconstructs the vendor expression exactly. core_loss_W() gains
+        T_C and passes the operating-point temperature through.
+        Legacy paths (loss_reference_points, loss_pts_100C, ACT
+        coefficients) are untouched.
+      - VALIDATION: reproduces the workbook's own computed cells to
+        1e-6 relative, and lands within +5% / +1.3% of the 3C95
+        material datasheet at 100 kHz/200 mT for 100 C and 25 C.
+  v6.9 E+I ORIENTATION FLIP, PCB WINDOW PLACEMENT, DEFAULT FREQUENCY,
+       UNIFIED EXPORT DIALOGS.
+      - E+I assemblies now build ER HALF ON THE BOTTOM, I PLATE ON TOP
+        (was inverted in v6.8). The pole recess for a ground gap sits
+        at the pole TIP facing the I plate; the bondline still shifts
+        the upper piece (+t), so legs = t and center = g + t exactly
+        as before. E+E twins unchanged (centered output byte-identical
+        to v6.8 non-comment).
+      - export_maxwell_script / export_q3d_script /
+        export_maxwell_eddy_script take pcb_bottom_clearance_mm
+        (None = centered, the historical behavior): the distance from
+        the NOMINAL window floor to the bottom copper layer. The GUI
+        offers Centered / Bottom (= exactly cu2core_z, away from the
+        gap plane at the top joint) / Specify, validating a specified
+        value against cu2core_z on BOTH sides at the MMC window while
+        the FEA geometry itself remains NOMINAL throughout - as it
+        always has been (only fit/budget checks use MMC).
+      - GUI (studio v6.9): PCB placement + default analysis frequency
+        live on the layer-stackup screen; the frequency pre-fills the
+        ACR/capacitance/operating-point windows and every export, each
+        of which keeps its own editable field. All parameterized
+        exports (Maxwell, Q3D, Eddy) gather EVERY input in one dialog
+        (sweep bounds, drive, decimation, margins, ...) before the
+        file picker. Settings files carry pcb_placement and
+        default_f_khz; older files load with centered/350 defaults.
+  v6.8 JSON LIBRARIES, ADHESIVE BONDLINE, ASSEMBLY-AWARE A_L & FEA.
+      - Core and material libraries are external JSON files
+        (planar_magnetics_cores.json / planar_magnetics_materials.json)
+        loaded at GUI startup; load_core_library() /
+        load_material_library() / core_from_json() / mat_adapter() /
+        material_models_for() are the API. The material dropdown shows
+        only the MODELS whose base grade the vendor offers for the
+        selected core set. Material models are named <grade>_<model>
+        (N97_simple now; _BH / _u_vs_f dataset slots reserved).
+      - CoreDims carries explicit MMC overrides (JSON stores nom + mmc,
+        never re-derived from tolerances), assembly_type (E+E or E+I),
+        the I-plate thickness, and the two mating-face areas. Stack
+        budget is assembly-aware: window_total = wound_halves x recess.
+      - ADHESIVE BONDLINE t_adh (um, GUI Screen 1): one glue joint per
+        assembly, so the legs see t and the recessed center post sees
+        g + t. assembly_A_L_nH() is the reluctance chain
+            A_L = mu0/( l_e/(mu_i A_e) + (g+t)/A_post + t/A_legs )
+        and resolve_A_L_nH() routes every A_L consumer: JSON materials
+        (A_L_model == "mu_i_chain") through the chain, legacy
+        CORE_MATERIALS dicts through the untouched catalog-A_L path.
+        t = 0 is PERFECT MATING and sits above catalog A_L on purpose:
+        the catalog value back-solves to the equivalent lapped
+        interface (2.75 um for Ferroxcube ER23 3F35; 3.6 um lands the
+        EIR23 N97 catalog 3400 nH), which is the FEA-vs-hardware L_m
+        gap made into an input. The coupling window reports computed
+        A_L, catalog A_L, and that equivalent interface side by side.
+      - Maxwell geometry is assembly- and bondline-aware: E+I builds an
+        I plate below the ER half (single window, single pole recessed
+        by the full g); t_adh shifts the top piece so the FEA gaps are
+        exactly the analytic ones. With a chain material the FEA
+        ferrite is mu_i (the interface is now PHYSICAL in the model) -
+        replacing the old mu_e-with-perfect-mating convention, which
+        remains for legacy materials. Q3D and eddy exports inherit all
+        of it; expected-matrices reports state A_L(g,t).
+      - steinmetz_fit() accepts JSON materials: verbatim Cm/x/y when
+        core_loss.modeled, else a fit from loss_reference_points
+        (alpha from a same-B pair, beta from a same-f pair, assumed
+        values where the datasheet grid does not provide one), else the
+        legacy loss_pts_100C; refuses, naming the model, when nothing
+        is available. N97 datasheet points give alpha 1.368 (beta
+        assumed 2.5 - no same-frequency pair in that Pv table).
+      - REGRESSION: legacy exports (built-in core + CORE_MATERIALS)
+        are non-comment byte-identical to v6.7 including a 0.05 mm
+        gapped magnetostatic build; comment prose reworded only.
+  v6.7 SELF-CAPACITANCE: EXACT ALONG-TURN POTENTIAL PROFILE.
+      Audit finding (verified against a closed-form N-layer inductor,
+      a direct linear solve of the floating-conductor network including
+      coupled floaters, charge neutrality to 1e-14, and er scaling):
+      the self-C implementation was exact for its stated model, but the
+      model's "mean potential per layer" assumption strictly
+      UNDERESTIMATES - a driven layer ramps +/-1/(2N) about its mean,
+      and against an equipotential floater the dropped term is exactly
+      C/(12 N^2) per interface, pure added energy. The energy sum now
+      uses exact second moments:
+        driven vs floater : (vmean-u)^2 + 1/(12 N^2)
+        driven vs driven  : ((ta-tb)/N)^2 + g(1-g)/N^2  (g = slit
+                            rotation offset / 360)
+        floater vs floater: (ua-ub)^2
+      Floating potentials depend only on the means: unchanged. C_iso,
+      C_pairs, interface caps: unchanged. Validated against an
+      independent 3600-point azimuthal integration (agreement to the
+      discretization floor). On the id_aux_flyback design (6T:3T:3T,
+      12 layers): P1 27.27 -> 28.04 pF (+2.8%), S1/S2 22.42 -> 25.22 pF
+      (+12.5%). On a 2T secondary the old model was -33% low; the
+      correction dies off ~1/N^2 and is sub-percent only for N >~ 10.
+      A 3T winding's MIDDLE turn sits exactly at the floater potential,
+      so its interface energy is ENTIRELY the previously-dropped term.
+  v6.6 GUI SETTINGS PERSISTENCE + DRAWING CALLOUT CLEANUP:
+      - render_axes() callouts no longer cross: the slit (= cu2cu)
+        label is centred ON the y-axis with a straight vertical leader,
+        and the pole-diameter MMC label sits centred on the -y axis at
+        the same row height as the r_in_win / r_out_win callouts (its
+        old diagonal leader crossed the r_in_win arrow). The via-cap
+        label was pulled inside the frame (was clipped at 1.04*lim).
+      - GUI (studio v6.6): full design-settings save/load as JSON -
+        see the studio header. Engine is unchanged beyond the callouts;
+        all numerics identical to v6.5.
+  NOTE ON NUMBERING: v6.4 and v6.4.1 were working builds inside one
+  session and are SUPERSEDED - do not cite them. v6.4 shipped a
+  jumper-axis short (below) that made every two-secondary Maxwell model
+  wrong; v6.5 is the first clean multi-secondary reference point and
+  the two modules are stamped together.
+
+  v6.5 MULTI-SECONDARY SUPPORT (up to 2 secondaries; N-winding
+  analysis; the jumper-axis fix folded in).
+
+      [A] JUMPER AXIS - the bug that gated this release.
+      export_maxwell_script() carried a hard-coded
+      {primary: 270, secondary: 90} for the loop-closure jumper arc and
+      the terminal excitation sheet. With two secondaries BOTH arcs were
+      therefore built about 90 deg and each spanned 70.35-109.65 deg -
+      bridging S1_out (81.42) to S2_in (98.58), shorting the two outputs
+      together while leaving S1_in and S2_out unclosed. Both now take
+      the winding's own resolved axis from assemble_stack3d(), giving
+      JMP_S1 47.19-86.50 and JMP_S2 93.50-132.81 deg with a 7.01 deg
+      (1.23 mm) air gap between the strips. The terminal sheet is still
+      built in the YZ plane and is now swung onto its axis with an
+      oEditor.Rotate about Z, emitted ONLY when the angle is nonzero -
+      so 90/270 designs produce identical script text and the validated
+      +X reference direction is untouched (rotations are always < 90
+      deg, so equal phase still means ampere-turn CANCELLATION).
+      Caught by inspection, not by a check: jumper geometry is emitted
+      as script text and never round-trips through via_geometry_check().
+
+      [B] GEOMETRY.
+      - Region axes are now per winding and computed, not hard-coded.
+        Each ROLE owns a 180 deg half of the via ring (primaries the
+        bottom, centred 270; secondaries the top, centred 90); with k
+        windings in a role that half splits into k equal sectors and
+        each winding takes its bisector:
+            k=1 -> 90 / 270      (identical to v6.3)
+            k=2 -> 45 and 135    (secondaries), 225 and 315 (primaries)
+        Winding.axis_deg overrides any computed axis.
+      - LEG-SLOT GATE (and it BITES on the 45/135 split): the via
+        ring lies outside the dout_pcb tongue, so a via pad is only on
+        board where |y| > bd_pcb/2. For ER23/3.6/13 at via_area 2.3 the
+        usable top arc is 43.69 - 136.31 deg (92.63 deg), so the 45 deg
+        line sits 1.3 deg inside the edge and CANNOT host a chain: a 2T
+        secondary centred there hangs 19 deg of via pad over the core
+        leg cutout. WindingPlan.axis_mode selects the response:
+            "fit"   (default) - divide the SLOT-FREE ARC into k equal
+                    sectors and take each bisector: the line from the
+                    origin through the midpoint of that winding's
+                    allocated arc. For ER23/3.6/13 the top arc is
+                    43.69-136.31 deg, so two secondaries get 46.31 deg
+                    sectors and axes at 66.84 / 113.16 deg. At k=1 the
+                    bisector IS the role centre, so single-secondary
+                    designs are unchanged from v6.3 (90 / 270).
+            "split" - use the literal 180 deg bisectors (45 / 135) and
+                    RAISE, naming the overhang, if they do not fit.
+        slot_free_arc() and suggest_region_axes() expose the solver.
+      - assemble_stack3d() no longer refuses >1 secondary/primary. New
+        gates: per-pad leg-slot margin, inter-winding pad clearance
+        (chord - 2*r_cap >= cu2cu), and an EXACT foreign-via-to-copper
+        polygon check (via_geometry_check(), memoised) run up front
+        instead of only inside the layer-check figure.
+      [C] ANALYSIS.
+      - coupling() returns the full NxN L and k
+        matrices. Self-leakages come from the pairwise MMF energy
+        integrals through the standard STAR (T-model) solve:
+            L_lk,ij / Ni^2 = x_i + x_j,   l_i = Ni^2 * x_i
+        exactly determined at N=3, least-squares above, and reduced to
+        the v6.3 half/half convention at N=2 so two-winding numbers are
+        bit-identical. A negative star leg is reported, not hidden - it
+        is the normal signature of a sandwiched winding.
+        ac_open_r_matrix(), decompose_q3d_acr() (balance vector from
+        default_winding_currents) and write_q3d_expected_matrices() are
+        NxN. Maxwell eddy export emits one winding group per winding
+        ("pri", "sec" at k=1, "sec1"/"sec2" at k=2), an NxN AssignMatrix
+        and NxN R/L/CplCoef report tables; the voltage-drive circuit
+        prediction reflects each secondary load in parallel.
+      - winding_capacitances() adds C_pairs_pF per winding pair, and
+        C_iso_pF now means the ISOLATION-BARRIER term (role-crossing
+        pairs only) so a secondary-to-secondary cap is not folded into
+        the barrier number. Unchanged at one secondary.
+      - KiCad polarity dots now mark every winding START (v.kind=="in"),
+        not the hard-coded pins 1 and 7.
+
+      [D] REGRESSION, single-secondary 5T/2Tx3p reference design:
+      KiCad, DXF, Q3D and Maxwell magnetostatic exports are BYTE-
+      IDENTICAL to v6.3. The eddy script differs only in prose, an added
+      region-axis header, and row-major report-table cell ordering; all
+      numerics unchanged (I_pri 4.382 A pk, I_sec 10.945 A pk, I_mag
+      0.188 A pk, P1 163.0 / S1 162.5 / total 325.4 mW, balanced
+      24.9146 mohm, L_lk 5.7 nH, k 0.999961). coupling() and
+      ac_open_r_matrix() return bit-identical values.
+
+      [E] KNOWN OPEN ITEM: the 11-layer palindrome cannot host two
+      symmetric secondaries (5 + 2a + 2b = 11 forces a+b = 3). The
+      allocation used in testing was S1 = 2T x 2p, S2 = 2T x 1p, which
+      is deliberately lopsided and is the reason the S1/S2 pair
+      leakages differ (9.83 vs 14.66 nH). Symmetric outputs need 13
+      layers or a shorter primary. NOT a code limitation.
+  v6.3 FABRICATION EXPORTS (KiCad-centred release):
+      - export_kicad(): full .kicad_pcb board - 11 net-tied filled
+        zones on the true copper layers (In10.Cu declared unused for
+        KiCad's even-count rule), every plated barrel a real via,
+        Edge.Cuts square + pole hole + leg slots, physical stackup,
+        SOLID zone-via connection (thermal spokes shed DRC crumbs at
+        the 18 um pad/dome crescent), silkscreen pins 1-9 screen-
+        clockwise from P-in with polarity dots at the winding starts
+        (1, 7), silk ring inside the pcb_margin band.
+      - export_kicad_testboard(): characterization build at
+        pcb_margin 3.0 (30.4 mm sq) adding four probe spurs on F+B
+        copper at pins 1/6/7/9, each a 2.2 mm continuation of the
+        terminal cap ending in a net-tied 1.5 mm drill / 2.3 mm pad
+        PTH: slide-in probes for AC work, soldered pin + Kelvin
+        clips for the mOhm DCR reads. Flight artwork unchanged.
+      - export_allegro_skill(): Allegro X 24.1 build script. Copper
+        shapes + vias field-proven; the four boundary calls never
+        found a working axlDBCreateLine signature - header carries
+        an honest STATUS and the interactive fallback with exact
+        coordinates. GUI button disabled pending that work.
+      - Deterministic export UUIDs (hashlib, not process-salted
+        hash()): boards regenerate byte-identically across sessions.
+      - via_current_check(): IPC-2221 chart rating per barrel at
+        dT 10 C, embedded in the eddy script targets.
+      - 4-via "+" clusters at via_area 2.3 (0.5 mm webs on both
+        diagonal and opposite pairs) shared by every exporter.
+      NOTE: a KiCad "seam weld" was tried and REVERTED - it flattened
+      a designed taper into a 0.13 mm notch and did not cure the
+      zone-closure fill slivers (those are documented DRC exclusions,
+      um^2-scale and non-functional). Outline geometry goes to every
+      exporter untouched and byte-shared with the FEA models.
+  v6.2 CORRECTED WINDOW SEMANTICS (user-verified vs Ferroxcube dim F
+  v6.2 CORRECTED WINDOW SEMANTICS (user-verified vs Ferroxcube dim F
+      and the TDK EIR twin): window = 1.6/half (3.2 set, 3.0 MMC),
+      plate DERIVED = 2.0; stack budget includes +10% PCB height
+      tolerance; dielectric default 5 mil (0.127 mm) with a mil/mm
+      unit selector in the GUI. True layer gate: 12 @ 5 mil, 9 @ 0.2.
+  v6  REAL PLATED VIAS: each via site is a cluster of vias_per_site
+      drilled barrels (via_drill_mm, via_plating_um wall) emitted as
+      tubes in all 3D exports and modeled exactly in the DCR/ACR
+      chain; cluster-fit gate in derive(); via_area_dia default 2.0.
+      Also fixes acr_3d_factor_at cross-design transfer (ratios, not
+      absolutes - the old form inflated ~4x on low-R windings).
+  v5  Maxwell eddy export defaults to VOLTAGE drive (V_in / I_load with
+      parametric R_load) - the operating-point excitation; the
+      current-driven variant remains available via drive="current".
+      Frequency-dependent permeability + Power Ferrite core loss from
+      the ACT material library; core loss enabled in the eddy solve.
+  v4  Single full-pin-width jumper arc on the via ring; winding groups
+      with coil terminals (matrix AND solid loss in one design);
+      recorded field plots scoped to windings / cores.
+  v3  FEA-calibrated 3D ACR factor; Q3D open-net matrix + decomposition.
+  v2  Parallel layers, slot-clearance gate, operating point.
+  v1  Geometry, DCR/ACR/capacitance/coupling, Maxwell + Q3D export.
+
+================================================================================
+ PLANAR MAGNETICS TOOLKIT - single-turn-per-layer winding standard
+================================================================================
+Standard construction procedure for a one-turn planar transformer winding
+(one turn per PCB layer), per the design sheets for ER-type planar cores.
+
+Construction steps (mirrors the Mathcad procedure):
+  1. Core worst-case dims  -> PCB cutout dims via pcb2core margins.
+  2. PCB cutout dims       -> winding window radii:
+        r_in_win  = din_pcb/2  + cu2pcb_in     (inner copper radius)
+        r_out_win = dout_pcb/2 - cu2pcb_out    (outer copper radius)
+        r_bd_win  = bd_pcb/2                   (center-leg keep-out, reference)
+  3. Draw circle r_in_win, draw circle r_out_win, fill between -> annular ring.
+  4. Cut the ring with the slit rectangle
+        x in [-cu2cu/2, +cu2cu/2], y in [0, y_tab_top]   -> "C" shape.
+     y_tab_top = r_out_win + cu2cu + via_area_dia
+  5. Union the two via-landing tab rectangles flanking the slit:
+        x in [+cu2cu/2, +cu2cu/2 + via_area_dia], y in [r_in_win, y_tab_top]
+        x in [-cu2cu/2 - via_area_dia, -cu2cu/2], y in [r_in_win, y_tab_top]
+  6. Replace each flat tab top with a semicircular cap, radius via_area_dia/2,
+     concentric with the via landing zone (overall height unchanged).
+  7. Round all four rectangle-to-ring junctions with the same radius:
+       - concave fillets where tab outer edges meet the r_out_win circle
+       - convex rounds where the slit walls meet the r_in_win circle
+
+All boolean operations are resolved analytically (exact line/circle tangency),
+so the output is a single closed polygon with no numerical booleans required.
+
+Units: mm. Coordinate origin = core center-leg axis. Slit points +y.
+
+Usage:
+    python planar_magnetics_toolkit.py                # ER23/3.6/13 defaults
+    python planar_magnetics_toolkit.py --cu2cu 0.4 --via-area-dia 2.5
+    python planar_magnetics_toolkit.py --csv          # also dump outline CSV
+================================================================================
+"""
+
+__version__ = "7.3.0"
+
+from dataclasses import astuple, dataclass, field
+from functools import lru_cache
+import argparse
+import re
+import numpy as np
+import matplotlib.pyplot as plt
+
+
+# ------------------------------------------------------------------------------
+# 1. INPUT PARAMETERS
+# ------------------------------------------------------------------------------
+
+@dataclass
+class CoreDims:
+    """Core mechanical dimensions, nominal + tolerance (mm), from datasheet.
+
+    Worst-case values for PCB fit are derived automatically:
+      protrusions through the PCB (bd, a, din) -> nominal + tol  (largest core)
+      winding window (dout)                    -> nominal - tol  (smallest window)
+    """
+    bd_nom:   float = 12.5    # core depth (B dim); sets PCB slot height for outer legs
+    bd_tol:   float = 0.25
+    din_nom:  float = 8.0     # center pole diameter (inner dia of winding window)
+    din_tol:  float = 0.2
+    dout_nom: float = 20.2    # winding window diameter
+    dout_tol: float = 0.4
+    a_nom:    float = 23.2    # overall core width
+    a_tol:    float = 0.45
+    # effective magnetic parameters (Ferroxcube ER23/3.6/13 datasheet)
+    A_e_mm2: float = 50.2
+    l_e_mm:  float = 26.6
+    V_e_mm3: float = 1340.0
+    # vertical (z) dimensions of ONE core half, from the datasheet side view
+    half_h_nom: float = 3.6   # total height of one half
+    half_h_tol: float = 0.1
+    # v6.2 CORRECTED SEMANTICS (user-verified against the Ferroxcube
+    # datasheet + the TDK EIR 23/5/13 twin): the datasheet dimension
+    # F = 1.6 +/- 0.1 is the WINDOW (recess) depth of one half, NOT
+    # the plate. The plate is DERIVED: half_h - window = 2.0 mm
+    # (matching TDK's 2.0/2.1 plates and the shared C1 = 0.530/mm).
+    # Set window: 3.2 nominal / 3.0 MMC - identical on both vendors.
+    window_nom: float = 1.6   # recess depth of one half (dim F)
+    window_tol: float = 0.1
+    # ---- v6.8 assembly / JSON-library fields ----
+    name: str = "ER23/3.6/13"
+    assembly_type: str = "ER+ER"    # "ER+ER"|"ER+I"|"EQ+EQ"|"EQ+I"
+    # wound halves: 2 recessed halves (E+E) or 1 half + flat plate (E+I)
+    plate_h_nom: float = None       # I-plate thickness (E+I only)
+    plate_h_min: float = None
+    # mating face areas for the gap/adhesive reluctance chain
+    center_post_area_mm2: float = 50.27
+    outer_legs_area_mm2: float = 54.70
+    # explicit MMC overrides (set by the JSON loader; None -> derive
+    # from nom +/- tol exactly as before, keeping legacy behavior)
+    bd_mmc: float = None
+    din_mmc: float = None
+    dout_mmc: float = None
+    a_mmc: float = None
+    window_mmc: float = None
+
+    @property
+    def bd(self) -> float:
+        return self.bd_mmc if self.bd_mmc is not None else \
+            self.bd_nom + self.bd_tol                              # 12.75
+    @property
+    def din(self) -> float:
+        return self.din_mmc if self.din_mmc is not None else \
+            self.din_nom + self.din_tol                            # 8.2
+    @property
+    def dout(self) -> float:
+        return self.dout_mmc if self.dout_mmc is not None else \
+            self.dout_nom - self.dout_tol                          # 19.8
+    @property
+    def a(self) -> float:
+        return self.a_mmc if self.a_mmc is not None else \
+            self.a_nom + self.a_tol                                # 23.65
+    @property
+    def wound_halves(self) -> int:
+        """Recessed (winding-carrying) halves in the assembly: 2 for
+        E+E twins, 1 for E+I (the flat plate has no recess)."""
+        return 1 if self.assembly_type.endswith("+I") else 2
+    @property
+    def window_h_min(self) -> float:
+        """MMC winding-window height of ONE half: the directly
+        toleranced datasheet dim F (no double tolerance stack)."""
+        return self.window_mmc if self.window_mmc is not None else \
+            self.window_nom - self.window_tol                      # 1.5
+    @property
+    def window_total_min(self) -> float:
+        """MMC winding-window height of the ASSEMBLY."""
+        return self.wound_halves * self.window_h_min
+    @property
+    def window_total_nom(self) -> float:
+        return self.wound_halves * self.window_nom
+    @property
+    def window_h_nom(self) -> float:
+        return self.window_nom                                     # 1.6
+    @property
+    def plate_nom(self) -> float:
+        """Back-plate thickness, DERIVED: half height minus window."""
+        return self.half_h_nom - self.window_nom                   # 2.0
+
+
+@dataclass
+class Margins:
+    """Clearance rules (mm). Diametral for pcb2core_*, radial for cu2pcb_*."""
+    # PCB cutout to core, diametral, against the MMC core (CoreDims
+    # .bd/.din/.dout/.a properties resolve to worst-case material
+    # condition), so these are guaranteed floors, realized only when
+    # the core piece is at its material limit. v7.1 platform decision:
+    # 0.15 across the board, contingent on the fab-drawing note
+    # requiring <= +/-0.1 mm on internal routed cutouts.
+    pcb2core_bd:   float = 0.15   # outer-leg slot height clearance
+    pcb2core_din:  float = 0.15   # center-pole hole clearance
+    pcb2core_dout: float = 0.15   # PCB stays inside winding window by this much
+    pcb2core_a:    float = 0.15   # overall cutout clearance
+    # Copper to PCB edge, radial (v7.1: 0.3, above the 0.25 mm
+    # IPC-2221 working minimum to routed edges):
+    cu2pcb_in:     float = 0.3    # copper to inner PCB edge
+    cu2pcb_out:    float = 0.3    # copper to outer PCB edge
+    # Copper to copper (slit width), and via termination:
+    cu2cu:         float = 0.6   # v7.1.1: IPC-2221 Table 6-1 uncoated
+                                  # external, 31-50 V band (35 V bus) - no
+                                  # conformal-coat dependency. Costs 0.08
+                                  # mohm on the ER23 choke vs 0.3.
+    via_area_dia:  float = 2.3    # v6.1: fits the 4-via "+"
+    # Real plated vias (v6). Each via SITE holds `vias_per_site` drilled
+    # barrels of `via_drill_mm` with `via_plating_um` copper wall,
+    # spaced (drill + 0.5) mm along the ring tangent. Set
+    # via_drill_mm=None for the legacy solid-cylinder model (used by
+    # the pre-v6 FEA validation campaign).
+    via_drill_mm:   float = 0.5
+    via_plating_um: float = 35.0
+    vias_per_site:  int   = 4
+    # Vertical copper-to-core clearance, applied at BOTH the top and bottom
+    # of the stack (outermost copper to core plate inner face):
+    cu2core_z:     float = 0.2
+    pcb_h_tol:     float = 0.10   # +10% PCB build-height tolerance,
+                                  # applied to the stack in fit checks
+    # Optional overrides; None -> via_area_dia / 2
+    r_fillet_outer: float = None  # concave fillet at outer-circle junctions
+    r_round_inner:  float = None  # convex round at inner-circle junctions
+
+
+# ------------------------------------------------------------------------------
+# 2. DERIVED DIMENSIONS
+# ------------------------------------------------------------------------------
+
+@dataclass
+class Derived:
+    bd_pcb: float; din_pcb: float; dout_pcb: float; a_pcb: float
+    r_in_win: float; r_out_win: float; r_bd_win: float
+    half_slit: float; x_tab: float; y_tab_top: float
+    r_cap: float; r_fo: float; r_ri: float
+    max_stack_mm: float
+    via_drill_mm: float = 0.5; via_plating_um: float = 35.0
+    vias_per_site: int = 4
+
+
+def derive(core: CoreDims, m: Margins) -> Derived:
+    for name, value in vars(m).items():
+        if value is not None and (not np.isfinite(value) or value < 0):
+            raise ValueError(f"{name} must be finite and nonnegative")
+    if m.via_area_dia <= 0 or m.cu2cu <= 0:
+        raise ValueError("via landing diameter and copper slit must be positive")
+    if m.via_drill_mm is not None:
+        if not isinstance(m.vias_per_site, int) or not 1 <= m.vias_per_site <= 4:
+            raise ValueError("vias_per_site must be an integer from 1 to 4")
+        if not 0 < 2 * m.via_plating_um / 1000 < m.via_drill_mm:
+            raise ValueError("via plating must be positive and less than the drill radius")
+    for name, value in (("core depth", core.bd), ("post diameter", core.din),
+                        ("window diameter", core.dout), ("core width", core.a),
+                        ("window height", core.window_total_min)):
+        if not np.isfinite(value) or value <= 0:
+            raise ValueError(f"{name} must be finite and positive")
+    if core.bd + m.pcb2core_bd >= core.dout - m.pcb2core_dout:
+        raise ValueError("outer-leg slot height must be smaller than the PCB window diameter")
+    bd_pcb   = core.bd   + m.pcb2core_bd     # 12.95
+    din_pcb  = core.din  + m.pcb2core_din    # 8.35
+    dout_pcb = core.dout - m.pcb2core_dout   # 19.6
+    a_pcb    = core.a    + m.pcb2core_a      # 23.85
+
+    r_in  = din_pcb / 2 + m.cu2pcb_in        # 4.55
+    r_out = dout_pcb / 2 - m.cu2pcb_out      # 9.3
+    r_bd  = bd_pcb / 2                       # 6.475 = leg-slot half-height (ref)
+
+    d = Derived(
+        bd_pcb=bd_pcb, din_pcb=din_pcb, dout_pcb=dout_pcb, a_pcb=a_pcb,
+        r_in_win=r_in, r_out_win=r_out, r_bd_win=r_bd,
+        half_slit=m.cu2cu / 2,
+        x_tab=m.cu2cu / 2 + m.via_area_dia,
+        y_tab_top=r_out + m.cu2cu + m.via_area_dia,
+        r_cap=m.via_area_dia / 2,
+        via_drill_mm=m.via_drill_mm, via_plating_um=m.via_plating_um,
+        vias_per_site=m.vias_per_site,
+        r_fo=m.r_fillet_outer if m.r_fillet_outer is not None else m.via_area_dia / 2,
+        r_ri=m.r_round_inner  if m.r_round_inner  is not None else m.via_area_dia / 2,
+        # dual-half sandwich: min window height x2, minus top+bottom margins
+        max_stack_mm=(core.window_total_min - 2 * m.cu2core_z)
+        / (1.0 + m.pcb_h_tol),
+    )
+    _validate(d, m)
+    return d
+
+
+def _validate(d: Derived, m: Margins) -> None:
+    if d.r_out_win <= d.r_in_win:
+        raise ValueError("outer winding radius must exceed inner winding radius")
+    if d.half_slit >= d.r_in_win:
+        raise ValueError("slit is wider than the inner circle")
+    if d.x_tab >= d.r_out_win:
+        raise ValueError("tab lies outside the outer circle; reduce via_area_dia")
+    if m.via_drill_mm is not None:
+        offs = via_cluster_offsets(d)
+        need = max(np.hypot(ot, orr) for ot, orr in offs) \
+            + m.via_drill_mm / 2 + 0.175
+        if need > d.r_cap + 1e-9:
+            raise ValueError(
+                "via cluster does not fit: %d x %.2f mm drills need a "
+                "%.2f mm pad radius but via_area_dia/2 = %.2f. Reduce "
+                "vias_per_site or enlarge via_area_dia to %.1f."
+                % (m.vias_per_site, m.via_drill_mm, need, d.r_cap,
+                   2 * need + 0.05))
+    fillet_top = np.sqrt((d.r_out_win + d.r_fo)**2 - (d.x_tab + d.r_fo)**2)
+    if d.y_tab_top - d.r_cap <= fillet_top:
+        raise ValueError("cap and outer fillet overlap; adjust pad diameter or radii")
+    inner_round_top = np.sqrt((d.r_in_win + d.r_ri)**2 - (d.half_slit + d.r_ri)**2)
+    if inner_round_top >= d.y_tab_top - d.r_cap:
+        raise ValueError("inner round overlaps the termination cap; reduce r_round_inner")
+    if d.max_stack_mm <= 0:
+        raise ValueError("cu2core_z margin leaves no vertical room in the core window")
+
+
+# ------------------------------------------------------------------------------
+# 3. GEOMETRY CONSTRUCTION (exact boundary trace)
+# ------------------------------------------------------------------------------
+
+def _arc(cx, cy, r, a0, a1, n=180):
+    """Arc as list of (x, y), angles in radians, a0 -> a1 (direction preserved)."""
+    return [(cx + r * np.cos(t), cy + r * np.sin(t))
+            for t in np.linspace(a0, a1, n)]
+
+
+def build_outline(d: Derived) -> np.ndarray:
+    """Trace the closed boundary of the finished winding, counter-slit first.
+
+    Tangency solutions (right half; left half is the x-mirror):
+
+    Semicircular cap        center (half_slit + r_cap, y_tab_top - r_cap)
+    Outer concave fillet    tangent to line x = x_tab and to circle r_out_win:
+                            center x = x_tab + r_fo
+                            center y = sqrt((r_out_win + r_fo)^2 - center_x^2)
+    Inner convex round      tangent to line x = half_slit and circle r_in_win:
+                            center x = half_slit + r_ri
+                            center y = sqrt((r_in_win + r_ri)^2 - center_x^2)
+    """
+    c, xt, yt = d.half_slit, d.x_tab, d.y_tab_top
+    Rin, Rout = d.r_in_win, d.r_out_win
+    r_cap, r_fo, r_ri = d.r_cap, d.r_fo, d.r_ri
+
+    # --- cap ---
+    cap_cx, cap_cy = c + r_cap, yt - r_cap
+
+    # --- outer fillet tangent points ---
+    fo_cx = xt + r_fo
+    fo_cy = np.sqrt((Rout + r_fo)**2 - fo_cx**2)
+    to_line = (xt, fo_cy)                                   # on tab edge
+    to_circ = (fo_cx * Rout / (Rout + r_fo),                # on outer circle
+               fo_cy * Rout / (Rout + r_fo))
+
+    # --- inner round tangent points ---
+    ri_cx = c + r_ri
+    ri_cy = np.sqrt((Rin + r_ri)**2 - ri_cx**2)
+    ti_line = (c, ri_cy)                                    # on slit wall
+    ti_circ = (ri_cx * Rin / (Rin + r_ri),                  # on inner circle
+               ri_cy * Rin / (Rin + r_ri))
+
+    pts = []
+    # 1) right cap, over the top: 180 deg -> 0 deg
+    pts += _arc(cap_cx, cap_cy, r_cap, np.pi, 0)
+    # 2) down right tab edge to fillet start
+    pts.append(to_line)
+    # 3) outer fillet (concave; center in the void): 180 deg -> tangent angle
+    a1 = np.arctan2(to_circ[1] - fo_cy, to_circ[0] - fo_cx) + 2 * np.pi
+    pts += _arc(fo_cx, fo_cy, r_fo, np.pi, a1)
+    # 4) outer circle, long way (right -> bottom -> left)
+    th1 = np.arctan2(to_circ[1], to_circ[0])
+    pts += _arc(0, 0, Rout, th1, (np.pi - th1) - 2 * np.pi, n=720)
+    # 5) left outer fillet (mirror), into left tab edge
+    a0 = np.arctan2(to_circ[1] - fo_cy, -(to_circ[0] - fo_cx))
+    pts += _arc(-fo_cx, fo_cy, r_fo, a0, 0)
+    # 6) up left tab edge, then left cap 180 deg -> 0 deg
+    pts.append((-xt, cap_cy))
+    pts += _arc(-cap_cx, cap_cy, r_cap, np.pi, 0)
+    # 7) down left slit wall to inner round
+    pts.append((-c, ri_cy))
+    # 8) left inner round (convex; removes a copper sliver)
+    aL = np.arctan2(ti_circ[1] - ri_cy, ri_cx - ti_circ[0])
+    pts += _arc(-ri_cx, ri_cy, r_ri, 0, aL)
+    # 9) inner circle, long way around the bottom
+    ph1 = np.arctan2(ti_circ[1], -ti_circ[0])
+    ph2 = np.arctan2(ti_circ[1],  ti_circ[0]) + 2 * np.pi
+    pts += _arc(0, 0, Rin, ph1, ph2, n=720)
+    # 10) right inner round back to the slit wall
+    aR = np.arctan2(ti_circ[1] - ri_cy, ti_circ[0] - ri_cx) + 2 * np.pi
+    pts += _arc(ri_cx, ri_cy, r_ri, aR, np.pi)
+    # 11) up right slit wall; closes into the cap start
+    pts.append((c, cap_cy))
+
+    return np.array(pts)
+
+
+
+# ------------------------------------------------------------------------------
+# 3b. CORE OUTLINE AT MAXIMUM MATERIAL CONDITION (plan view)
+# ------------------------------------------------------------------------------
+
+def core_outline_mmc(core: CoreDims, r_corner: float = 0.8):
+    """Plan-view core outline at MMC: largest solid, smallest window.
+
+    MMC values (ER23/3.6/13): pole dia = din_nom + tol = 8.2
+                              window dia = dout_nom - tol = 19.8
+                              depth      = bd_nom + tol   = 12.75
+                              width      = a_nom + tol    = 23.65
+    Each outer leg = rectangle strip bounded inside by the window-circle arc,
+    clipped at y = +/- depth/2, with R0.8 outer corners (arc-end corner radii
+    of the real core are omitted -- cosmetic only).
+    Returns (list_of_leg_polygons, pole_radius, half_depth, half_width).
+    """
+    Rw   = core.dout / 2                    # 9.9  window radius (MMC)
+    hy   = core.bd / 2                      # 6.375 half depth (MMC)
+    hx   = core.a / 2                       # 11.825 half width (MMC)
+    r_p  = core.din / 2                     # 4.1  pole radius (MMC)
+    xw   = np.sqrt(Rw**2 - hy**2)           # 7.574 arc/edge intersection
+
+    def leg(sgn):
+        # Build the RIGHT leg explicitly, then mirror for the left.
+        pts = [(xw, hy)]                                   # arc/top-edge junction
+        pts += _arc(hx - r_corner,  hy - r_corner, r_corner,  np.pi/2, 0, n=24)
+        pts += _arc(hx - r_corner, -hy + r_corner, r_corner,  0, -np.pi/2, n=24)
+        pts.append((xw, -hy))                              # bottom-edge/arc junction
+        a = np.arctan2(hy, xw)                             # ~40 deg
+        pts += _arc(0, 0, Rw, -a, a, n=180)                # inner face through (Rw, 0)
+        pts = np.array(pts)
+        if sgn < 0:
+            pts = pts * np.array([-1.0, 1.0])              # mirror about x = 0
+        return pts
+
+    return [leg(+1), leg(-1)], r_p, hy, hx
+
+
+# ------------------------------------------------------------------------------
+# 4. RENDERING
+# ------------------------------------------------------------------------------
+
+def render_axes(ax, d: Derived, outline: np.ndarray,
+                core: CoreDims = None, annotate: bool = True,
+                show_pcb: bool = False, pcb_margin: float = 1.5) -> None:
+    """Render the winding (and optional core MMC overlay) onto given axes.
+
+    Shared by the CLI (draw -> PNG) and the GUI (embedded canvas).
+
+    show_pcb (v6.15) overlays the PCB outline in very light green: the
+    Edge.Cuts square (via columns + pcb_margin, same rule as every
+    export), the centre pole hole at din_pcb, and both leg-slot
+    cutouts. With annotate also on, the pcb2core / cu2pcb margin
+    callouts are drawn; pcb2core values need the core overlay and are
+    skipped when core is None.
+    """
+    ax.fill(outline[:, 0], outline[:, 1], color="#b87333", alpha=0.9,
+            edgecolor="#7a4a1e", linewidth=1.2, zorder=2)
+
+    t = np.linspace(0, 2 * np.pi, 400)
+    pcb_half = None
+    if show_pcb:
+        g = pcb_geometry(d, {"via_ring_r": via_ring_r(d)}, pcb_margin)
+        pcb_half = g["half"]
+        pcb_kw = dict(color="#65AA86", lw=1.1, alpha=0.95, zorder=1.5)
+        h = g["half"]
+        ax.plot([-h, h, h, -h, -h], [-h, -h, h, h, -h], **pcb_kw)
+        ax.plot(g["hole_r"] * np.cos(t), g["hole_r"] * np.sin(t), **pcb_kw)
+        for sgn in (+1, -1):
+            so = _slot_outline(g, sgn)
+            ax.plot(np.append(so[:, 0], so[0, 0]),
+                    np.append(so[:, 1], so[0, 1]), **pcb_kw)
+    for R in (d.r_in_win, d.r_out_win):
+        ax.plot(R * np.cos(t), R * np.sin(t), 'k--', lw=0.7, alpha=0.4, zorder=3)
+    for sx in (+1, -1):  # via landing zones (concentric with caps)
+        ax.plot(sx * (d.half_slit + d.r_cap) + d.r_cap * np.cos(t),
+                d.y_tab_top - d.r_cap + d.r_cap * np.sin(t),
+                ':', color='k', lw=0.8, alpha=0.6, zorder=3)
+
+    if core is not None:
+        legs, r_pole, hy, hx = core_outline_mmc(core)
+        for leg in legs:
+            ax.fill(leg[:, 0], leg[:, 1], facecolor="0.55", alpha=0.40,
+                    edgecolor="0.25", hatch="///", lw=1.0, zorder=4)
+        ax.fill(r_pole * np.cos(t), r_pole * np.sin(t), facecolor="0.55",
+                alpha=0.40, edgecolor="0.25", hatch="///", lw=1.0, zorder=4)
+        ax.plot([-hx, hx, hx, -hx, -hx], [hy, hy, -hy, -hy, hy],
+                color="0.25", lw=0.5, ls=":", alpha=0.5, zorder=4)
+
+    lim = d.y_tab_top * 1.25
+    if annotate:
+        an = dict(arrowprops=dict(arrowstyle='->', lw=0.8), fontsize=8, color="#1D3138", zorder=6)
+        # tangency geometry for arrow targets
+        fo_cx = d.x_tab + d.r_fo
+        fo_cy = np.sqrt((d.r_out_win + d.r_fo)**2 - fo_cx**2)
+        ri_cx = d.half_slit + d.r_ri
+        ri_cy = np.sqrt((d.r_in_win + d.r_ri)**2 - ri_cx**2)
+        ax.annotate(f"Inner R {d.r_in_win:.3f}",
+                    xy=(d.r_in_win * 0.707, -d.r_in_win * 0.707),
+                    xytext=(0.97 * lim, -0.85 * lim), ha="right", **an)
+        ax.annotate(f"Outer R {d.r_out_win:.3f}",
+                    xy=(-d.r_out_win * 0.707, -d.r_out_win * 0.707),
+                    xytext=(-0.98 * lim, -0.85 * lim), **an)
+        # v6.6: slit text centred on the y-axis -> straight vertical
+        # leader that cannot cross the via-cap callout to its right
+        ax.annotate(f"Slit {2 * d.half_slit:.2f}",
+                    xy=(0, (d.r_out_win + d.y_tab_top) / 2),
+                    xytext=(0, 0.94 * lim), ha="center", **an)
+        ax.annotate(f"Cap R{d.r_cap:.2f}",
+                    xy=(d.half_slit + d.r_cap * 1.7, d.y_tab_top - d.r_cap * 0.3),
+                    xytext=(0.97 * lim, 0.97 * lim), ha="right", **an)
+        ax.annotate(f"R{d.r_fo:.2f} fillet",
+                    xy=(fo_cx - 0.85 * d.r_fo, fo_cy - 0.53 * d.r_fo),
+                    xytext=(0.97 * lim, 0.72 * lim), ha="right", **an)
+        ax.annotate(f"R{d.r_ri:.2f} round",
+                    xy=(-(ri_cx - 0.80 * d.r_ri), ri_cy - 0.60 * d.r_ri),
+                    xytext=(-0.98 * lim, 0.55 * lim), **an)
+        if core is not None:
+            # v6.6: pole text on the -y axis at the r_in/r_out callout
+            # row height -> vertical leader that no longer crosses the
+            # r_in_win arrow
+            ax.annotate(f"pole \u00d8{core.din:.2f} MMC",
+                        xy=(0, -core.din / 2),
+                        xytext=(0, -0.85 * lim), ha="center", **an)
+            ax.annotate(f"window \u00d8{core.dout:.2f} MMC",
+                        xy=(core.dout / 2 * 0.94, -core.dout / 2 * 0.34),
+                        xytext=(0.97 * lim, -0.30 * lim), ha="right", **an)
+        if show_pcb:
+            # v6.15 PCB margin callouts, dark green so their leaders read
+            # as belonging to the light-green board outline.
+            ang = dict(arrowprops=dict(arrowstyle='->', lw=0.8,
+                                       color="#2e7d32"),
+                       fontsize=8, color="#256544", zorder=6,
+                       bbox=dict(facecolor="white", edgecolor="none",
+                                 alpha=0.75, pad=1.0))
+            cu2pcb_in = d.r_in_win - d.din_pcb / 2
+            cu2pcb_out = d.dout_pcb / 2 - d.r_out_win
+            # left mid-height band is free of existing callouts: stack
+            # the two radial cu2pcb values there, straight leaders.
+            ax.annotate(f"cu2pcb_in = {cu2pcb_in:.3f}",
+                        xy=(-(d.din_pcb / 2 + cu2pcb_in / 2) * 0.985,
+                            0.12 * d.din_pcb),
+                        xytext=(-0.98 * lim, 0.30 * lim), **ang)
+            ax.annotate(f"cu2pcb_out = {cu2pcb_out:.3f}",
+                        xy=(-(d.r_out_win + cu2pcb_out / 2) * 0.995,
+                            -0.10 * d.dout_pcb),
+                        xytext=(-0.98 * lim, 0.12 * lim), **ang)
+            if core is not None:
+                # diametral clearances, quoted as the Margins rules are
+                pcb2core_bd = d.bd_pcb - core.bd
+                pcb2core_din = d.din_pcb - core.din
+                ax.annotate(f"pcb2core_bd = {pcb2core_bd:.2f} diam",
+                            xy=(0.92 * d.a_pcb / 2, d.bd_pcb / 2),
+                            xytext=(0.93 * lim, 0.29 * lim), ha="right",
+                            **ang)
+                ax.annotate(f"pcb2core_din = {pcb2core_din:.2f} diam",
+                            xy=(d.din_pcb / 2 * 0.66,
+                                d.din_pcb / 2 * 0.75),
+                            xytext=(0.97 * lim, 0.52 * lim), ha="right", **ang)
+
+    ax.set_aspect('equal')
+    if pcb_half is not None:
+        lim = max(lim, pcb_half * 1.06)
+    ax.set_xlim(-lim, lim); ax.set_ylim(-lim, lim * 1.05)
+    ax.axhline(0, color='gray', lw=0.4, alpha=0.5)
+    ax.axvline(0, color='gray', lw=0.4, alpha=0.5)
+    ax.grid(True, lw=0.3, alpha=0.3)
+    ax.set_xlabel("x (mm)", color="#48616B")
+    ax.set_ylabel("y (mm)", color="#48616B")
+    ax.tick_params(colors="#48616B", labelsize=8)
+    for spine in ax.spines.values():
+        spine.set_color("#CCD8D8")
+    ax.set_title(f"Single-turn winding{' with core at MMC' if core else ''}\n"
+                 f"Track {d.r_out_win - d.r_in_win:.3f} mm   ·   "
+                 f"Slit {2 * d.half_slit:.2f} mm   ·   Landing Ø{2 * d.r_cap:.2f} mm",
+                 fontsize=10, color="#213F48", pad=8)
+
+
+def draw(d: Derived, outline: np.ndarray, path_png: str,
+         core: CoreDims = None, annotate: bool = True) -> None:
+    fig, ax = plt.subplots(figsize=(9, 10))
+    render_axes(ax, d, outline, core=core, annotate=annotate)
+    fig.tight_layout()
+    fig.savefig(path_png, dpi=180)
+    plt.close(fig)
+
+
+# ------------------------------------------------------------------------------
+# 6. WINDING PLAN + STACKUP (electrical structure and layer assignment)
+# ------------------------------------------------------------------------------
+
+VIA_ENTRY_FACTOR = 1.9   # see winding_dcr; FEA A/B 2026-07-30
+
+
+def via_current_check(d, plan, stack, I_rms: dict,
+                      dT_C: float = 10.0) -> dict:
+    """Per-winding via current-rating check, the number a parts
+    reviewer computes: I per barrel vs the ISOLATED-via chart rating
+    I = 0.048 * dT^0.44 * A[mil^2]^0.725 (IPC-2221 external-trace
+    coefficient, the common via-calculator convention). The chart
+    assumes a lone barrel between thin traces; barrels bonded to a
+    planar winding stack run ~mK above the surrounding copper, so the
+    chart is very conservative here - but it is what reviews use.
+    """
+    if d.via_drill_mm is None:
+        raise ValueError("via barrel rating requires a plated drill and wall thickness")
+    if not np.isfinite(dT_C) or dT_C <= 0:
+        raise ValueError("via temperature rise must be finite and positive")
+    if any(not np.isfinite(i) or i < 0 for i in I_rms.values()):
+        raise ValueError("RMS currents must be finite and nonnegative")
+    t = d.via_plating_um / 1000.0
+    A_mm2 = np.pi * (d.via_drill_mm * t - t * t)
+    I_chart = 0.048 * dT_C ** 0.44 * (A_mm2 / 0.00064516) ** 0.725
+    out = {"A_barrel_mm2": A_mm2, "I_chart_A": I_chart, "dT_C": dT_C,
+           "windings": {}}
+    for w in plan.windings:
+        Ib = I_rms.get(w.name, 0.0) / d.vias_per_site
+        out["windings"][w.name] = {
+            "I_per_barrel_A": Ib, "J_A_mm2": Ib / A_mm2,
+            "margin": I_chart / Ib if Ib > 0 else float("inf"),
+            "ok": Ib <= I_chart}
+    return out
+
+
+def via_cluster_offsets(d) -> list:
+    """Barrel offsets per site as (tangential, radial) mm pairs.
+
+    1-3 barrels: a line along the ring tangent at pitch drill+0.5
+    (0.5 mm drill webs). 4 barrels: a "+" - two on the tangent axis,
+    two on the radial axis, arm radius (drill+0.5)/sqrt(2) so the
+    ADJACENT-arm (diagonal) drill web is exactly 0.5 mm; the pad-fit
+    price of the + is that sqrt(2), which is why 4 barrels need
+    via_area ~2.3 while 2 fit at 2.0.
+    """
+    if d.via_drill_mm is None:
+        return [(0.0, 0.0)]
+    p = d.via_drill_mm + 0.5
+    n = d.vias_per_site
+    if n <= 3:
+        return [((j - (n - 1) / 2.0) * p, 0.0) for j in range(n)]
+    if n == 4:
+        a = p / np.sqrt(2.0)
+        return [(-a, 0.0), (a, 0.0), (0.0, -a), (0.0, a)]
+    raise ValueError("vias_per_site supports 1..4 (got %d)" % n)
+
+CU_WEIGHTS_UM = {"0.5 oz": 17.5, "1 oz": 35.0, "2 oz": 70.0, "3 oz": 105.0}
+
+# winding color coding: primaries warm, secondaries cool
+_PRI_COLORS = ["#B6503B", "#D59132", "#e377c2", "#8c564b"]
+_SEC_COLORS = ["#287C9C", "#2D8268", "#9467bd", "#17becf"]
+
+
+@dataclass
+class Winding:
+    """One electrical winding, realized as `turns` single-turn layers."""
+    name: str          # "P1", "S2", ...
+    role: str          # "primary" | "secondary"
+    turns: int         # total turns of THIS winding
+    parallel: int = 1  # layers in parallel per turn: paralleled layers of
+                       # one turn share the same rotation and chain vias
+    axis_deg: float = None   # v6.5: region-axis OVERRIDE (deg, math
+                       # convention, +x = 0). None -> computed by
+                       # region_axes() from the role and the number of
+                       # windings sharing that role.
+
+
+@dataclass
+class WindingPlan:
+    """Electrical structure: an explicit list of windings.
+
+    Turns are entered PER WINDING (not a shared value, not a sum), so
+    e.g. a 6:1:1 transformer with unequal secondaries is P1=6, S1=1, S2=1.
+    total_layers = sum of turns over all windings (one turn per layer).
+    """
+    kind: str                       # "transformer" | "inductor"
+    windings: list                  # list[Winding]
+    axis_mode: str = "fit"          # v6.5: "fit" | "split" - see
+                                    # region_axes()
+    chirality: str = "CW"           # v7.2: "CW" (canonical) | "CCW"
+                                    # (in-plane y-mirror twin; see the
+                                    # v7.2.0 header entry)
+
+    def validate(self) -> None:
+        if self.kind not in ("transformer", "inductor"):
+            raise ValueError(f"unknown magnetic type '{self.kind}'")
+        if self.axis_mode not in ("fit", "split"):
+            raise ValueError(f"unknown axis_mode '{self.axis_mode}' "
+                             "(expected 'fit' or 'split')")
+        if self.chirality not in ("CW", "CCW"):
+            raise ValueError(f"unknown chirality '{self.chirality}' "
+                             "(expected 'CW' or 'CCW')")
+        if not self.windings:
+            raise ValueError("at least one winding is required")
+        names = [w.name for w in self.windings]
+        if len(set(names)) != len(names):
+            raise ValueError("winding names must be unique")
+        for w in self.windings:
+            if not isinstance(w.name, str) or not w.name.strip() or w.name == BLANK_LAYER:
+                raise ValueError("a winding needs a nonblank name other than '-'")
+            if w.axis_deg is not None and not np.isfinite(w.axis_deg):
+                raise ValueError(f"{w.name}: winding axis must be finite")
+            if w.role not in ("primary", "secondary"):
+                raise ValueError(f"{w.name}: unknown role '{w.role}'")
+            if not (isinstance(w.turns, int) and w.turns >= 1):
+                raise ValueError(
+                    f"{w.name}: turns must be an integer >= 1 (got {w.turns})")
+            if not (isinstance(w.parallel, int) and w.parallel >= 1):
+                raise ValueError(
+                    f"{w.name}: parallel must be an integer >= 1 "
+                    f"(got {w.parallel})")
+        n_pri = sum(1 for w in self.windings if w.role == "primary")
+        n_sec = sum(1 for w in self.windings if w.role == "secondary")
+        if self.kind == "transformer" and (n_pri < 1 or n_sec < 1):
+            raise ValueError("transformer requires at least 1 primary AND "
+                             "at least 1 secondary winding")
+        if self.kind == "inductor" and n_sec > 0:
+            raise ValueError("inductor cannot have secondary windings")
+        if n_sec > MAX_SECONDARIES:
+            raise ValueError(
+                "at most %d secondary windings are supported (got %d): "
+                "each role owns a 180 deg half of the via ring and the "
+                "core leg slots eat ~87 deg of it, so a third chain has "
+                "nowhere to land" % (MAX_SECONDARIES, n_sec))
+        if n_pri > MAX_PRIMARIES:
+            raise ValueError(
+                "at most %d primary windings are supported (got %d)"
+                % (MAX_PRIMARIES, n_pri))
+
+    @property
+    def chi_sign(self) -> float:
+        """v7.2: +1.0 for CW (canonical), -1.0 for CCW (y-mirror)."""
+        return -1.0 if self.chirality == "CCW" else 1.0
+
+    @property
+    def total_layers(self) -> int:
+        return sum(w.turns * w.parallel for w in self.windings)
+
+    def turns_of(self, name: str) -> int:
+        return next(w.turns for w in self.windings if w.name == name)
+
+    def of_role(self, role: str) -> list:
+        return [w for w in self.windings if w.role == role]
+
+
+def winding_colors(plan: WindingPlan) -> dict:
+    """Stable name -> hex color map: primaries warm, secondaries cool."""
+    out, ip, isec = {}, 0, 0
+    for w in plan.windings:
+        if w.role == "primary":
+            out[w.name] = _PRI_COLORS[ip % len(_PRI_COLORS)]; ip += 1
+        else:
+            out[w.name] = _SEC_COLORS[isec % len(_SEC_COLORS)]; isec += 1
+    return out
+
+
+BLANK_LAYER = "-"   # v7.0: sentinel for an intentionally empty copper layer
+
+
+@dataclass
+class Stackup:
+    """Layer assignment, top to bottom. Single turn per layer only (for now).
+
+    Copper weight and dielectric thickness are GLOBAL for the whole stack.
+
+    layer_windings   winding name per copper layer, or BLANK_LAYER ("-")
+                     for an intentionally empty layer (v7.0). The list
+                     length is the UTILIZED layer count; it may exceed
+                     plan.total_layers by the number of blanks. A blank
+                     still occupies its copper thickness in z (the
+                     platform stackup is fixed), but produces no coil,
+                     no MMF step, no ACR layer, no capacitance
+                     electrode and no artwork in any export.
+    layer_turns      v7.0 OPTIONAL explicit turn per layer (same length,
+                     None or 0 on blanks). None -> legacy rule: the k-th
+                     occurrence of a winding top-to-bottom is turn
+                     k // parallel + 1. With the list, each turn of each
+                     winding must appear exactly `parallel` times, in
+                     ANY layer order - e.g. a 2T x 2p palindrome
+                     [1, 2, 2, 1].
+    cu_weight        CU_WEIGHTS_UM key, applied to every layer
+    dielectric_mm    dielectric gap between every adjacent layer pair
+    er, tan_d        dielectric permittivity and loss tangent (see
+                     DIELECTRICS presets), used by the capacitance tools
+    """
+    layer_windings: list
+    cu_weight: str = "2 oz"
+    dielectric_mm: float = 0.127   # 5 mil polyimide (v6.2 default)
+    er: float = 4.4               # dielectric relative permittivity
+    tan_d: float = 0.020          # dielectric loss tangent
+    diel_name: str = "FR4"        # material label, used by the exporters
+    layer_turns: list = None      # v7.0, see docstring
+
+    def validate(self, plan: WindingPlan) -> None:
+        plan.validate()
+        if not np.isfinite(self.er) or self.er < 1:
+            raise ValueError("relative permittivity must be finite and at least 1")
+        if not np.isfinite(self.tan_d) or self.tan_d < 0:
+            raise ValueError("dielectric loss tangent must be finite and nonnegative")
+        n = plan.total_layers
+        n_blank = sum(1 for nm in self.layer_windings if nm == BLANK_LAYER)
+        if len(self.layer_windings) - n_blank != n:
+            raise ValueError(
+                f"expected {n} winding layers, got "
+                f"{len(self.layer_windings) - n_blank} "
+                f"({len(self.layer_windings)} utilized incl. {n_blank} "
+                f"blank)")
+        if self.cu_weight not in CU_WEIGHTS_UM:
+            raise ValueError(f"unknown copper weight '{self.cu_weight}'")
+        if not (isinstance(self.dielectric_mm, (int, float))
+                and np.isfinite(self.dielectric_mm) and self.dielectric_mm > 0):
+            raise ValueError(f"dielectric thickness must be > 0 "
+                             f"(got {self.dielectric_mm})")
+        counts = {w.name: 0 for w in plan.windings}
+        for nm in self.layer_windings:
+            if nm == BLANK_LAYER:
+                continue
+            if nm not in counts:
+                raise ValueError(f"layer assigned to unknown winding '{nm}'")
+            counts[nm] += 1
+        bad = [f"{w.name}: assigned {counts[w.name]}, needs "
+               f"{w.turns * w.parallel} ({w.turns} turns x {w.parallel} "
+               f"parallel)"
+               for w in plan.windings
+               if counts[w.name] != w.turns * w.parallel]
+        if bad:
+            raise ValueError("layer assignment does not match winding turns "
+                             "-> " + "; ".join(bad))
+        if self.layer_turns is not None:
+            if len(self.layer_turns) != len(self.layer_windings):
+                raise ValueError(
+                    "layer_turns length %d != layer count %d"
+                    % (len(self.layer_turns), len(self.layer_windings)))
+            per = {w.name: {} for w in plan.windings}
+            turns_of = {w.name: w.turns for w in plan.windings}
+            for nm, t in zip(self.layer_windings, self.layer_turns):
+                if nm == BLANK_LAYER:
+                    continue
+                if not (isinstance(t, int) and 1 <= t <= turns_of[nm]):
+                    raise ValueError(
+                        f"{nm}: layer turn must be an integer in "
+                        f"1..{turns_of[nm]} (got {t!r})")
+                per[nm][t] = per[nm].get(t, 0) + 1
+            for w in plan.windings:
+                bad_t = [f"turn {t}: {per[w.name].get(t, 0)}x (needs "
+                         f"{w.parallel}x)"
+                         for t in range(1, w.turns + 1)
+                         if per[w.name].get(t, 0) != w.parallel]
+                if bad_t:
+                    raise ValueError(
+                        f"{w.name}: each turn must appear exactly "
+                        f"{w.parallel} time(s) in layer_turns -> "
+                        + "; ".join(bad_t))
+
+    def turns_map(self, plan: WindingPlan) -> list:
+        """Per-layer turn numbers (None on blanks): layer_turns when
+        given, else the legacy occurrence rule."""
+        if self.layer_turns is not None:
+            return [None if nm == BLANK_LAYER else t
+                    for nm, t in zip(self.layer_windings, self.layer_turns)]
+        par = {w.name: w.parallel for w in plan.windings}
+        seen, out = {}, []
+        for nm in self.layer_windings:
+            if nm == BLANK_LAYER:
+                out.append(None)
+                continue
+            k = seen.get(nm, 0)
+            seen[nm] = k + 1
+            out.append(k // par[nm] + 1)
+        return out
+
+    def total_thickness_mm(self) -> float:
+        n = len(self.layer_windings)
+        return (n * CU_WEIGHTS_UM[self.cu_weight] / 1000.0
+                + (n - 1) * self.dielectric_mm)
+
+
+def stack_height_mm(n_layers: int, cu_weight: str,
+                    dielectric_mm: float) -> float:
+    """Physical stack height: n copper layers + (n-1) dielectric gaps."""
+    return (n_layers * CU_WEIGHTS_UM[cu_weight] / 1000.0
+            + (n_layers - 1) * dielectric_mm)
+
+
+def max_layers_fit(d: Derived, cu_weight: str, dielectric_mm: float) -> int:
+    """Max copper layers fitting the dual-half core window (see Derived
+    .max_stack_mm): n*t_cu + (n-1)*t_diel <= max_stack."""
+    t = CU_WEIGHTS_UM[cu_weight] / 1000.0
+    return max(0, int(np.floor((d.max_stack_mm + dielectric_mm)
+                               / (t + dielectric_mm) + 1e-9)))
+
+
+def render_stack_axes(ax, plan: WindingPlan, stack: Stackup) -> None:
+    """Cross-section preview of the stackup, to scale, color coded by winding.
+
+    Shared by the GUI preview canvas and any CLI/report use.
+    """
+    from matplotlib.patches import Rectangle
+    colors = winding_colors(plan)
+    t = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+    g = stack.dielectric_mm
+    total = stack.total_thickness_mm()
+    tmap = stack.turns_map(plan)
+    par = {w.name: w.parallel for w in plan.windings}
+    y = total
+    for i, nm in enumerate(stack.layer_windings):
+        if nm == BLANK_LAYER:
+            ax.add_patch(Rectangle((0, y - t), 1, t, facecolor="#d9d9d9",
+                                   edgecolor="k", lw=0.4, hatch="..."))
+            ax.text(1.06, y - t / 2, f"L{i + 1}  (blank)", va="center",
+                    fontsize=8, color="#777777")
+        else:
+            ax.add_patch(Rectangle((0, y - t), 1, t, facecolor=colors[nm],
+                                   edgecolor="k", lw=0.4))
+            lbl = f"L{i + 1}  {nm}"
+            if par[nm] > 1 or stack.layer_turns is not None:
+                lbl += f"  T{tmap[i]}"
+            ax.text(1.06, y - t / 2, lbl, va="center", fontsize=8)
+        y -= t
+        if i < len(stack.layer_windings) - 1:
+            ax.add_patch(Rectangle((0, y - g), 1, g, facecolor="#f0ead6",
+                                   edgecolor="#cccccc", lw=0.3))
+            y -= g
+    ax.set_xlim(-0.35, 1.9)
+    ax.set_ylim(-0.05 * total, 1.05 * total)
+    ax.set_xticks([])
+    ax.set_ylabel("mm")
+    ax.set_title(f"Stackup preview - total {total:.3f} mm\n"
+                 f"cu {stack.cu_weight} "
+                 f"({CU_WEIGHTS_UM[stack.cu_weight]:g} um/layer), "
+                 f"dielectric {g:g} mm", fontsize=9)
+
+
+# ------------------------------------------------------------------------------
+# 7. 3D STACK ASSEMBLY (coil rotations + via chaining)
+# ------------------------------------------------------------------------------
+# Conventions (viewed from +z): +x right, +y up. All coils carry CLOCKWISE
+# current (in via = tab clockwise of the slit axis, out via = counter-cw tab).
+# Primary via region: bottom half (-y axis). Secondary via region: top (+y).
+#
+# The canonical coil (slit along +y) has its via centers at +/- theta_v from
+# the slit axis, theta_v = atan2(half_slit + r_cap, y_tab_top - r_cap).
+# Rotating a coil by exactly 2*theta_v lands its out pad on the neighbor
+# coil's in pad, so an n-turn winding forms an n+1 via chain with angular
+# pitch 2*theta_v, centered on the region axis (y-symmetric):
+#   via k     (k = 0..n):  axis + s*(2k - n) * theta_v
+#   turn j    (j = 1..n):  coil rotation = axis - 90 + s*(2j - 1 - n) * theta_v
+# where s = WindingPlan.chi_sign (v7.2): +1 for CW (canonical), -1 for
+# CCW - the in-plane y-mirror. Computed region axes mirror A -> 180 - A
+# in region_axes(); the canonical outline is y-symmetric, so those two
+# substitutions ARE the complete per-layer mirror (layer order fixed).
+# Middle turn of an odd-n winding sits exactly on the axis (the "horseshoe");
+# even n puts the middle VIA exactly on the axis. Turn j > mid is a CCW
+# rotation of the mid turn, j < mid is CW. Via k=0 is the winding IN terminal
+# (enters turn 1), via k=n is the OUT terminal (leaves turn n); vias in
+# between link turn k to turn k+1 across their layers.
+
+MAX_PRIMARIES = 2
+MAX_SECONDARIES = 2
+
+# Each ROLE owns one 180 deg half of the via ring, centred here.
+_REGION_CENTER_DEG = {"primary": 270.0, "secondary": 90.0}
+
+
+def via_ring_r(d: Derived) -> float:
+    """Radius of the via-pad centre ring (mm)."""
+    return float(np.hypot(d.half_slit + d.r_cap, d.y_tab_top - d.r_cap))
+
+
+def pad_half_angle_deg(d: Derived) -> float:
+    """Angular half-width of a via landing pad seen from the core axis."""
+    return float(np.degrees(np.arcsin(min(d.r_cap / via_ring_r(d), 1.0))))
+
+
+def slot_margin_deg(d: Derived) -> float:
+    """Angle from the +/-x axis at which a via PAD first clears the core
+    leg-slot cutout.
+
+    The leg slots remove all board material in the band |y| <= bd_pcb/2
+    outside the dout_pcb tongue arc. The via ring normally sits beyond
+    that tongue, so a pad is on board only where
+
+        |Rv*sin(phi)| - r_cap > bd_pcb/2.
+
+    Returns that limiting phi in degrees (0 if the whole ring, pad
+    included, stays inside the tongue and the slots are irrelevant).
+    """
+    Rv = via_ring_r(d)
+    if Rv + d.r_cap <= d.dout_pcb / 2:
+        return 0.0
+    q = (d.bd_pcb / 2 + d.r_cap) / Rv
+    if q >= 1.0:
+        raise ValueError(
+            "via ring r = %.3f mm cannot clear the %.3f mm leg-slot band "
+            "at ANY angle; the via pads have no board to land on"
+            % (Rv, d.bd_pcb / 2 + d.r_cap))
+    return float(np.degrees(np.arcsin(q)))
+
+
+def pad_slot_margin_mm(d: Derived, angle_deg: float) -> float:
+    """Signed clearance (mm) from a via pad at `angle_deg` to the core
+    leg-slot cutout. Positive = pad fully on board.
+
+    Two ways to be clear: sit above/below the slot band, or sit inside
+    the tongue arc entirely. The better of the two is returned.
+    """
+    Rv = via_ring_r(d)
+    a = np.radians(angle_deg)
+    by_band = abs(Rv * np.sin(a)) - d.r_cap - d.bd_pcb / 2
+    by_tongue = d.dout_pcb / 2 - (Rv + d.r_cap)
+    return float(max(by_band, by_tongue))
+
+
+def winding_span_deg(d: Derived, turns: int) -> float:
+    """Half-angle of copper+pad a `turns`-turn chain occupies about its
+    region axis: the terminal via sits at turns*theta_v, and its pad
+    adds pad_half_angle_deg on top."""
+    return turns * via_pitch_deg(d) + pad_half_angle_deg(d)
+
+
+def min_web_deg(d: Derived, m_cu2cu: float = None) -> float:
+    """Minimum angular gap between via columns of DIFFERENT windings so
+    their pads keep a cu2cu web.
+
+    Chord between pad centres must reach 2*r_cap + cu2cu. Within one
+    winding the chain pitch 2*theta_v already delivers exactly that
+    (that IS how theta_v is constructed), so this returns 2*theta_v
+    whenever cu2cu is the design value - it is computed rather than
+    assumed so a changed cu2cu propagates.
+    """
+    if m_cu2cu is None:
+        m_cu2cu = 2.0 * d.half_slit
+    Rv = via_ring_r(d)
+    q = (2 * d.r_cap + m_cu2cu) / (2 * Rv)
+    if q >= 1.0:
+        raise ValueError("via pads cannot be separated on this ring")
+    return float(2 * np.degrees(np.arcsin(q)))
+
+
+def slot_free_arc(d: Derived, role: str) -> tuple:
+    """(start, end) degrees of the arc in this role's half of the via
+    ring that actually has board under it.
+
+    The leg slots remove the band |y| <= bd_pcb/2 outside the dout_pcb
+    tongue, which clips slot_margin_deg() off BOTH ends of the 180 deg
+    half. Everything between the returned angles can host via pads.
+    """
+    C = _REGION_CENTER_DEG[role]
+    lo = slot_margin_deg(d)
+    return (C - (90.0 - lo), C + (90.0 - lo))
+
+
+def suggest_region_axes(d: Derived, plan: WindingPlan, role: str) -> dict:
+    """Solve the region axes for one role.
+
+    Two rules, selected by WindingPlan.axis_mode:
+
+      "split" - divide the role's full 180 deg half into k equal sectors
+                and take each bisector (k=1 -> 90 / 270; k=2 -> 45 / 135
+                for the secondaries). Geometrically naive: on ER-class
+                cores the diagonals point straight at the leg cutouts.
+
+      "fit"   - center chains in equal sectors of the slot-free arc.
+                If two unequal chains need more room, place their terminal
+                centers with equal angular spare space at the boundaries
+                and between chains after allowing the copper web.
+                A single winding stays centered at 90 or 270 degrees.
+
+    Returns {"requested", "fitted", "feasible", "arc", "shift_deg",
+    "reason"}. "requested" is always the naive 180 deg split so the
+    report can state what was asked for and what was used.
+    """
+    ws = plan.of_role(role)
+    k = len(ws)
+    C = _REGION_CENTER_DEG[role]
+    req = [C + 90.0 * (2 * i - (k - 1)) / k for i in range(k)]
+    if k == 0:
+        return {"requested": [], "fitted": [], "feasible": True,
+                "arc": None, "shift_deg": 0.0, "reason": None}
+
+    a0, a1 = slot_free_arc(d, role)
+    half_arc = (a1 - a0) / 2.0
+    sector = 2.0 * half_arc / k
+    fitted = [a0 + (2 * i + 1) * half_arc / k for i in range(k)]
+    tv = via_pitch_deg(d)
+    web = min_web_deg(d)
+    spans = [w.turns * tv for w in ws]  # axis to terminal via center
+    # slot_free_arc already includes the complete pad radius, so its
+    # endpoints delimit *centers*. Keep the familiar equal-sector axes
+    # when feasible; otherwise distribute the spare arc around unequal chains.
+    if k == 2 and (fitted[0] - spans[0] < a0 or fitted[1] + spans[1] > a1
+                   or fitted[1] - spans[1] - fitted[0] - spans[0] < web):
+        spare = (a1 - a0 - 2 * sum(spans) - web) / 3.0
+        if spare >= -1e-9:
+            fitted = [a0 + max(spare, 0.0) + spans[0],
+                      a1 - max(spare, 0.0) - spans[1]]
+    reasons = []
+    for w, axis, span in zip(ws, fitted, spans):
+        if axis - span < a0 - 1e-9 or axis + span > a1 + 1e-9:
+            reasons.append(f"{w.name} via centers extend beyond the "
+                           f"slot-free arc {a0:.2f}–{a1:.2f} deg")
+    for i in range(k - 1):
+        gap = fitted[i + 1] - spans[i + 1] - fitted[i] - spans[i]
+        if gap < web - 1e-9:
+            reasons.append(f"{ws[i].name} and {ws[i + 1].name} leave "
+                           f"{gap:.2f} deg between nearest via centers; "
+                           f"{web:.2f} deg is required")
+    ok = not reasons
+    shift = max(abs(f - r) for f, r in zip(fitted, req)) if k else 0.0
+    note = None
+    if ok and shift > 1e-9:
+        note = ("axes %s deg fit the winding spans and pad spacing "
+                "within the %.2f–%.2f deg slot-free arc"
+                % ("/".join("%.2f" % v for v in fitted), a0, a1))
+    return {"requested": req, "fitted": fitted, "feasible": ok,
+            "arc": (a0, a1), "sector_deg": sector, "shift_deg": shift,
+            "reason": ("; ".join(reasons) if reasons else note)}
+
+
+def region_axes(d: Derived, plan: WindingPlan) -> dict:
+    """Region axis (deg) per winding name, plus the fitting record.
+
+    Returns (axes, info) where axes maps winding name -> axis in degrees
+    and info maps role -> the suggest_region_axes() dict. A winding with
+    an explicit Winding.axis_deg keeps it verbatim (and is excluded from
+    the shift bookkeeping - you asked for that angle, you get it).
+
+    axis_mode:
+      "fit"   - equal-split bisectors, pushed symmetrically outward to
+                the nearest feasible axes when the leg slots demand it
+      "split" - the literal bisectors; assemble_stack3d() then raises if
+                a pad lands in a slot
+    """
+    axes, info = {}, {}
+    for role in ("primary", "secondary"):
+        ws = plan.of_role(role)
+        if not ws:
+            continue
+        sug = suggest_region_axes(d, plan, role)
+        use = sug["fitted"] if plan.axis_mode == "fit" else sug["requested"]
+        if plan.chirality == "CCW":
+            # v7.2: in-plane y-mirror - computed axes map A -> 180 - A.
+            # Feasibility is mirror-invariant (the slot-free arc is
+            # symmetric about the role center), so the CW verdict,
+            # sector and shift bookkeeping carry over unchanged; the
+            # reported angle lists are mirrored so the axis-fitting
+            # record matches the artwork actually built.
+            sug = dict(sug)
+            sug["requested"] = [(180.0 - a) % 360.0
+                                for a in sug["requested"]]
+            sug["fitted"] = [(180.0 - a) % 360.0 for a in sug["fitted"]]
+            use = [(180.0 - a) % 360.0 for a in use]
+        info[role] = sug
+        for w, a in zip(ws, use):
+            axes[w.name] = float(w.axis_deg if w.axis_deg is not None
+                                 else a)
+    return axes, info
+
+
+def _site_barrels(d: Derived, angle_deg: float) -> list:
+    """Physical centers and outside radii of the barrels at one site (mm)."""
+    angle = np.radians(angle_deg)
+    cos_a, sin_a = np.cos(angle), np.sin(angle)
+    site_r = via_ring_r(d)
+    barrel_r = 0.85 * d.r_cap if d.via_drill_mm is None else d.via_drill_mm / 2
+    return [((site_r + radial) * cos_a - tangent * sin_a,
+             (site_r + radial) * sin_a + tangent * cos_a, barrel_r)
+            for tangent, radial in via_cluster_offsets(d)]
+
+
+_VIA_CHECK_CACHE = {}
+
+
+def _distances_to_polygon(points, polygon):
+    """Minimum distance from each point to a closed polygon boundary (mm)."""
+    edges = np.roll(polygon, -1, axis=0) - polygon
+    lengths_sq = np.maximum(np.einsum("ij,ij->i", edges, edges), 1e-30)
+    distances = []
+    # Keep memory bounded for dense copper outlines.
+    for start in range(0, len(points), 64):
+        delta = points[start:start + 64, None, :] - polygon
+        projection = np.clip(np.einsum("ijk,jk->ij", delta, edges) / lengths_sq, 0, 1)
+        delta -= projection[:, :, None] * edges
+        distances.extend(np.sqrt(np.min(np.einsum("ijk,ijk->ij", delta, delta), axis=1)))
+    return np.asarray(distances)
+
+
+def via_geometry_check(d: Derived, plan: WindingPlan, axes: dict,
+                       decimate: int = 1) -> dict:
+    """Polygon-based in-plane check of every via column against every coil
+    rotation present in the stack.
+
+    Each physical barrel and its plated annular land must sit inside
+    both connected turns and clear every unrelated turn. Each rotated
+    winding outline is also checked against the routed outer-leg slots;
+    achieved copper setback and the design target are included in the result. With one winding per half
+    that used to be automatic; with two secondaries sharing the top
+    half it is the binding constraint, so it is checked here up front
+    rather than only when the layer-check figure is drawn.
+
+    Returns via-to-copper and copper-to-routed-slot distances in mm.
+    Raises ValueError naming the offending turn on physical interference.
+    """
+    key = (d.r_in_win, d.r_out_win, d.half_slit, d.x_tab, d.y_tab_top, d.r_cap,
+           d.r_fo, d.r_ri, d.via_drill_mm, d.vias_per_site, d.a_pcb, d.bd_pcb,
+           d.dout_pcb, decimate,
+           tuple(sorted(axes.items())), tuple((w.name, w.turns) for w in plan.windings),
+           plan.chirality)
+    if key in _VIA_CHECK_CACHE:
+        cached = _VIA_CHECK_CACHE[key]
+        if isinstance(cached, str):
+            raise ValueError(cached)
+        return cached.copy()
+    if len(_VIA_CHECK_CACHE) >= 128:
+        _VIA_CHECK_CACHE.clear()
+    from matplotlib.path import Path as _MplPath
+    tv = via_pitch_deg(d)
+    outline = build_outline(d)[::decimate]
+
+    pcb = pcb_geometry(d, {"via_ring_r": via_ring_r(d)})
+    cutouts = [_slot_outline(pcb, side) for side in (-1, 1)]
+    slots = [(_MplPath(np.vstack((poly, poly[0])), closed=True), poly) for poly in cutouts]
+    edge_clearance, edge_at = np.inf, None
+    full_outline = build_outline(d) if decimate != 1 else outline
+
+    sites = []           # (winding, k, angle)
+    rots = []            # (winding, turn, rotation)
+    s_chi = plan.chi_sign          # v7.2: same sign as assemble_stack3d
+    for w in plan.windings:
+        ax = axes[w.name]
+        n = w.turns
+        for k in range(n + 1):
+            sites.append((w.name, k, ax + s_chi * (2 * k - n) * tv))
+        for j in range(1, n + 1):
+            rots.append((w.name, j,
+                         ax - 90.0 + s_chi * (2 * j - 1 - n) * tv))
+
+    def _min_dist(px, py, xy):
+        a = xy
+        b = np.roll(xy, -1, axis=0)
+        ab = b - a
+        ap = np.column_stack([px - a[:, 0], py - a[:, 1]])
+        t = np.clip(np.einsum("ij,ij->i", ap, ab)
+                    / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-30),
+                    0, 1)
+        pr = a + ab * t[:, None]
+        return float(np.min(np.hypot(px - pr[:, 0], py - pr[:, 1])))
+
+    worst, at, npairs = np.inf, None, 0
+    land = 0.175 if d.via_drill_mm is not None else 0.0
+    try:
+        for wn, j, rot in rots:
+            xy = _rot2d(outline, rot)
+            path = _MplPath(xy)
+            full_xy = _rot2d(full_outline, rot) if decimate != 1 else xy
+            full_path = _MplPath(np.vstack((full_xy, full_xy[0])), closed=True)
+            # Pad center tests alone miss the fillet projecting into a routed
+            # slot. Use the actual polygons emitted by the PCB exporters.
+            for slot_path, slot_xy in slots:
+                to_slot = _distances_to_polygon(full_xy, slot_xy)
+                if slot_path.intersects_path(full_path, filled=True):
+                    inside = slot_path.contains_points(full_xy)
+                    penetration = (f" by at least {max(to_slot[inside]):.3f} mm"
+                                   if inside.any() else "")
+                    raise ValueError(f"{wn} turn {j}: winding copper intersects a routed "
+                                     f"core-leg slot{penetration}. Adjust the winding axis, "
+                                     "termination geometry or turn count.")
+                gap = min(float(to_slot.min()),
+                          float(_distances_to_polygon(slot_xy, full_xy).min()))
+                if gap < edge_clearance:
+                    edge_clearance, edge_at = gap, (wn, j)
+            for sw, k, ang in sites:
+                member = sw == wn and k in (j - 1, j)
+                for cx, cy, radius in _site_barrels(d, ang):
+                    inside = path.contains_point((cx, cy))
+                    gap = _min_dist(cx, cy, xy) - radius - land
+                    if member:
+                        if not inside or gap < -1e-9:
+                            raise ValueError(
+                                f"{wn} turn {j}: via pad at {ang:.2f} deg "
+                                "extends beyond its winding landing area")
+                        continue
+                    npairs += 1
+                    if inside or gap <= 0:
+                        raise ValueError(
+                            f"{sw} via {k} at {ang:.2f} deg overlaps {wn} "
+                            f"turn {j}. Separate the winding axes, reduce "
+                            "turns or reduce the via landing diameter.")
+                    if gap < worst:
+                        worst, at = gap, (sw, k, ang, wn, j)
+    except ValueError as exc:
+        _VIA_CHECK_CACHE[key] = str(exc)
+        raise
+    out = {"worst_clear_mm": (None if not np.isfinite(worst) else worst),
+           "at": at, "n_pairs": npairs,
+           "pcb_edge_clearance_mm": edge_clearance, "pcb_edge_at": edge_at,
+           "pcb_edge_target_mm": d.dout_pcb / 2 - d.r_out_win}
+    _VIA_CHECK_CACHE[key] = out.copy()
+    return out
+
+
+@dataclass
+class CoilPlacement:
+    layer: int        # 0-based, top to bottom
+    winding: str
+    turn: int         # 1-based within its winding
+    rot_deg: float    # CCW rotation of the canonical coil about +z
+    z_mm: float       # true z of the layer (bottom layer = 0)
+
+
+@dataclass
+class ViaColumn:
+    winding: str
+    angle_deg: float  # position angle (standard math convention)
+    z0_mm: float
+    z1_mm: float
+    kind: str         # "in" | "out" | "link"
+
+
+def via_pitch_deg(d: Derived) -> float:
+    """Angular offset of a via center from the coil slit axis (theta_v)."""
+    return np.degrees(np.arctan2(d.half_slit + d.r_cap,
+                                 d.y_tab_top - d.r_cap))
+
+
+def assemble_stack3d(d: Derived, plan: WindingPlan, stack: Stackup):
+    """Compute coil placements and via columns for the full stack.
+
+    Returns (placements, vias, meta) where meta holds theta_v, layer
+    pitch, via ring radius, via cylinder radius, the resolved region
+    axes and the axis-fitting record. Raises ValueError if a via pad
+    lands in a core leg slot, if two windings' chains collide, or if a
+    barrel would cut foreign copper.
+    """
+    stack.validate(plan)
+    h = stack.total_thickness_mm()
+    if h > d.max_stack_mm + 1e-9:
+        raise ValueError(
+            "stack height %.3f mm exceeds the %.3f mm core-window budget; "
+            "max %d layers at cu=%s, dielectric=%g mm" % (
+                h, d.max_stack_mm,
+                max_layers_fit(d, stack.cu_weight, stack.dielectric_mm),
+                stack.cu_weight, stack.dielectric_mm))
+    theta_v = via_pitch_deg(d)
+    s_chi = plan.chi_sign                  # v7.2: +1 CW / -1 CCW
+    n_layers = len(stack.layer_windings)   # v7.0: utilized incl. blanks
+    pitch = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0 + stack.dielectric_mm
+    z_of = lambda i: (n_layers - 1 - i) * pitch          # L1 on top
+    tmap = stack.turns_map(plan)           # v7.0: per-layer turn numbers
+
+    axes, axis_info = region_axes(d, plan)
+    for role, sug in axis_info.items():
+        if plan.axis_mode == "fit" and not sug["feasible"] and all(
+                w.axis_deg is None for w in plan.of_role(role)):
+            raise ValueError(
+                "%s region cannot be laid out: %s" % (role, sug["reason"]))
+
+    occurrences = {}
+    for i, nm in enumerate(stack.layer_windings):
+        occurrences.setdefault(nm, []).append(i)
+
+    placements, vias = [], []
+    for w in plan.windings:
+        axis = axes[w.name]
+        n = w.turns
+        if 2 * winding_span_deg(d, n) > 180.0:
+            raise ValueError(
+                f"{w.name}: {n} turns span "
+                f"{2 * winding_span_deg(d, n):.1f} deg of copper/vias, "
+                f"exceeding the 180 deg {w.role} region; reduce turns or "
+                f"via_area_dia")
+        # Check interior sites too: a manual axis can place the
+        # terminals on opposite sides of a slot while crossing the cutout.
+        for k in range(n + 1):
+            ang = axis + s_chi * (2 * k - n) * theta_v
+            marg = pad_slot_margin_mm(d, ang)
+            if marg < 0:
+                lo = slot_margin_deg(d)
+                n_max = int(np.floor(
+                    (90.0 - lo) / theta_v))
+                raise ValueError(
+                    f"{w.name}: with the region axis at {axis:.2f} deg, "
+                    f"via pad {k} at {ang:.2f} deg hangs "
+                    f"{-marg:.2f} mm over the core leg slot (no PCB "
+                    f"there). Board material on the via ring only exists "
+                    f"between {lo:.2f} and {180 - lo:.2f} deg (and its "
+                    f"mirror), which allows at most {n_max} turns about "
+                    f"a centred axis. Move the axis, cut turns, or "
+                    f"reduce via_area_dia.")
+        lays = occurrences[w.name]
+        # v7.0: turn per layer from Stackup.turns_map - explicit
+        # layer_turns when given (any order, e.g. a 2Tx2p palindrome
+        # 1,2,2,1), else the legacy rule (k-th occurrence top-to-bottom
+        # is turn k // parallel + 1). Paralleled layers of one turn
+        # share the same rotation and chain vias regardless of where
+        # they sit in the stack.
+        turn_of = [tmap[li] for li in lays]
+        for li, j in zip(lays, turn_of):
+            placements.append(CoilPlacement(
+                li, w.name, j,
+                axis - 90.0 + s_chi * (2 * j - 1 - n) * theta_v,
+                z_of(li)))
+        group = {j: [z_of(li) for li, jj in zip(lays, turn_of) if jj == j]
+                 for j in range(1, n + 1)}
+        for k in range(n + 1):
+            ang = axis + s_chi * (2 * k - n) * theta_v
+            if k == 0:
+                kind, zz = "in", group[1]
+            elif k == n:
+                kind, zz = "out", group[n]
+            else:
+                kind, zz = "link", group[k] + group[k + 1]
+            vias.append(ViaColumn(w.name, ang, min(zz), max(zz), kind))
+
+    # inter-winding pad web (cheap analytic gate before the exact one)
+    web_min = min_web_deg(d)
+    for i, va in enumerate(vias):
+        for vb in vias[i + 1:]:
+            if va.winding == vb.winding:
+                continue
+            sep = abs((va.angle_deg - vb.angle_deg + 180.0) % 360.0 - 180.0)
+            if sep < web_min - 1e-9:
+                raise ValueError(
+                    "%s via at %.2f deg and %s via at %.2f deg are only "
+                    "%.2f deg apart; %.2f deg is needed to keep the "
+                    "%.2f mm cu2cu web between their pads. Separate the "
+                    "region axes (currently %s)."
+                    % (va.winding, va.angle_deg, vb.winding, vb.angle_deg,
+                       sep, web_min, 2 * d.half_slit,
+                       ", ".join("%s=%.2f" % (n_, axes[n_])
+                                 for n_ in sorted(axes))))
+    chk = via_geometry_check(d, plan, axes)
+
+    meta = {
+        "theta_v": theta_v,
+        "chirality": plan.chirality,
+        "layer_pitch": pitch,
+        "via_ring_r": via_ring_r(d),
+        "via_cyl_r": 0.85 * d.r_cap,       # slightly less than the via area
+        "stack_top_z": z_of(0),
+        "axes_deg": axes,
+        "axis_info": axis_info,
+        "axis_mode": plan.axis_mode,
+        "via_clearance_mm": chk["worst_clear_mm"],
+        "pcb_edge_clearance_mm": chk["pcb_edge_clearance_mm"],
+        "pcb_edge_target_mm": chk["pcb_edge_target_mm"],
+        "pcb_edge_at": chk["pcb_edge_at"],
+        "slot_free_arc_deg": (slot_margin_deg(d), 180.0 - slot_margin_deg(d)),
+    }
+    return placements, vias, meta
+
+
+def _rot2d(pts: np.ndarray, deg: float) -> np.ndarray:
+    a = np.radians(deg)
+    c, s_ = np.cos(a), np.sin(a)
+    return pts @ np.array([[c, s_], [-s_, c]])
+
+
+def render_stack3d_axes(ax3d, d: Derived, plan: WindingPlan, stack: Stackup,
+                        z_exag: float = 15.0, outline: np.ndarray = None):
+    """Isometric 3D view of the populated stack (matplotlib 3d axes).
+
+    Copper z positions are exaggerated by `z_exag` for visibility (true
+    thicknesses are stated in the title). All vias are drawn as THROUGH-HOLE
+    columns spanning the full board; winding terminals are labeled. Shared by the GUI canvas and CLI/report use.
+    """
+    from matplotlib.colors import to_rgb
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    placements, vias, meta = assemble_stack3d(d, plan, stack)
+    colors = winding_colors(plan)
+    if outline is None:
+        outline = build_outline(d)
+    pts = outline[::4]                                   # decimate for speed
+    ze = z_exag
+    pitch_e = meta["layer_pitch"] * ze
+
+    # Coils are extruded to their true (z-exaggerated) copper thickness so
+    # tab/via junctions read clearly at any viewing angle (flat polygons are
+    # invisible edge-on and made connected pads look detached).
+    t_cu_e = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0 * ze
+    pts_c = pts[::2]                       # coarser for the side-wall quads
+    for pl in sorted(placements, key=lambda p: p.z_mm):
+        xy = _rot2d(pts_c, pl.rot_deg)
+        z0 = pl.z_mm * ze
+        z1 = z0 + t_cu_e
+        top = list(zip(xy[:, 0], xy[:, 1], np.full(len(xy), z1)))
+        bot = list(zip(xy[:, 0], xy[:, 1], np.full(len(xy), z0)))
+        faces = [top, bot[::-1]]
+        for a in range(len(xy) - 1):
+            faces.append([bot[a], bot[a + 1], top[a + 1], top[a]])
+        faces.append([bot[-1], bot[0], top[0], top[-1]])
+        # Distinguish the horizontal foil face from its thin cut edges.
+        rgb = np.asarray(to_rgb(colors[pl.winding]))
+        edges = np.roll(xy, -1, axis=0) - xy
+        lengths = np.maximum(np.hypot(edges[:, 0], edges[:, 1]), 1e-12)
+        side_light = .75 + .17 * (edges[:, 1] - edges[:, 0]) / (1.42 * lengths)
+        tones = np.vstack([rgb, .65 * rgb, side_light[:, None] * rgb])
+        poly = Poly3DCollection(faces, facecolors=tones, edgecolors=tones,
+                                linewidths=.15, antialiased=False)
+        ax3d.add_collection3d(poly)
+
+    # Draw the same barrel locations used by the fabrication and clearance
+    # models. Collect the walls in z-slices so the 3-D painter can order
+    # them against the foils as the user rotates the view.
+    ring = np.linspace(0, 2 * np.pi, 19)
+    unit_circle = np.column_stack((np.cos(ring), np.sin(ring)))
+    top_e = meta["stack_top_z"] * ze
+    z_top = top_e + t_cu_e
+    z_cuts = sorted({0.0, z_top} | {pl.z_mm * ze for pl in placements}
+                    | {pl.z_mm * ze + t_cu_e for pl in placements})
+    for v in vias:
+        barrels = _site_barrels(d, v.angle_deg)
+        walls = [np.array([cx, cy]) + r * unit_circle for cx, cy, r in barrels]
+        for za, zb in zip(z_cuts, z_cuts[1:]):
+            faces = []
+            for xy in walls:
+                lower = np.column_stack((xy, np.full(len(xy), za)))
+                upper = np.column_stack((xy, np.full(len(xy), zb)))
+                faces.extend(np.stack((lower[:-1], lower[1:], upper[1:], upper[:-1]), axis=1))
+            copper = np.array(to_rgb("#C18B5C"))
+            light = .81 + .17 * np.cos(ring[:-1] + np.pi / 3)
+            tones = np.tile(light[:, None] * copper, (len(walls), 1))
+            ax3d.add_collection3d(Poly3DCollection(
+                faces, facecolors=tones, edgecolors=tones, linewidths=.1,
+                antialiased=False))
+        for cx, cy, outer_r in barrels:
+            # Indicate the opening on the board surface. The small display
+            # offset keeps coplanar faces from hiding the bore or its land.
+            plated = d.via_drill_mm is not None
+            land_r = outer_r + 0.175 if plated else outer_r
+            bore_r = outer_r - d.via_plating_um / 1000 if plated else 0
+            for radius, offset, color in ((land_r, .003, "#D7A673"),
+                                           (bore_r, .006, "#354449")):
+                if radius <= 0:
+                    continue
+                xy = np.array([cx, cy]) + radius * unit_circle
+                cap = np.column_stack((xy, np.full(len(xy), z_top + offset)))
+                ax3d.add_collection3d(Poly3DCollection(
+                    [cap], facecolor=color, edgecolor="none", linewidths=0))
+        if v.kind != "link":
+            a = np.radians(v.angle_deg)
+            label_r = meta["via_ring_r"] + d.r_cap + 1
+            ax3d.text(label_r * np.cos(a), label_r * np.sin(a),
+                      z_top + 0.45 * pitch_e, f"{v.winding} {v.kind.upper()}",
+                      fontsize=8, ha="center", color=colors[v.winding], weight="bold", zorder=1000,
+                      bbox=dict(facecolor="white", alpha=.85, edgecolor="none", pad=.7))
+
+    lim = d.y_tab_top * 1.18
+    zmax = top_e + t_cu_e + 2.6 * pitch_e
+    ax3d.set_xlim(-lim, lim); ax3d.set_ylim(-lim, lim)
+    ax3d.set_zlim(-0.4 * pitch_e, zmax)
+    ax3d.set_box_aspect((2 * lim, 2 * lim, zmax + 0.4 * pitch_e))
+    for axis in (ax3d.xaxis, ax3d.yaxis, ax3d.zaxis):
+        axis.set_pane_color((.96, .98, .98, 1.0))
+    ax3d.tick_params(colors="#47616B", labelsize=8)
+    ax3d.set_xlabel("x (mm)", color="#47616B"); ax3d.set_ylabel("y (mm)", color="#47616B")
+    ax3d.set_zticks([])
+    ax3d.view_init(elev=32, azim=-55)
+    ax3d.set_title(
+        f"Populated stack - {len(stack.layer_windings)} layers "
+        f"({plan.total_layers} winding), "
+        f"cu {stack.cu_weight}, diel {stack.dielectric_mm:g} mm "
+        f"(z exaggerated x{z_exag:g})\n"
+        f"via pitch {2 * via_pitch_deg(d):.2f} deg, via ring "
+        f"r = {meta['via_ring_r']:.2f} mm", fontsize=9)
+
+
+def render_layer_check_fig(fig, d: Derived, plan: WindingPlan,
+                           stack: Stackup) -> dict:
+    """Check each CAD via land against the full winding outline and plot it."""
+    from matplotlib.patches import Circle
+    placements, vias, meta = assemble_stack3d(d, plan, stack)
+    check = via_geometry_check(d, plan, meta["axes_deg"], decimate=1)
+    colors, outline = winding_colors(plan), build_outline(d)
+    sites = {}
+    for via in vias:
+        sites.setdefault(via.winding, []).append(via)
+
+    n = len(placements)
+    aspect = fig.get_figwidth() / fig.get_figheight()
+    # Choose the grid with the largest square panel for this figure.
+    cols = max(range(1, n + 1), key=lambda c: (
+        min(aspect / c, 1 / int(np.ceil(n / c))), -(c * int(np.ceil(n / c)) - n)))
+    rows = int(np.ceil(n / cols))
+    axes = fig.subplots(rows, cols, squeeze=False)
+    lim = d.y_tab_top * 1.12
+    land = 0.175 if d.via_drill_mm is not None else 0.0
+    for ax, layer in zip(axes.flat, sorted(placements, key=lambda item: item.layer)):
+        xy = _rot2d(outline, layer.rot_deg)
+        ax.fill(xy[:, 0], xy[:, 1], color=colors[layer.winding], alpha=.72)
+        links = sites[layer.winding][layer.turn - 1:layer.turn + 1]
+        for via in vias:
+            bonded = via in links
+            for x, y, barrel in _site_barrels(d, via.angle_deg):
+                ax.add_patch(Circle((x, y), barrel + land, zorder=3,
+                                    facecolor=colors[via.winding] if bonded else "none",
+                                    edgecolor="#192D37", linewidth=.9,
+                                    linestyle="-" if bonded else ":"))
+                if bonded and d.via_drill_mm is not None:
+                    ax.add_patch(Circle((x, y), barrel - d.via_plating_um / 1000,
+                                        facecolor="white", edgecolor="none", zorder=4))
+        ax.set_title(f"L{layer.layer + 1}   {layer.winding} / T{layer.turn}"
+                     f"   ({layer.rot_deg:.1f}°)", fontsize=9)
+        ax.set_aspect("equal")
+        ax.set_xlim(-lim, lim)
+        ax.set_ylim(-lim, lim)
+        ax.grid(True, lw=.3, alpha=.3)
+        ax.tick_params(labelsize=7)
+    for ax in list(axes.flat)[n:]:
+        ax.set_visible(False)
+    clearance = check["worst_clear_mm"]
+    minimum = ("No foreign pad on any winding layer." if clearance is None else
+               f"Minimum foreign-pad edge clearance to winding copper: {clearance:.3f} mm.")
+    edge = check["pcb_edge_clearance_mm"]
+    target = check["pcb_edge_target_mm"]
+    winding, turn = check["pcb_edge_at"]
+    edge_note = (f"Minimum copper-to-routed-leg-slot clearance: {edge:.3f} mm at "
+                 f"{winding} T{turn}; nominal setback {target:.3f} mm.")
+    if edge + .001 < target:
+        edge_note += " The rotated winding falls below the setback target."
+    fig.suptitle("Layer-by-layer via check. Solid rings bond to the winding. "
+                 "Dotted outlines mark pass-through via pads.\n"
+                 + minimum + "\n" + edge_note, fontsize=10)
+    return dict(check, layers=n, barrels_per_site=(d.vias_per_site if land else 1))
+
+
+# ------------------------------------------------------------------------------
+# 8. CAD / FEA EXPORT (DXF for AutoCAD, AEDT script for Ansys Maxwell)
+# ------------------------------------------------------------------------------
+
+# approximate ACI colors for DXF matching the winding palette
+_PRI_ACI = [1, 30, 6, 32]     # red, orange, magenta, brown-ish
+_SEC_ACI = [5, 3, 4, 2]       # blue, green, cyan, yellow-ish
+
+
+def pcb_geometry(d: Derived, meta: dict, pcb_margin: float = 1.5) -> dict:
+    """PCB body geometry for exports.
+
+    Internal features from the user-entered PCB parameters:
+      - central hole dia = din_pcb (pole clearance)
+      - outer-leg slots: |y| <= bd_pcb/2, from the dout_pcb tongue arc out to
+        x = +/- a_pcb/2
+    External: square board extending `pcb_margin` beyond the via columns.
+    """
+    if not np.isfinite(pcb_margin) or pcb_margin < 0:
+        raise ValueError("PCB margin must be finite and at least zero")
+    half = max(meta["via_ring_r"] + d.r_cap, d.a_pcb / 2) + pcb_margin
+    if half <= d.a_pcb / 2:
+        raise ValueError("Increase PCB margin so the leg cutouts lie inside the board edge")
+    x_in = np.sqrt((d.dout_pcb / 2) ** 2 - (d.bd_pcb / 2) ** 2)
+    return {"half": half, "hole_r": d.din_pcb / 2, "slot_hy": d.bd_pcb / 2,
+            "slot_x_out": d.a_pcb / 2, "slot_x_in": x_in,
+            "tongue_r": d.dout_pcb / 2}
+
+
+def _slot_outline(g: dict, sgn: int, n_arc: int = 60) -> np.ndarray:
+    """Closed outline of one leg-slot cutout (box minus tongue arc)."""
+    hy, xo, R = g["slot_hy"], g["slot_x_out"], g["tongue_r"]
+    a = np.arcsin(hy / R)
+    arc = [(sgn * R * np.cos(t), R * np.sin(t))
+           for t in np.linspace(-a, a, n_arc)]
+    pts = [(sgn * xo, -hy), (sgn * xo, hy)] + arc[::-1]
+    return np.array(pts)
+
+
+def _export_outline(d: Derived, decimate: int) -> np.ndarray:
+    if not isinstance(decimate, (int, np.integer)) or decimate < 1:
+        raise ValueError("Outline sampling step must be a positive integer")
+    outline = build_outline(d)
+    # Keep the principal segments even at the coarsest requested setting.
+    # Large strides otherwise turn a complete winding into one or two points.
+    return outline[::min(decimate, 8)]
+
+
+def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
+               pcb_margin: float = 1.5, decimate: int = 2) -> str:
+    """Write an AutoCAD-compatible R12 ASCII DXF of the full winding set.
+
+    DXF layers: one per copper layer ("L01_P1", ...), via drills and via
+    areas per winding ("VIA_<w>", "VIA_AREA_<w>"), and "PCB_OUTLINE"
+    (board edge, central hole, leg slots). Units: mm, plan view.
+    """
+    placements, vias, meta = assemble_stack3d(d, plan, stack)
+    g = pcb_geometry(d, meta, pcb_margin)
+    outline = _export_outline(d, decimate)
+    Rv, rc = meta["via_ring_r"], meta["via_cyl_r"]
+
+    aci = {}
+    ip = isec = 0
+    for w in plan.windings:
+        if w.role == "primary":
+            aci[w.name] = _PRI_ACI[ip % len(_PRI_ACI)]; ip += 1
+        else:
+            aci[w.name] = _SEC_ACI[isec % len(_SEC_ACI)]; isec += 1
+
+    layers = []
+    for pl in sorted(placements, key=lambda q: q.layer):
+        layers.append(("L%02d_%s" % (pl.layer + 1, pl.winding),
+                       aci[pl.winding]))
+    for w in plan.windings:
+        layers.append(("VIA_%s" % w.name, aci[w.name]))
+        layers.append(("VIA_AREA_%s" % w.name, 8))
+    layers.append(("DRILL", 1))
+    layers.append(("PCB_OUTLINE", 7))
+
+    def pline(f, layer, pts, closed=True):
+        f.write("0\nPOLYLINE\n8\n%s\n66\n1\n70\n%d\n" % (layer, 1 if closed else 0))
+        for x, y in pts:
+            f.write("0\nVERTEX\n8\n%s\n10\n%.6f\n20\n%.6f\n30\n0.0\n"
+                    % (layer, x, y))
+        f.write("0\nSEQEND\n")
+
+    def circle(f, layer, cx, cy, r):
+        f.write("0\nCIRCLE\n8\n%s\n10\n%.6f\n20\n%.6f\n30\n0.0\n40\n%.6f\n"
+                % (layer, cx, cy, r))
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("999\nplanar_magnetics_toolkit v%s - winding sense "
+                "(chirality): %s\n" % (__version__, meta["chirality"]))
+        f.write("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n")
+        f.write("0\nSECTION\n2\nTABLES\n")
+        f.write("0\nTABLE\n2\nLTYPE\n70\n1\n0\nLTYPE\n2\nCONTINUOUS\n70\n64\n"
+                "3\nSolid line\n72\n65\n73\n0\n40\n0.0\n0\nENDTAB\n")
+        f.write("0\nTABLE\n2\nLAYER\n70\n%d\n" % len(layers))
+        for name, color in layers:
+            f.write("0\nLAYER\n2\n%s\n70\n64\n62\n%d\n6\nCONTINUOUS\n"
+                    % (name, color))
+        f.write("0\nENDTAB\n0\nENDSEC\n")
+        f.write("0\nSECTION\n2\nENTITIES\n")
+        for pl in sorted(placements, key=lambda q: q.layer):
+            xy = _rot2d(outline, pl.rot_deg)
+            pline(f, "L%02d_%s" % (pl.layer + 1, pl.winding), xy)
+        for v in vias:
+            cx = Rv * np.cos(np.radians(v.angle_deg))
+            cy = Rv * np.sin(np.radians(v.angle_deg))
+            circle(f, "VIA_AREA_%s" % v.winding, cx, cy, d.r_cap)
+            if d.via_drill_mm is None:       # pre-v6 solid model
+                circle(f, "VIA_%s" % v.winding, cx, cy, rc)
+                continue
+            # v6 real vias: one finished-hole circle per barrel on the
+            # winding layer, plus the DRILL layer at tool size
+            th = np.radians(v.angle_deg)
+            tx, ty = -np.sin(th), np.cos(th)
+            rx, ry = np.cos(th), np.sin(th)
+            for ot, orr in via_cluster_offsets(d):
+                bx = cx + ot * tx + orr * rx
+                by = cy + ot * ty + orr * ry
+                circle(f, "VIA_%s" % v.winding, bx, by,
+                       d.via_drill_mm / 2 - d.via_plating_um / 1000.0)
+                circle(f, "DRILL", bx, by, d.via_drill_mm / 2)
+        h = g["half"]
+        pline(f, "PCB_OUTLINE",
+              [(-h, -h), (h, -h), (h, h), (-h, h)])
+        circle(f, "PCB_OUTLINE", 0.0, 0.0, g["hole_r"])
+        pline(f, "PCB_OUTLINE", _slot_outline(g, +1))
+        pline(f, "PCB_OUTLINE", _slot_outline(g, -1))
+        f.write("0\nENDSEC\n0\nEOF\n")
+    return path
+
+
+def export_allegro_skill(path: str, d: Derived, plan: WindingPlan,
+                         stack: Stackup, pcb_margin: float = 1.5,
+                         decimate: int = 2) -> str:
+    """Write an Allegro SKILL script (.il) that builds the board INSIDE
+    Cadence Allegro (tested target: Allegro X 24.1).
+
+    Allegro's .brd is a proprietary binary that cannot be written
+    directly; the native route is the same one this toolkit uses for
+    AEDT: emit a script, let the licensed tool build its own database.
+    The script creates the board outline + cutouts, one copper shape
+    per layer on the ETCH subclasses, and every plated barrel as a via
+    instance. Setup steps (once, ~3 minutes) are in the file header.
+    All geometry data is also embedded as plain SKILL lists at the top
+    of the file, so if any axl* signature differs in your release the
+    ground-truth coordinates survive untouched.
+    """
+    placements, vias, meta = assemble_stack3d(d, plan, stack)
+    g = pcb_geometry(d, meta, pcb_margin)
+    outline = _export_outline(d, decimate)
+    Rv = meta["via_ring_r"]
+    nl = len(stack.layer_windings)
+    lay_names = (["TOP"] + ["L%d" % i for i in range(2, nl)] + ["BOTTOM"])
+    drill = d.via_drill_mm if d.via_drill_mm is not None else \
+        2 * meta["via_cyl_r"]
+    if d.via_drill_mm is None:
+        raise ValueError("Enter a physical via drill diameter for PCB artwork. The solid-column model has no drill size.")
+    pad = drill + 0.35
+
+    L = []
+    a = L.append
+    a("; " + "=" * 68)
+    a("; PLANAR MAGNETICS - ALLEGRO SKILL BUILD SCRIPT")
+    a("; generated by planar_magnetics_toolkit v%s - winding sense "
+      "(chirality): %s" % (__version__, meta["chirality"]))
+    a("; target: Cadence Allegro X 24.1 (axl* API per the SKILL ref)")
+    a(";")
+    a("; SETUP (once, before running):")
+    a(";  1. New board (.brd), units MILLIMETER, accuracy 5.")
+    a(";  2. Cross-section: %d conductor layers named exactly:" % nl)
+    a(";       %s" % ", ".join(lay_names))
+    a(";     dielectrics %.3f mm %s (er %.2f), copper %.3f mm."
+      % (stack.dielectric_mm, stack.diel_name or "polyimide", stack.er,
+         CU_WEIGHTS_UM[stack.cu_weight] / 1000.0))
+    a(";  3. Padstack Editor: through padstack named PMVIA,")
+    a(";     pre-plate tool %.3f mm; finished plated hole %.3f mm;"
+      % (drill, drill - 2 * d.via_plating_um / 1000.0))
+    a(";     circular pad %.3f mm on all layers. Specify the drill convention." % pad)
+
+    a(";  4. skill  load(\"%s\")  (build runs automatically on load)"
+      % str(path).replace(chr(92), "/").split("/")[-1])
+    a(";")
+    a("; STATUS (field campaign, Allegro X 24.1): copper shapes and")
+    a("; vias are FIELD-PROVEN and build cleanly. The four boundary")
+    a("; calls (outline / cutouts) never found a working axlDBCreateLine")
+    a("; signature and are best-effort errset guards - if they warn,")
+    a("; draw the boundaries interactively (~2 min):")
+    a(";   Setup > Outlines > Board Outline, Rectangle,")
+    a(";     x %.3f %.3f   then   x %.3f %.3f"
+      % (-g["half"], -g["half"], g["half"], g["half"]))
+    a(";   centre hole: Add > Circle on BOARD GEOMETRY/CUTOUT,")
+    a(";     x 0 0   then   x %.4f 0" % g["hole_r"])
+    a(";   Import or trace the two exact leg slots from the matching DXF.")
+    a(";   Verify all four boundaries before using the board for fabrication.")
+    a("; After the build: assign nets %s to the shapes/vias"
+      % " / ".join(w.name for w in plan.windings))
+    a("; (Logic - Net Schedule or Shape - Assign Net; one selection per")
+    a(";  winding) - net objects only exist after a logic import, so a")
+    a(";  geometry-only script leaves them unassigned by design.")
+    a("; " + "=" * 68)
+    a("")
+    a("; ---------- ground-truth geometry data (mm) ----------")
+    a("; DATA AS FLAT NUMBER LISTS (v5): quoted colon-pairs are not")
+    a("; points - the reader keeps them unevaluated, which fed every")
+    a("; float warning since v1. Atoms survive any quote; pmPts()")
+    a("; builds real points at evaluation time (the context the probe")
+    a("; square proved).")
+    for pl in sorted(placements, key=lambda q: q.layer):
+        xy = _rot2d(outline, pl.rot_deg)
+        pts = " ".join("%.5f %.5f" % (x, y) for x, y in xy)
+        a("pmLayer_%d = '( %s )   ; %s -> %s"
+          % (pl.layer, pts, pl.winding, lay_names[pl.layer]))
+    via_rows = []
+    for v in vias:
+        th = np.radians(v.angle_deg)
+        cx, cy = Rv * np.cos(th), Rv * np.sin(th)
+        tx, ty = -np.sin(th), np.cos(th)
+        rx, ry = np.cos(th), np.sin(th)
+        offs = (via_cluster_offsets(d) if d.via_drill_mm is not None
+                else [(0.0, 0.0)])
+        for ot, orr in offs:
+            via_rows.append((cx + ot * tx + orr * rx,
+                             cy + ot * ty + orr * ry, v.winding))
+    a("pmVias = '( %s )   ; x y per plated barrel (flat)"
+      % " ".join("%.5f %.5f" % (x, y) for x, y, _ in via_rows))
+    a("pmViaNets = '( %s )" % " ".join('"%s"' % w for _, _, w in via_rows))
+    h = g["half"]
+    a("pmEdge = '( %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f )"
+      % (-h, -h, h, -h, h, h, -h, h))
+    for sgn, nm in ((+1, "pmSlotTop"), (-1, "pmSlotBot")):
+        so = _slot_outline(g, sgn)
+        a("%s = '( %s )" % (nm, " ".join("%.5f %.5f" % (x, y)
+                                         for x, y in so)))
+    hr = g["hole_r"]
+    hole_pts = " ".join("%.5f %.5f" % (hr * np.cos(t_), hr * np.sin(t_))
+                        for t_ in np.linspace(0, 2 * np.pi, 64,
+                                              endpoint=False))
+    a("pmHole = '( %s )   ; centre hole 64-gon (flat)" % hole_pts)
+    a("")
+    a("; ---------- builders ----------")
+    a("; v4 idiom: axlPathStart takes the WHOLE closed point list and")
+    a("; axlDBCreateShape(path t class) fills it. Two earlier idioms")
+    a("; (per-vertex path building; a poly-constructor call) were")
+    a("; falsified on Allegro X 24.1 and are banned by the audit.")
+    a("procedure( pmPts(flat)")
+    a("  let( (out)")
+    a("    while( flat")
+    a("      out = cons( car(flat):cadr(flat) out )")
+    a("      flat = cddr(flat)")
+    a("    )")
+    a("    reverse(out)")
+    a("  )")
+    a(")")
+    a("")
+    a("; field-verified: like the via call, the path argument is a LIST")
+    a("procedure( pmLine(pts cls)")
+    a("  axlDBCreateLine( list(axlPathStart( append1(pts car(pts)) )) 0.0 cls )")
+    a(")")
+    a("")
+    a("procedure( pmShape(pts cls)")
+    a("  axlDBCreateShape( axlPathStart( append1(pts car(pts)) ) t cls )")
+    a(")")
+    a("")
+    a("procedure( pm_build()")
+    a("  axlSetFindFilter(?enabled '(noall) ?onButtons '(noall))")
+    a("  ; board edge + cutouts")
+    a("  ; BOARD GEOMETRY classes hold LINE boundaries, not shapes")
+    a("  ; (field-verified: shape objects are rejected by the DB there)")
+    a('  errset( pmLine(pmPts(pmEdge) "BOARD GEOMETRY/DESIGN_OUTLINE") t )')
+    a('  errset( pmLine(pmPts(pmSlotTop) "BOARD GEOMETRY/CUTOUT") t )')
+    a('  errset( pmLine(pmPts(pmSlotBot) "BOARD GEOMETRY/CUTOUT") t )')
+    a('  errset( pmLine(pmPts(pmHole) "BOARD GEOMETRY/CUTOUT") t )')
+    a("  ; via padstack PMVIA must exist (see header setup step 3)")
+    a("  ; copper: one exact winding polygon per conductor layer")
+    for pl in sorted(placements, key=lambda q: q.layer):
+        a('  when( errset( pmShape(pmPts(pmLayer_%d) "ETCH/%s") t )'
+          % (pl.layer, lay_names[pl.layer]))
+        a('    printf("layer %s (%s) done\\n") )'
+          % (lay_names[pl.layer], pl.winding))
+    a("  ; plated barrels")
+    a("  foreach( p pmPts(pmVias)")
+    a("    ; field-verified 24.1 signature: padstack arg is a LIST")
+    a('    errset( axlDBCreateVia(nil list("PMVIA") p) t )')
+    a("  )")
+    a('  printf("planar magnetics build complete: %d layers, %d vias\\n")'
+      % (nl, len(via_rows)))
+    a(")")
+    a("")
+    a("; auto-run on load:")
+    a("pm_build()")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(L) + "\n")
+    return path
+
+
+def kicad_stack_note(n_layers: int) -> str:
+    """Physical vs declared copper layers for editor and fabrication review."""
+    if n_layers == 1:
+        return ("Single copper layer modeled on F.Cu. KiCad also declares B.Cu. "
+                "Specify the physical substrate and omit the placeholder B.Cu artwork for a single-sided build.")
+    if n_layers % 2:
+        return ("%d physical copper layers. KiCad also declares placeholder In%d.Cu. "
+                "Exclude that layer from manufacturing plots and confirm the physical stackup."
+                % (n_layers, n_layers - 1))
+    return ""
+
+
+def export_kicad_testboard(path: str, d: Derived, plan: WindingPlan,
+                           stack: Stackup) -> str:
+    """Board with a 3 mm margin and a 1.5 mm finished probe hole
+    on a 2.3 mm plated-through pad at each winding terminal.
+    Outer-layer tracks connect each probe pad to its terminal barrels.
+    """
+    return export_kicad(path, d, plan, stack, pcb_margin=3.0,
+                        test_points=True)
+
+
+def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
+                 pcb_margin: float = 1.5, decimate: int = 2,
+                 test_points: bool = False) -> str:
+    """Write a KiCad board file (.kicad_pcb, v8 format - KiCad 9 opens
+    and migrates it on save).
+
+    - Each copper layer's turn is a NET-TIED FILLED ZONE with the exact
+      winding polygon (KiCad may nudge fills by its min-thickness
+      rounding on refill; the DXF stays the authoritative artwork).
+    - Every plated barrel is a real (via ...) with drill/size/net.
+    - Edge.Cuts: board square, centre hole, and both leg slots
+      (internal closed contours = cutouts).
+    - Physical stackup table carries the copper / dielectric build.
+    - KiCad requires an even copper count. An 11-layer stack declares
+      12 (L1 -> F.Cu, L2..L10 -> In1..In9.Cu, L11 -> B.Cu).
+      In10.Cu is a placeholder and must be omitted from physical plots.
+    - KiCad's Y axis points DOWN: all Y coordinates are negated.
+    """
+    import uuid as _uuid
+
+    def _uid(key):
+        # hashlib, not hash(): process-salt-free -> exports reproduce
+        # byte-identically across sessions
+        import hashlib as _hl
+        h = int(_hl.md5(repr(("pmk",) + tuple(key)).encode()).hexdigest(),
+                16)
+        return str(_uuid.UUID(int=h % (1 << 122) | (4 << 76), version=4))
+
+    placements, vias, meta = assemble_stack3d(d, plan, stack)
+    g = pcb_geometry(d, meta, pcb_margin)
+    outline = _export_outline(d, decimate)
+    Rv = meta["via_ring_r"]
+    nl = len(stack.layer_windings)
+    names = ["F.Cu"] + ["In%d.Cu" % i for i in range(1, nl - 1)] + ["B.Cu"]
+    if nl > 32:
+        raise ValueError("KiCad v8 format supports at most 32 copper layers")
+    n_cu_decl = nl + 1 if nl % 2 else nl        # even count declared
+    net_no = {w.name: i + 1 for i, w in enumerate(plan.windings)}
+    zthick = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+
+    L = []
+    a = L.append
+    a('(kicad_pcb (version 20231014) (generator "pcbnew") '
+      '(generator_version "8.0")')
+    a('  (general (thickness %.3f) (legacy_teardrops no))'
+      % stack_height_mm(nl, stack.cu_weight, stack.dielectric_mm))
+    a('  (paper "A4")')
+    a('  (title_block (comment 1 "planar_magnetics_toolkit v%s - '
+      'winding sense (chirality): %s")' % (__version__, meta["chirality"]))
+    if kicad_stack_note(nl):
+        a('    (comment 2 "%s")' % kicad_stack_note(nl))
+    a('  )')
+    a('  (layers')
+    a('    (0 "F.Cu" signal)')
+    for i in range(1, n_cu_decl - 1):
+        a('    (%d "In%d.Cu" signal)' % (i, i))
+    a('    (31 "B.Cu" signal)')
+    a('    (44 "Edge.Cuts" user)')
+    a('    (38 "B.Mask" user)')
+    a('    (39 "F.Mask" user)')
+    a('    (36 "B.SilkS" user "B.Silkscreen")')
+    a('    (37 "F.SilkS" user "F.Silkscreen")')
+    a('  )')
+    a('  (setup')
+    a('    (stackup')
+    for i in range(nl):
+        a('      (layer "%s" (type "copper") (thickness %.3f))'
+          % (names[i], zthick))
+        if i < nl - 1:
+            a('      (layer "dielectric %d" (type "core") '
+              '(thickness %.3f) (material "%s") (epsilon_r %.3f) '
+              '(loss_tangent %.4f))'
+              % (i + 1, stack.dielectric_mm, stack.diel_name or "dielectric",
+                 stack.er, stack.tan_d))
+    a('    )')
+    a('    (pad_to_mask_clearance 0)')
+    a('  )')
+    a('  (net 0 "")')
+    for w in plan.windings:
+        a('  (net %d "%s")' % (net_no[w.name], w.name))
+    # copper zones: one exact winding polygon per layer
+    for pl in sorted(placements, key=lambda q: q.layer):
+        xy = _rot2d(outline, pl.rot_deg)
+        lay = names[pl.layer]
+        pts = " ".join("(xy %.6f %.6f)" % (x, -y) for x, y in xy)
+        a('  (zone (net %d) (net_name "%s") (layer "%s") (uuid "%s")'
+          % (net_no[pl.winding], pl.winding, lay,
+             _uid(("zone", pl.layer))))
+        a('    (hatch edge 0.508)')
+        # solid connection: no thermal crumbs at the 18 um crescent
+        a('    (connect_pads yes (clearance 0.2))')
+        a('    (min_thickness 0.1) (filled_areas_thickness no)')
+        a('    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))')
+        a('    (polygon (pts %s))' % pts)
+        a('    (filled_polygon (layer "%s") (pts %s))' % (lay, pts))
+        a('  )')
+    # real vias, one element per plated barrel
+    if d.via_drill_mm is None:
+        raise ValueError("Enter a physical via drill diameter for PCB artwork. The solid-column model has no drill size.")
+    via_sz = d.via_drill_mm + 0.35
+    drill = d.via_drill_mm - 2 * d.via_plating_um / 1000.0
+    for i, v in enumerate(vias):
+        cx = Rv * np.cos(np.radians(v.angle_deg))
+        cy = Rv * np.sin(np.radians(v.angle_deg))
+        th = np.radians(v.angle_deg)
+        tx, ty = -np.sin(th), np.cos(th)
+        rx, ry = np.cos(th), np.sin(th)
+        offs = (via_cluster_offsets(d) if d.via_drill_mm is not None
+                else [(0.0, 0.0)])
+        for j, (ot, orr) in enumerate(offs):
+            a('  (via (at %.6f %.6f) (size %.3f) (drill %.3f) '
+              '(layers "F.Cu" "B.Cu") (net %d) (uuid "%s"))'
+              % (cx + ot * tx + orr * rx, -(cy + ot * ty + orr * ry),
+                 via_sz, drill, net_no[v.winding], _uid(("via", i, j))))
+    # pin numbers 1..N, screen-clockwise from P-in (all sites numbered
+    # per design spec); polarity dots at EVERY winding START (v6.5 -
+    # was hard-coded to pins 1 and 7, which only held for one primary
+    # plus one secondary)
+    pin_no = 0
+    for i, v in enumerate(vias):
+        pin_no += 1
+        th = np.radians(v.angle_deg)
+        tr = Rv + d.r_cap + 0.8   # inside the pcb_margin band
+        th_l = th
+        if test_points and v.kind != "link":
+            # terminal has a spur here: swing the number off the
+            # copper, to the away-from-link side
+            th_l = th + plan.chi_sign * np.radians(-10.5 if v.kind == "in" else 10.5)
+        tx_, ty_ = tr * np.cos(th_l), tr * np.sin(th_l)
+        label = "TP%d" % pin_no if test_points and v.kind != "link" else str(pin_no)
+        a('  (gr_text "%s" (at %.4f %.4f) (layer "F.SilkS") (uuid "%s")'
+          % (label, tx_, -ty_, _uid(("pintxt", pin_no))))
+        a('    (effects (font (size 0.8 0.8) (thickness 0.12))))')
+        if v.kind == "in":                # winding start
+            dr_ = Rv + d.r_cap + 0.45
+            dth = th + plan.chi_sign * np.radians(5.0 if test_points else 6.0)
+            dx_, dy_ = dr_ * np.cos(dth), dr_ * np.sin(dth)
+            a('  (gr_circle (center %.4f %.4f) (end %.4f %.4f) '
+              '(stroke (width 0.35) (type solid)) (fill solid) '
+              '(layer "F.SilkS") (uuid "%s"))'
+              % (dx_, -dy_, dx_ + 0.175, -dy_, _uid(("dot", pin_no))))
+    if test_points:
+        # four probe spurs at the winding terminals (pins 1/6/7/9)
+        r_tp = g["half"] - 1.6             # TP pad centre radius
+        hw = 1.1                           # spur half-width: 2.2 mm,
+        #   matches the 2.3 cap so the spur reads as a straight
+        #   continuation; inner corners (radial 0, +/-1.1) sit INSIDE
+        #   the 1.15 dome circle - no jutting overlay
+        pin_no = 0
+        for v in vias:
+            pin_no += 1
+            if v.kind == "link":
+                continue
+            th = np.radians(v.angle_deg)
+            cs, sn = np.cos(th), np.sin(th)
+            # A routed spur can overlap the winding zone on its own net.
+            # Two overlapping zones instead generate KiCad DRC errors.
+            for lay in (("F.Cu",) if nl == 1 else ("F.Cu", "B.Cu")):
+                a('  (segment (start %.6f %.6f) (end %.6f %.6f) '
+                  '(width %.3f) (layer "%s") (net %d) (uuid "%s"))'
+                  % (Rv * cs, -Rv * sn, r_tp * cs, -r_tp * sn,
+                     2 * hw, lay, net_no[v.winding], _uid(("tp_track", pin_no, lay))))
+            # A through-hole test pad has mask openings on both sides and
+            # a named pin that KiCad can use for connectivity checking.
+            a('  (footprint "PM_TestPoint" (layer "F.Cu") (at %.6f %.6f) '
+              '(uuid "%s") (attr through_hole board_only exclude_from_bom '
+              'exclude_from_pos_files) (property "Reference" "TP%d" '
+              '(at 0 0) (layer "F.SilkS") (hide yes) (uuid "%s") '
+              '(effects (font (size 0.8 0.8) (thickness 0.12)))) '
+              '(pad "1" thru_hole circle (at 0 0) (size 2.3 2.3) '
+              '(drill 1.5) (layers "*.Cu" "*.Mask") (net %d "%s") '
+              '(uuid "%s")))'
+              % (r_tp * cs, -r_tp * sn, _uid(("tp", pin_no)), pin_no,
+                 _uid(("tp_ref", pin_no)), net_no[v.winding], v.winding,
+                 _uid(("tp_pad", pin_no))))
+    # board edge: square + centre hole + two leg slots (cutouts)
+    h = g["half"]
+    sq = [(-h, -h), (h, -h), (h, h), (-h, h)]
+    pts = " ".join("(xy %.6f %.6f)" % (x, -y) for x, y in sq)
+    a('  (gr_poly (pts %s) (stroke (width 0.1) (type solid)) '
+      '(fill none) (layer "Edge.Cuts") (uuid "%s"))'
+      % (pts, _uid(("edge",))))
+    a('  (gr_circle (center 0 0) (end %.6f 0) (stroke (width 0.1) '
+      '(type solid)) (fill none) (layer "Edge.Cuts") (uuid "%s"))'
+      % (g["hole_r"], _uid(("hole",))))
+    for sgn in (+1, -1):
+        so = _slot_outline(g, sgn)
+        pts = " ".join("(xy %.6f %.6f)" % (x, -y) for x, y in so)
+        a('  (gr_poly (pts %s) (stroke (width 0.1) (type solid)) '
+          '(fill none) (layer "Edge.Cuts") (uuid "%s"))'
+          % (pts, _uid(("slot", sgn))))
+    a(')')
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(L) + "\n")
+    return path
+
+
+def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
+                          stack: Stackup, pcb_margin: float = 1.5,
+                          decimate: int = 4,
+                          design_name: str = "planar_transformer",
+                          core: CoreDims = None,
+                          gap_mm: float = 0.0, mat: dict = None,
+                          material_grade: str = None,
+                          t_adh_um: float = 0.0,
+                          pcb_bottom_clearance_mm: float = None,
+                          temp_C: float = None) -> str:
+    """Write an Ansys Electronics Desktop (Maxwell 3D) build script.
+
+    Run inside AEDT: Tools -> Run Script. Builds NATIVE ACIS geometry:
+      - every turn as a covered polyline swept to true copper thickness
+      - through via columns as cylinders
+      - all copper of each winding united into ONE conductor object (P1, S1)
+      - PCB dielectric block (external edge = pcb_margin past the vias;
+        internal pole hole + leg slots from the entered PCB parameters)
+      - dielectric boolean: PCB minus copper (copper kept), per request
+      - DUAL ER core halves (ferrite, NOMINAL dims, NO core gap): legs mate
+        at the PCB mid-plane, so the PCB stack sits centered in the window.
+        Leftover window space is left empty (vacuum) - exclude it from
+        physics or fill it in Maxwell if preferred.
+    Units mm, true (non-exaggerated) z. The simulation region and
+    excitations (terminal via end faces) are left to the user.
+    Script is Python2/3 compatible for old (IronPython) and new AEDT.
+    """
+    if core is None:
+        core = CoreDims()
+    if not np.isfinite([gap_mm, t_adh_um]).all() or gap_mm < 0 or t_adh_um < 0:
+        raise ValueError("Gap and adhesive thickness must be finite and nonnegative")
+    if pcb_bottom_clearance_mm is not None and not np.isfinite(pcb_bottom_clearance_mm):
+        raise ValueError("PCB bottom clearance must be finite")
+    placements, vias, meta = assemble_stack3d(d, plan, stack)
+    g = pcb_geometry(d, meta, pcb_margin)
+    colors = winding_colors(plan)
+    outline = _export_outline(d, decimate)
+    Rv, rc = meta["via_ring_r"], meta["via_cyl_r"]
+    t_cu = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+    n = len(stack.layer_windings)   # v7.1.2: UTILIZED layers incl. blanks
+    pitch = meta["layer_pitch"]
+    z_top = (n - 1) * pitch + t_cu           # board thickness
+
+    def rgb(name):
+        hx = colors[name].lstrip("#")
+        return "(%d %d %d)" % tuple(int(hx[i:i + 2], 16) for i in (0, 2, 4))
+
+    L = []
+    w = L.append
+    w("# -*- coding: utf-8 -*-")
+    w("# " + "=" * 76)
+    w("# Ansys Maxwell 3D build script - generated by planar_magnetics_toolkit")
+    w("# toolkit v%s - winding sense (chirality): %s"
+      % (__version__, meta["chirality"]))
+    w("# Run inside AEDT: Tools -> Run Script. Units: mm.")
+    w("# " + "=" * 76)
+    w("import ScriptEnv")
+    w('ScriptEnv.Initialize("Ansoft.ElectronicsDesktop")')
+    w("oDesktop.RestoreWindow()")
+    w("oProject = oDesktop.NewProject()")
+    w('oProject.InsertDesign("Maxwell 3D", "%s", "Magnetostatic", "")'
+      % design_name)
+    w('oDesign = oProject.SetActiveDesign("%s")' % design_name)
+    w('oEditor = oDesign.SetActiveEditor("3D Modeler")')
+    w('oEditor.SetModelUnits(["NAME:Units Parameter", "Units:=", "mm", '
+      '"Rescale:=", False])')
+    if mat is not None:
+        ferr_mat = "FERRITE_%s" % (material_grade or "GRADE").replace(
+            " ", "_")
+        cond = (1.0 / mat["rho_ohm_m"]) if mat.get("rho_ohm_m") else \
+            (mat.get("bulk_conductivity_S_m") or 0.0)
+        chain = mat.get("A_L_model") == "mu_i_chain"
+        mu_fea = mat["mu_i"] if chain else mat["mu_e"]
+        if chain:
+            w("# Custom linear ferrite: mu_r = mu_i (%d). v6.8: the"
+              % mu_fea)
+            w("# mating interface is PHYSICAL in this geometry (bondline")
+            w("# t_adh separates the pieces), so the material must NOT")
+            w("# also encode it - mu_i here + t_adh in geometry replaces")
+            w("# the old mu_e-with-perfect-mating convention. At t_adh=0")
+            w("# the solved L_m is the perfect-mating value, ABOVE the")
+            w("# catalog A_L - expected, not an error.")
+        else:
+            w("# Custom linear ferrite: mu_r = mu_e (%d) so the solved "
+              "L-matrix" % mu_fea)
+            w("# is directly comparable to the A_L-anchored analytic numbers")
+            w("# (mu_e, not mu_i: the modeled halves mate perfectly, and mu_e")
+            w("# already encodes the real mating-surface gap).")
+        w("# Conductivity: %s"
+          % ("1/rho from the material spec" if cond else
+             "set it from the material spec (matters for C-with-core)"))
+        dens = mat.get("density_kg_m3")
+        # saturation flux density: prefer the hotter (100 C) value as
+        # the conservative limit, fall back to 25 C. Emitted as a
+        # material attribute for reference / nonlinear setups; the
+        # linear magnetostatic and eddy solves here use permeability,
+        # but carrying it keeps the material self-describing.
+        Bsat_mT = (mat.get("B_mT_100C") or mat.get("B_mT_25C"))
+        w("# Material properties emitted: permeability, conductivity,")
+        w("# mass density%s%s. (Linear mu solve; saturation is carried"
+          % (", saturation B" if Bsat_mT else "",
+             "" if dens else " [density MISSING from JSON]"))
+        w("# as an attribute, not enforced - use a BH curve for a")
+        w("# nonlinear run.)")
+        w("oDefinitionManager = oProject.GetDefinitionManager()")
+        props = ['"permittivity:=", "1"',
+                 '"permeability:=", "%d"' % mu_fea,
+                 '"conductivity:=", "%.6g"' % cond]
+        if dens:
+            props.append('"mass_density:=", "%g"' % dens)
+        if Bsat_mT:
+            props.append('"saturation_mag:=", "%gTesla"'
+                         % (Bsat_mT / 1000.0))
+        w('oDefinitionManager.AddMaterial(["NAME:%s", '
+          '"CoordinateSystemType:=", "Cartesian", "BulkOrSurfaceType:=", 1,'
+          % ferr_mat)
+        w('    ["NAME:PhysicsTypes", "set:=", ["Electromagnetic"]],')
+        w('    ' + ', '.join(props) + '])')
+    else:
+        ferr_mat = "ferrite"
+    pcb_mat = "PCB_DIEL_" + re.sub(r"[^A-Za-z0-9]+", "_",
+                                   stack.diel_name).strip("_").upper()
+    w("# PCB dielectric from the selected stack material: %s"
+      % stack.diel_name)
+    w("oDefinitionManager = oProject.GetDefinitionManager()")
+    w('oDefinitionManager.AddMaterial(["NAME:%s", '
+      '"CoordinateSystemType:=", "Cartesian", "BulkOrSurfaceType:=", 1,'
+      % pcb_mat)
+    w('    ["NAME:PhysicsTypes", "set:=", ["Electromagnetic"]],')
+    w('    "permittivity:=", "%g", "dielectric_loss_tangent:=", "%g"])'
+      % (stack.er, stack.tan_d))
+    w("")
+
+    if temp_C is not None:
+        if not np.isfinite(temp_C) or not -75 <= temp_C <= 250:
+            raise ValueError("Copper temperature must be between −75 and 250 °C")
+        sigma_cu = 1000.0 / _rho_cu(temp_C)  # ohm·mm to S/m
+        w("# Copper at %.3f C; conductivity %.9g S/m." % (temp_C, sigma_cu))
+        w('oDefinitionManager.AddMaterial(["NAME:PM_COPPER", '
+          '"CoordinateSystemType:=", "Cartesian", "BulkOrSurfaceType:=", 1, '
+          '["NAME:PhysicsTypes", "set:=", ["Electromagnetic"]], '
+          '"conductivity:=", "%.9g", "permeability:=", "1"])' % sigma_cu)
+
+    def attrs(name, color, material, solve_inside):
+        if material == "copper" and temp_C is not None:
+            material = "PM_COPPER"
+        return ('["NAME:Attributes", "Name:=", "%s", "Flags:=", "", '
+                '"Color:=", "%s", "Transparency:=", 0, '
+                '"PartCoordinateSystem:=", "Global", "UDMId:=", "", '
+                '"MaterialValue:=", "\\"%s\\"", "SurfaceMaterialValue:=", '
+                '"\\"\\"", "SolveInside:=", %s, "ShellElement:=", False, '
+                '"ShellElementThickness:=", "0mm", "IsMaterialEditable:=", '
+                'True, "UseMaterialAppearance:=", False, "IsLightweight:=", '
+                'False]' % (name, color, material, solve_inside))
+
+    winding_parts = {wd.name: [] for wd in plan.windings}
+
+    for pl in sorted(placements, key=lambda q: q.layer):
+        xy = _rot2d(outline, pl.rot_deg)
+        z0 = pl.z_mm
+        name = "%s_t%d_L%02d" % (pl.winding, pl.turn, pl.layer + 1)
+        winding_parts[pl.winding].append(name)
+        pts, segs = [], []
+        npt = len(xy)
+        for i in range(npt):
+            pts.append('["NAME:PLPoint", "X:=", "%.6fmm", "Y:=", "%.6fmm", '
+                       '"Z:=", "%.6fmm"]' % (xy[i, 0], xy[i, 1], z0))
+        pts.append('["NAME:PLPoint", "X:=", "%.6fmm", "Y:=", "%.6fmm", '
+                   '"Z:=", "%.6fmm"]' % (xy[0, 0], xy[0, 1], z0))
+        for i in range(npt):
+            segs.append('["NAME:PLSegment", "SegmentType:=", "Line", '
+                        '"StartIndex:=", %d, "NoOfPoints:=", 2]' % i)
+        w("oEditor.CreatePolyline(")
+        w('    ["NAME:PolylineParameters", "IsPolylineCovered:=", True, '
+          '"IsPolylineClosed:=", True,')
+        w('     ["NAME:PolylinePoints", %s],' % ", ".join(pts))
+        w('     ["NAME:PolylineSegments", %s],' % ", ".join(segs))
+        w('     ["NAME:PolylineXSection", "XSectionType:=", "None", '
+          '"XSectionOrient:=", "Auto", "XSectionWidth:=", "0mm", '
+          '"XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm", '
+          '"XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"]],')
+        w("    %s)" % attrs(name, rgb(pl.winding), "copper", "True"))
+        w('oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", '
+          '"%s", "NewPartsModelFlag:=", "Model"],' % name)
+        w('    ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", '
+          '"DraftType:=", "Round", "CheckFaceFaceIntersection:=", False, '
+          '"SweepVectorX:=", "0mm", "SweepVectorY:=", "0mm", '
+          '"SweepVectorZ:=", "%.6fmm"])' % t_cu)
+        w("")
+
+    if d.via_drill_mm is not None:
+        w("# REAL PLATED VIAS (v6): per site, %d barrel(s) of %.2f mm"
+          % (d.vias_per_site, d.via_drill_mm))
+        w("# drill with %.0f um wall (tube = outer minus bore), spaced"
+          % d.via_plating_um)
+        w("# %.2f mm along the ring tangent. Wall << skin depth at any"
+          % (d.via_drill_mm + 0.5))
+        w("# frequency of interest, so the whole barrel conducts.")
+    bore_tools = {wd.name: [] for wd in plan.windings}
+    for i, v in enumerate(vias):
+        cx = Rv * np.cos(np.radians(v.angle_deg))
+        cy = Rv * np.sin(np.radians(v.angle_deg))
+        if d.via_drill_mm is None:
+            name = "VIA_%s_%d" % (v.winding, i)
+            winding_parts[v.winding].append(name)
+            w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
+              '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
+              '"ZCenter:=", "0mm", "Radius:=", "%.6fmm", "Height:=", '
+              '"%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
+              % (cx, cy, rc, z_top))
+            w("    %s)" % attrs(name, rgb(v.winding), "copper", "True"))
+            continue
+        th = np.radians(v.angle_deg)
+        tx, ty = -np.sin(th), np.cos(th)
+        rx, ry = np.cos(th), np.sin(th)
+        r_o = d.via_drill_mm / 2.0
+        r_i = r_o - d.via_plating_um / 1000.0
+        for j, (ot, orr) in enumerate(via_cluster_offsets(d)):
+            bx = cx + ot * tx + orr * rx
+            by = cy + ot * ty + orr * ry
+            name = "VIA_%s_%d_%d" % (v.winding, i, j)
+            winding_parts[v.winding].append(name)
+            w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
+              '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
+              '"ZCenter:=", "0mm", "Radius:=", "%.6fmm", "Height:=", '
+              '"%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
+              % (bx, by, r_o, z_top))
+            w("    %s)" % attrs(name, rgb(v.winding), "copper", "True"))
+            w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
+              '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
+              '"ZCenter:=", "0mm", "Radius:=", "%.6fmm", "Height:=", '
+              '"%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
+              % (bx, by, r_i, z_top))
+            w("    %s)" % attrs(name + "_H", rgb(v.winding), "vacuum",
+                                "False"))
+            bore_tools[v.winding].append(name + "_H")
+    w("")
+
+    w("# unite all copper of each winding into one conductor object")
+    for wd in plan.windings:
+        parts = winding_parts[wd.name]
+        w('oEditor.Unite(["NAME:Selections", "Selections:=", "%s"],'
+          % ",".join(parts))
+        w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
+        w('oEditor.ChangeProperty(["NAME:AllTabs", ["NAME:Geometry3DAttributeTab",'
+          ' ["NAME:PropServers", "%s"], ["NAME:ChangedProps",'
+          ' ["NAME:Name", "Value:=", "%s"]]]])' % (parts[0], wd.name))
+        # Drill the entire united conductor. Hollowing only the barrel
+        # left discs of copper across its bore on every connected layer.
+        if bore_tools[wd.name]:
+            w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "%s", '
+              '"Tool Parts:=", "%s"], ["NAME:SubtractParameters", '
+              '"KeepOriginals:=", True])' % (wd.name, ",".join(bore_tools[wd.name])))
+    w("")
+
+    h = g["half"]
+    w("# PCB dielectric block with internal cutouts")
+    w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", "%.6fmm", '
+      '"YPosition:=", "%.6fmm", "ZPosition:=", "0mm", "XSize:=", "%.6fmm", '
+      '"YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
+      % (-h, -h, 2 * h, 2 * h, z_top))
+    w("    %s)" % attrs("PCB", "(160 160 130)", pcb_mat, "True"))
+    w('oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", "0mm", '
+      '"YCenter:=", "0mm", "ZCenter:=", "-1mm", "Radius:=", "%.6fmm", '
+      '"Height:=", "%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
+      % (g["hole_r"], z_top + 2))
+    w("    %s)" % attrs("CUT_POLE", "(120 120 120)", "vacuum", "True"))
+    for tag, x0 in (("R", 0.0), ("L", -g["slot_x_out"])):
+        w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", "%.6fmm", '
+          '"YPosition:=", "%.6fmm", "ZPosition:=", "-1mm", "XSize:=", '
+          '"%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
+          % (x0, -g["slot_hy"], g["slot_x_out"], 2 * g["slot_hy"], z_top + 2))
+        w("    %s)" % attrs("CUT_SLOT_%s" % tag, "(120 120 120)", "vacuum",
+                            "True"))
+    w('oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", "0mm", '
+      '"YCenter:=", "0mm", "ZCenter:=", "-1mm", "Radius:=", "%.6fmm", '
+      '"Height:=", "%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
+      % (g["tongue_r"], z_top + 2))
+    w("    %s)" % attrs("TONGUE_TOOL", "(120 120 120)", "vacuum", "True"))
+    w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", '
+      '"CUT_SLOT_R,CUT_SLOT_L", "Tool Parts:=", "TONGUE_TOOL"],')
+    w('    ["NAME:SubtractParameters", "KeepOriginals:=", False])')
+    w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "PCB", '
+      '"Tool Parts:=", "CUT_POLE,CUT_SLOT_R,CUT_SLOT_L"],')
+    w('    ["NAME:SubtractParameters", "KeepOriginals:=", False])')
+    w("")
+    w("# subtract windings + vias from the dielectric (copper is kept)")
+    w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "PCB", '
+      '"Tool Parts:=", "%s"],' % ",".join(wd.name for wd in plan.windings))
+    w('    ["NAME:SubtractParameters", "KeepOriginals:=", True])')
+    bores = [name for group in bore_tools.values() for name in group]
+    if bores:
+        w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "PCB", '
+          '"Tool Parts:=", "%s"], ["NAME:SubtractParameters", '
+          '"KeepOriginals:=", False])' % ",".join(bores))
+    # ---- core assembly around the PCB ----
+    # v6.8: assembly-aware (E+E twins or E+I half-plus-plate) and
+    # bondline-aware; v6.9: ER half on the BOTTOM and I plate on TOP,
+    # and selectable PCB placement in the window. The adhesive t_adh
+    # separates the pieces at the ONE joint plane: the upper piece is
+    # shifted +t_adh, so the legs gap is exactly t_adh and, with the
+    # pole tip(s) recessed for the ground gap, the center separation is
+    # g + t_adh - matching assembly_A_L_nH(). The bondline volume is
+    # left as vacuum (adhesive er is irrelevant to the magnetostatic
+    # solve). ALL core geometry uses NOMINAL dims; MMC exists only in
+    # the fit/budget checks.
+    wh = core.window_h_nom
+    pth = core.plate_nom
+    t_adh = t_adh_um * 1e-3                        # mm
+    ei = core.wound_halves == 1                    # E+I assembly
+    ca, cb = core.a_nom, core.bd_nom
+    win_nom = core.window_total_nom
+    w("")
+    if gap_mm < 0 or gap_mm >= win_nom:
+        raise ValueError(
+            "center-post gap must satisfy 0 <= gap < %.3f mm (assembly "
+            "window height); got %.3f" % (win_nom, gap_mm))
+    # PCB placement: z_wf = window floor. None -> centered (legacy).
+    if pcb_bottom_clearance_mm is None:
+        c_bot = (win_nom - z_top) / 2.0
+        place = "centered in the window"
+    else:
+        c_bot = pcb_bottom_clearance_mm
+        place = "%.3f mm above the window floor" % c_bot
+    if c_bot < 0 or z_top + c_bot > win_nom:
+        raise ValueError(
+            "PCB does not fit: stack %.3f + bottom clearance %.3f "
+            "exceeds the %.3f mm nominal window" % (z_top, c_bot,
+                                                    win_nom))
+    z_wf = -c_bot                                  # window floor z
+    w("# Core assembly: %s, NOMINAL dims, ferrite."
+      % ("ER half below + I plate on top" if ei else "dual ER halves"))
+    if gap_mm > 0:
+        w("# CENTER-POST gap %.3f mm (%s)." % (gap_mm,
+          "pole tip recessed by g" if ei else
+          "each pole tip recessed by g/2"))
+    if t_adh > 0:
+        w("# ADHESIVE BONDLINE %.1f um: upper piece shifted +t, legs"
+          % t_adh_um)
+        w("# gap = t, center separation = g + t (assembly_A_L_nH).")
+    w("# PCB %s: clearance %.3f mm below / %.3f mm above the copper"
+      % (place, c_bot, win_nom - z_top - c_bot))
+    w("# stack (budget requires >= cu2core_z at MMC window).")
+    if ei:
+        iph = core.plate_h_nom if core.plate_h_nom else pth
+        # I PLATE ON TOP: bottom face t_adh above the ER leg tops
+        w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", '
+          '"%.6fmm", "YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm", '
+          '"XSize:=", "%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
+          % (-ca / 2, -cb / 2, z_wf + wh + t_adh, ca, cb, iph))
+        w("    %s)" % attrs("CORE_TOP", "(110 110 125)", ferr_mat, "True"))
+        halves = [("BOT", z_wf)]
+    else:
+        halves = [("BOT", z_wf), ("TOP", z_wf + wh + t_adh)]
+    w("# Leftover window space stays empty (vacuum).")
+    g_half = gap_mm if ei else gap_mm / 2.0        # recess PER POLE TIP
+    for tag, leg_z0 in halves:
+        up = (tag == "TOP")
+        plate_z0 = leg_z0 + wh if up else leg_z0 - pth
+        w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", '
+          '"%.6fmm", "YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm", '
+          '"XSize:=", "%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
+          % (-ca / 2, -cb / 2, plate_z0, ca, cb, pth))
+        w("    %s)" % attrs("CORE_%s" % tag, "(110 110 125)", ferr_mat,
+                            "True"))
+        pole_z0 = leg_z0 + (g_half if up else 0.0)  # E+I: BOT pole is
+        # built g shorter from below its tip via the height term next
+        w('oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", '
+          '"0mm", "YCenter:=", "0mm", "ZCenter:=", "%.6fmm", "Radius:=", '
+          '"%.6fmm", "Height:=", "%.6fmm", "WhichAxis:=", "Z", '
+          '"NumSides:=", "0"],'
+          % (pole_z0, core.din_nom / 2, wh - g_half))
+        w("    %s)" % attrs("POLE_%s" % tag, "(110 110 125)", ferr_mat,
+                            "True"))
+        for stag, x0 in (("R", 0.0), ("L", -ca / 2)):
+            w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", '
+              '"%.6fmm", "YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm", '
+              '"XSize:=", "%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", '
+              '"%.6fmm"],' % (x0, -cb / 2, leg_z0, ca / 2, cb, wh))
+            w("    %s)" % attrs("LEG_%s_%s" % (tag, stag), "(110 110 125)",
+                                ferr_mat, "True"))
+        w('oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", '
+          '"0mm", "YCenter:=", "0mm", "ZCenter:=", "%.6fmm", "Radius:=", '
+          '"%.6fmm", "Height:=", "%.6fmm", "WhichAxis:=", "Z", '
+          '"NumSides:=", "0"],'
+          % (leg_z0 - 0.5, core.dout_nom / 2, wh + 1.0))
+        w("    %s)" % attrs("WINTOOL_%s" % tag, "(120 120 120)", "vacuum",
+                            "True"))
+        w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", '
+          '"LEG_%s_R,LEG_%s_L", "Tool Parts:=", "WINTOOL_%s"],'
+          % (tag, tag, tag))
+        w('    ["NAME:SubtractParameters", "KeepOriginals:=", False])')
+        w('oEditor.Unite(["NAME:Selections", "Selections:=", '
+          '"CORE_%s,POLE_%s,LEG_%s_R,LEG_%s_L"],' % (tag, tag, tag, tag))
+        w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
+    # ---- loop closure jumpers + excitations + matrix + setup ----
+    # Each winding is closed with a copper jumper above the board:
+    # radial stub out from each terminal via, an arc at R_j through the
+    # winding axis, radial stub back. Radial stubs clear adjacent vias by
+    # Rv*sin(2*theta_v) ~ 3.5 mm for every turn count; the arc midpoint is
+    # ALWAYS on the winding axis, so the 1 A current excitation sheet is an
+    # axis-aligned rectangle at x = 0 crossing the jumper there.
+    # NOTE for comparisons: jumpers add a few nH of partial inductance to
+    # the L-matrix diagonals - negligible vs the uH magnetizing terms, but
+    # NOT negligible vs the ~10 nH leakage; extract leakage from k or from
+    # an energy difference, not from L diagonals alone.
+    pin_h = 1.0
+    w("# 1 mm terminal pins on both ends of each terminal via - physical")
+    w("# hardware features shared by ALL exports (magnetostatic, eddy,")
+    w("# Q3D; Q3D assigns Source/Sink on the TOP pin faces). For the")
+    w("# Maxwell loop excitation they are dead stubs, kept for geometry")
+    w("# and STEP fidelity.")
+    for wd in plan.windings:
+        pin_names = []
+        for v in vias:
+            if v.winding != wd.name or v.kind not in ("in", "out"):
+                continue
+            cxp = Rv * np.cos(np.radians(v.angle_deg))
+            cyp = Rv * np.sin(np.radians(v.angle_deg))
+            for tag, zp in (("TOP", z_top), ("BOT", -pin_h)):
+                nm = "PIN_%s_%s_%s" % (wd.name, v.kind.upper(), tag)
+                pin_names.append(nm)
+                w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
+                  '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
+                  '"ZCenter:=", "%.6fmm", "Radius:=", "%.6fmm", '
+                  '"Height:=", "%.6fmm", "WhichAxis:=", "Z", '
+                  '"NumSides:=", "0"],'
+                  % (cxp, cyp, zp, meta["via_cyl_r"], pin_h))
+                w("    %s)" % attrs(nm, "(200 170 0)", "copper", "True"))
+        w('oEditor.Unite(["NAME:Selections", "Selections:=", "%s,%s"],'
+          % (wd.name, ",".join(pin_names)))
+        w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
+    w("")
+    w("# === MAXWELL-EXCITATION-BEGIN ===")
+    rc_v = meta["via_cyl_r"]
+    # width = full pin diameter, so the strip completely covers each
+    # terminal pin's top face (the old 1 mm stubs covered <50% of it and
+    # left the pin's circular edge poking out - the "notch")
+    w_j, h_j = 2.0 * rc_v, 0.32
+    # ELEVATED onto the top pins (1 mm standoff): at the old height the
+    # stubs ran 20 um above the top-layer copper - a proximity pair at
+    # delta/5 that multiplied the test-lead loss several-fold (measured).
+    # The loop now runs winding -> via -> top pin -> jumper -> pin -> via.
+    z_j = z_top + pin_h - 0.02 + h_j / 2.0   # dips 0.02 into the pin tops
+    theta_v = via_pitch_deg(d)
+    # Centered ON the via ring. The old design stood off radially and
+    # reached in with stubs because at board level an arc at Rv would
+    # have touched every intervening LINK via and shorted all the turns
+    # together. Elevating onto the 1 mm pins removed that constraint:
+    # the link vias stop at the board surface, so this strip clears them
+    # by pin_h - 0.02 = 0.98 mm of air.
+    R_j = Rv
+    # v6.5 FIX: the jumper arc must be centred on the winding's OWN
+    # resolved region axis. This was a hard-coded {primary: 270,
+    # secondary: 90} until v6.4.1 - harmless while each role held one
+    # winding, but with two secondaries BOTH arcs were built about 90
+    # deg, so each spanned S1_out .. S2_in: it shorted the two outputs
+    # together and closed neither loop (S1_in and S2_out were left
+    # dangling). Always take the axis from assemble_stack3d.
+    axis_of = meta["axes_deg"]
+    for wd in plan.windings:
+        ax_deg = axis_of[wd.name]
+        a_in = ax_deg - wd.turns * theta_v
+        a_out = ax_deg + wd.turns * theta_v
+        # ONE simple planar polygon swept straight up in Z - the same
+        # Parasolid pathway as every coil (a Z-sweep of a simple polygon
+        # cannot self-intersect, unlike the rectangular-XSection path
+        # sweep, whose corner miters fail the sweep check when arc chords
+        # are shorter than the profile half-width).
+        z0_j = z_j - h_j / 2.0
+        R_i, R_o = R_j - w_j / 2.0, R_j + w_j / 2.0
+        # extend past each terminal pin centre by the angle its radius
+        # subtends, so the strip covers the end pin faces completely
+        a_ext = np.degrees(np.arcsin(rc_v / Rv))
+        a_in -= a_ext
+        a_out += a_ext
+
+        def _emit_poly(nm, poly):
+            pp, sg = [], []
+            for px, py in poly:
+                pp.append('["NAME:PLPoint", "X:=", "%.6fmm", "Y:=", '
+                          '"%.6fmm", "Z:=", "%.6fmm"]' % (px, py, z0_j))
+            pp.append('["NAME:PLPoint", "X:=", "%.6fmm", "Y:=", '
+                      '"%.6fmm", "Z:=", "%.6fmm"]'
+                      % (poly[0][0], poly[0][1], z0_j))
+            for i3 in range(len(poly)):
+                sg.append('["NAME:PLSegment", "SegmentType:=", "Line", '
+                          '"StartIndex:=", %d, "NoOfPoints:=", 2]' % i3)
+            w("oEditor.CreatePolyline(")
+            w('    ["NAME:PolylineParameters", "IsPolylineCovered:=", '
+              'True, "IsPolylineClosed:=", True,')
+            w('     ["NAME:PolylinePoints", %s],' % ", ".join(pp))
+            w('     ["NAME:PolylineSegments", %s],' % ", ".join(sg))
+            w('     ["NAME:PolylineXSection", "XSectionType:=", "None", '
+              '"XSectionOrient:=", "Auto", "XSectionWidth:=", "0mm", '
+              '"XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm", '
+              '"XSectionNumSegments:=", "0", "XSectionBendType:=", '
+              '"Corner"]],')
+            w("    %s)" % attrs(nm, rgb(wd.name), "copper", "True"))
+            w('oEditor.SweepAlongVector(["NAME:Selections", '
+              '"Selections:=", "%s", "NewPartsModelFlag:=", "Model"],'
+              % nm)
+            w('    ["NAME:VectorSweepParameters", "DraftAngle:=", '
+              '"0deg", "DraftType:=", "Round", '
+              '"CheckFaceFaceIntersection:=", False, "SweepVectorX:=", '
+              '"0mm", "SweepVectorY:=", "0mm", "SweepVectorZ:=", '
+              '"%.6fmm"])' % h_j)
+
+        M = max(int((a_out - a_in) / 4.0), 8) + 1
+        if M % 2 == 1:
+            M += 1        # EVEN point count: no vertex at the winding
+                          # axis, so flat chord faces straddle x = 0 and
+                          # the excitation sheet seats on FACES, not on a
+                          # knife-edge vertex line
+        angs = np.linspace(a_in, a_out, M)
+        strip = [(R_o * np.cos(np.radians(a)), R_o * np.sin(np.radians(a)))
+                 for a in angs]
+        strip += [(R_i * np.cos(np.radians(a)),
+                   R_i * np.sin(np.radians(a))) for a in angs[::-1]]
+        _emit_poly("JMP_%s" % wd.name, strip)
+        w('oEditor.Unite(["NAME:Selections", "Selections:=", "%s,JMP_%s"],'
+          % (wd.name, wd.name))
+        w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
+        # sheet extents: the strip walls at the arc midpoint are the
+        # flat chords between the two vertices straddling it, at
+        # distance R*cos(half-step) from centre.
+        #
+        # The rectangle is built in the YZ plane (normal +X) exactly as
+        # before - correct as-is when the winding axis is +y or -y - and
+        # then rotated about Z onto a non-cardinal axis. The rotation is
+        # emitted ONLY when it is nonzero, so a 90/270 design produces
+        # the identical script text (and the identical +X reference
+        # direction) that the sign convention was validated against.
+        # Rotations here are always < 90 deg, so the reference direction
+        # never flips: equal-phase excitation still means ampere-turn
+        # CANCELLATION.
+        d_half = np.radians((a_out - a_in) / (M - 1) / 2.0)
+        up = np.sin(np.radians(ax_deg)) >= 0
+        sgn = 1.0 if up else -1.0
+        rot_deg = ax_deg - (90.0 if up else 270.0)
+        rot_deg = (rot_deg + 180.0) % 360.0 - 180.0
+        y_lo = sgn * (R_j + w_j / 2.0) * np.cos(d_half)
+        y_hi = sgn * (R_j - w_j / 2.0) * np.cos(d_half)
+        y0, y1 = min(y_lo, y_hi), max(y_lo, y_hi)
+        w('oEditor.CreateRectangle(["NAME:RectangleParameters", '
+          '"IsCovered:=", True, "XStart:=", "0mm", "YStart:=", "%.6fmm", '
+          '"ZStart:=", "%.6fmm", "Width:=", "%.6fmm", "Height:=", '
+          '"%.6fmm", "WhichAxis:=", "X"],'
+          % (y0, z_j - h_j / 2.0, y1 - y0, h_j))
+        w("    %s)" % attrs("ISECT_%s" % wd.name, "(255 255 0)", "vacuum",
+                            "True"))
+        if abs(rot_deg) > 1e-9:
+            w("# swing the terminal sheet onto %s\'s region axis "
+              "(%.3f deg)" % (wd.name, ax_deg))
+            w('oEditor.Rotate(["NAME:Selections", "Selections:=", '
+              '"ISECT_%s", "NewPartsModelFlag:=", "Model"],' % wd.name)
+            w('    ["NAME:RotateParameters", "RotateAxis:=", "Z", '
+              '"RotateAngle:=", "%.6fdeg"])' % rot_deg)
+    w("")
+    w("# re-carve the PCB (defensive: the elevated jumper clears the")
+    w("# board entirely, but any copper/dielectric overlap would break")
+    w("# conduction-path detection) - subtract the")
+    w("# finished windings from the PCB once more so validation sees no")
+    w("# intersecting parts (intersections also break conduction-path")
+    w("# detection, which is what made the excitations report 'not on")
+    w("# any conduction path')")
+    w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "PCB", '
+      '"Tool Parts:=", "%s"],' % ",".join(wd.name for wd in plan.windings))
+    w('    ["NAME:SubtractParameters", "KeepOriginals:=", True])')
+    w("")
+    w("# region, excitations, inductance matrix, magnetostatic setup")
+    w('oEditor.CreateRegion(["NAME:RegionParameters", '
+      '"+XPaddingType:=", "Percentage Offset", "+XPadding:=", "100", '
+      '"-XPaddingType:=", "Percentage Offset", "-XPadding:=", "100", '
+      '"+YPaddingType:=", "Percentage Offset", "+YPadding:=", "100", '
+      '"-YPaddingType:=", "Percentage Offset", "-YPadding:=", "100", '
+      '"+ZPaddingType:=", "Percentage Offset", "+ZPadding:=", "100", '
+      '"-ZPaddingType:=", "Percentage Offset", "-ZPadding:=", "100"],')
+    w('    ["NAME:Attributes", "Name:=", "Region", "Flags:=", '
+      '"Wireframe#", "Color:=", "(255 255 255)", "Transparency:=", 1, '
+      '"PartCoordinateSystem:=", "Global", "UDMId:=", "", '
+      '"MaterialValue:=", "\\"vacuum\\"", "SurfaceMaterialValue:=", '
+      '"\\"\\"", "SolveInside:=", True, "ShellElement:=", False, '
+      '"ShellElementThickness:=", "0mm", "IsMaterialEditable:=", True, '
+      '"UseMaterialAppearance:=", False, "IsLightweight:=", False])')
+    w('oModule = oDesign.GetModule("BoundarySetup")')
+    w("# STRANDED sources: matrix setup rejects solid sheet sources")
+    w("# ('invalid source for matrix setup'); at DC the distribution is")
+    w("# uniform anyway, so the L matrix is unaffected.")
+    for wd in plan.windings:
+        w('oModule.AssignCurrent(["NAME:Cur_%s", "Objects:=", '
+          '["ISECT_%s"], "Current:=", "1A", "IsSolid:=", False, '
+          '"Point out of terminal:=", False])' % (wd.name, wd.name))
+    w("# NOTE on signs: the two sheet references encode opposite loop")
+    w("# circulations (opposite ring sides), so the reported mutual will")
+    w("# be NEGATIVE (~-52 uH class); |M| and |k| are the comparison")
+    w("# targets - the sign is reference convention, not physics.")
+    entries = ", ".join('["NAME:MatrixEntry", "Source:=", "Cur_%s", '
+                        '"NumberOfTurns:=", "1"]' % wd.name
+                        for wd in plan.windings)
+    w('oParam = oDesign.GetModule("MaxwellParameterSetup")')
+    w('oParam.AssignMatrix(["NAME:Matrix1", ["NAME:MatrixEntry", %s], '
+      '["NAME:MatrixGroup"]])' % entries)
+    w('oAnalysis = oDesign.GetModule("AnalysisSetup")')
+    w('oAnalysis.InsertSetup("Magnetostatic", ["NAME:Setup1", '
+      '"Enabled:=", True, "MaximumPasses:=", 15, "MinimumPasses:=", 2, '
+      '"MinimumConvergedPasses:=", 1, "PercentRefinement:=", 30, '
+      '"SolveFieldOnly:=", False, "PercentError:=", 0.4, '
+      '"SolveMatrixAtLast:=", True, "UseIterativeSolver:=", False, '
+      '"RelativeResidual:=", 1e-06, "NonLinearResidual:=", 0.001])')
+    w("# === MAXWELL-EXCITATION-END ===")
+    w("")
+    w("oProject.Save()")
+    w("# STEP export of the full assembly (guarded: if this call signature")
+    w("# differs on your AEDT version, use Modeler > Export... manually)")
+    w("try:")
+    w('    step_path = oProject.GetPath() + "/%s.step"' % design_name)
+    w('    oEditor.Export(["NAME:ExportParameters",')
+    w('        "AllowRegionDependentPartSelectionForPMLCreation:=", False,')
+    w('        "AllowRegionSelectionForPMLCreation:=", False,')
+    w('        "Selections:=", "", "File Name:=", step_path,')
+    w('        "Major Version:=", -1, "Minor Version:=", -1])')
+    w("except Exception:")
+    w("    pass")
+    w('# Model is solve-ready: cores, region, 1A excitations, matrix and')
+    w('# setup are all created above. Terminal via angles for reference:')
+    for v in vias:
+        if v.kind != "link":
+            w("#   %s %s terminal via at angle %.3f deg"
+              % (v.winding, v.kind.upper(), v.angle_deg))
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(L) + "\n")
+    return path
+
+
+# ------------------------------------------------------------------------------
+# 9. DC RESISTANCE (analytic annulus formulas + exact-geometry field solve)
+# ------------------------------------------------------------------------------
+
+RHO_CU_20C = 1.724e-5     # copper resistivity, ohm*mm, at 20 degC
+ALPHA_CU = 0.00393        # temperature coefficient, 1/K
+
+
+def _rho_cu(temp_C: float) -> float:
+    rho = RHO_CU_20C * (1.0 + ALPHA_CU * (temp_C - 20.0))
+    if not np.isfinite(rho) or rho <= 0:
+        raise ValueError("temperature is outside the positive-resistivity copper model")
+    return rho
+
+
+def turn_dcr_analytic(d: Derived, cu_weight: str, temp_C: float = 20.0) -> dict:
+    """Analytic per-turn DCR estimates (ohm).
+
+    'classic': the textbook single-turn annular ring with an infinitesimal
+    radial slit - the radial shells integrate to
+        R0 = 2*pi*rho / (t * ln(r_out / r_in))
+    i.e. 2*pi/ln(ro/ri) squares of sheet resistance.
+
+    'refined': crude corrections for the real shape -
+      - annular sweep reduced to the angle between the tab junction centers
+        on the outer radius (the tabs, not the annulus, carry those degrees)
+      - plus two tab runs from the outer radius to the via centers, treated
+        as straight strips of the tab width
+      - plus a rough circular-contact spreading term at each via barrel.
+    The FDM solve (turn_dcr_fdm) is the reference; this exists to show how
+    far simple corrections get you.
+    """
+    rho = _rho_cu(temp_C)
+    t = CU_WEIGHTS_UM[cu_weight] / 1000.0
+    rs = rho / t                                   # sheet resistance, ohm/sq
+    lnr = np.log(d.r_out_win / d.r_in_win)
+    classic = 2 * np.pi * rs / lnr
+
+    th_c = 0.5 * (np.arcsin(d.half_slit / d.r_out_win)
+                  + np.arcsin(min(d.x_tab / d.r_out_win, 1.0)))
+    sweep = 2 * np.pi - 2 * th_c
+    w_tab = d.x_tab - d.half_slit
+    via_ring_r = float(np.hypot(d.half_slit + d.r_cap, d.y_tab_top - d.r_cap))
+    L_tab = via_ring_r - d.r_out_win
+    rc = 0.85 * d.r_cap                            # via barrel radius
+    refined = (rs * sweep / lnr
+               + 2 * rs * L_tab / w_tab
+               + 2 * rs / (2 * np.pi) * np.log(w_tab / (2 * rc)))
+    return {"classic": classic, "refined": refined, "sheet_ohm_sq": rs,
+            "squares_classic": 2 * np.pi / lnr, "sweep_deg": np.degrees(sweep)}
+
+
+def _polygon_grid_mask(polygon, xs, ys):
+    """Rasterize a closed outline at grid centers on ascending x/y axes.
+
+    Between each pair of scanline crossings the centers are interior.
+    Defer exact-edge ties to Matplotlib to preserve the existing numerical
+    convention, including its winding-direction-dependent boundary result.
+    """
+    from matplotlib.path import Path as MplPath
+
+    x0, y0 = polygon.T
+    x1, y1 = np.roll(polygon, -1, axis=0).T
+    horizontal = y0[y0 == y1]
+    tol = 16 * np.finfo(float).eps * max(1.0, np.abs(polygon).max())
+    mask = np.zeros((len(ys), len(xs)), dtype=bool)
+    edge_rows, edge_cols = [], []
+    for row, y in enumerate(ys):
+        # Centers on a horizontal segment can lie on an entire interval.
+        if np.any(np.abs(horizontal - y) <= tol):
+            edge_rows.extend([row] * len(xs))
+            edge_cols.extend(range(len(xs)))
+            continue
+        edges = (y0 > y) != (y1 > y)
+        t = (y - y0[edges]) / (y1[edges] - y0[edges])
+        hits = np.sort(x0[edges] + t * (x1[edges] - x0[edges]))
+        cuts = np.searchsorted(xs, hits)
+        for left, right in zip(cuts[::2], cuts[1::2]):
+            mask[row, left:right] = True
+        # A vertex at a local y-maximum may have no crossing on this row.
+        # Recheck it alongside intersections that round onto a grid center.
+        ties = np.concatenate((hits, x0[np.abs(y0 - y) <= tol]))
+        starts = np.searchsorted(xs, ties - tol)
+        stops = np.searchsorted(xs, ties + tol, side="right")
+        for start, stop in zip(starts, stops):
+            edge_rows.extend([row] * (stop - start))
+            edge_cols.extend(range(start, stop))
+    if edge_rows:
+        points = np.column_stack((xs[edge_cols], ys[edge_rows]))
+        mask[edge_rows, edge_cols] = MplPath(polygon).contains_points(points)
+    return mask
+
+
+def _solve_sheet_laplace(poly_xy: np.ndarray, contact1, contact2,
+                         sigma_s: float, grid_mm: float):
+    """FDM Laplace solve of sheet conduction on a polygon.
+
+    contact1/contact2: equipotential regions at V=1 / V=0, given either
+    as a disk tuple (cx, cy, r) or as a callable f(X, Y) -> bool mask.
+    Insulating (Neumann) everywhere else on the boundary. Returns
+    (R_ohm, fields dict). Bond conductance on a square grid = sigma_s.
+    Uses scipy's direct/iterative solvers when available; otherwise falls
+    back to a built-in numpy conjugate-gradient solve (same answer, a few
+    times slower) - scipy is recommended but NOT required.
+    """
+    try:
+        import scipy.sparse as sp
+        import scipy.sparse.linalg as spla
+        have_scipy = True
+    except ImportError:
+        have_scipy = False   # pure-numpy CG fallback below (slower but
+                             # dependency-free; validated to match scipy)
+
+    pad = 3 * grid_mm
+    xmin, ymin = poly_xy.min(axis=0) - pad
+    xmax, ymax = poly_xy.max(axis=0) + pad
+    xs = np.arange(xmin, xmax + grid_mm / 2, grid_mm)
+    ys = np.arange(ymin, ymax + grid_mm / 2, grid_mm)
+    X, Y = np.meshgrid(xs, ys)
+    mask = _polygon_grid_mask(poly_xy, xs, ys)
+
+    def disk(c):
+        if callable(c):
+            return mask & c(X, Y)
+        cx, cy, r = c
+        return mask & ((X - cx) ** 2 + (Y - cy) ** 2 <= r ** 2)
+
+    c1, c2 = disk(contact1), disk(contact2)
+    if not c1.any() or not c2.any():
+        raise ValueError("contact disk contains no grid nodes; refine grid")
+    act = mask & ~c1 & ~c2
+    n = int(act.sum())
+    idx = np.full(mask.shape, -1, dtype=np.int64)
+    idx[act] = np.arange(n)
+
+    diag = np.zeros(n)
+    b = np.zeros(n)
+    rows, cols, vals = [], [], []
+    P = lambda a: np.pad(a, 1, constant_values=False)
+    act_p, c1_p, mask_p = P(act), P(c1), P(mask)
+    idx_p = np.pad(idx, 1, constant_values=-1)
+    ii = idx_p[1:-1, 1:-1][act]                     # row index of each active
+    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        nb_act = act_p[1 + dy:act_p.shape[0] - 1 + dy,
+                       1 + dx:act_p.shape[1] - 1 + dx][act]
+        nb_c1 = c1_p[1 + dy:c1_p.shape[0] - 1 + dy,
+                     1 + dx:c1_p.shape[1] - 1 + dx][act]
+        nb_in = mask_p[1 + dy:mask_p.shape[0] - 1 + dy,
+                       1 + dx:mask_p.shape[1] - 1 + dx][act]
+        nb_idx = idx_p[1 + dy:idx_p.shape[0] - 1 + dy,
+                       1 + dx:idx_p.shape[1] - 1 + dx][act]
+        diag += nb_in                                # any in-mask neighbor
+        b += nb_c1                                   # V=1 contact source
+        m = nb_act
+        rows.append(ii[m]); cols.append(nb_idx[m])
+        vals.append(-np.ones(int(m.sum())))
+    if have_scipy:
+        A = sp.coo_matrix((np.concatenate(vals + [diag]),
+                           (np.concatenate(rows + [ii]),
+                            np.concatenate(cols + [ii]))),
+                          shape=(n, n)).tocsr()
+        if n <= 400_000:
+            phi_act = spla.spsolve(A, b)
+        else:
+            M = sp.diags(1.0 / A.diagonal())
+            phi_act, info = spla.cg(A, b, M=M, rtol=1e-10, maxiter=20000)
+            if info != 0:
+                raise RuntimeError("CG did not converge (info=%d)" % info)
+    else:
+        # ---- numpy-only Jacobi-preconditioned CG on the grid ----
+        # operator: (A x)_cell = deg*x - sum of ACTIVE neighbors; Dirichlet
+        # contacts enter through deg (diag) and b, exactly as assembled.
+        def nb_sum(a):
+            ap = np.pad(a, 1)
+            return (ap[2:, 1:-1] + ap[:-2, 1:-1]
+                    + ap[1:-1, 2:] + ap[1:-1, :-2])
+        deg_g = nb_sum(mask.astype(float))
+        deg_g[~act] = 1.0                     # avoid /0 off the domain
+        b_g = nb_sum(c1.astype(float))
+        b_g[~act] = 0.0
+
+        def matvec(x):
+            y = deg_g * x - nb_sum(x)
+            y[~act] = 0.0
+            return y
+
+        x = np.zeros(mask.shape)
+        r = b_g - matvec(x)
+        z = r / deg_g
+        p = z.copy()
+        rz = float(np.sum(r * z))
+        b_norm = float(np.sqrt(np.sum(b_g * b_g))) or 1.0
+        for _ in range(60000):
+            Ap = matvec(p)
+            alpha = rz / float(np.sum(p * Ap))
+            x += alpha * p
+            r -= alpha * Ap
+            if np.sqrt(np.sum(r * r)) < 1e-10 * b_norm:
+                break
+            z = r / deg_g
+            rz_new = float(np.sum(r * z))
+            p = z + (rz_new / rz) * p
+            rz = rz_new
+        else:
+            raise RuntimeError("numpy CG did not converge; install scipy "
+                               "for the direct solver (pip install scipy)")
+        phi_act = x[act]
+
+    phi = np.full(mask.shape, np.nan)
+    phi[act] = phi_act
+    phi[c1] = 1.0
+    phi[c2] = 0.0
+
+    # dissipated power for V = 1: sum sigma_s * dphi^2 over in-mask bonds
+    S = 0.0
+    ph = np.where(mask, phi, np.nan)
+    for dphi in (np.diff(ph, axis=0), np.diff(ph, axis=1)):
+        S += np.nansum(dphi ** 2)
+    if not np.isfinite(phi_act).all() or not np.isfinite(S) or S <= 0:
+        raise ValueError("sheet solution has disconnected copper or unresolved contacts")
+    R = 1.0 / (sigma_s * S)
+
+    # sheet current magnitude K = sigma_s * |grad phi| (A/mm at V=1),
+    # from forward differences mapped back onto cell centers
+    Kx = -np.diff(ph, axis=1) / grid_mm
+    Ky = -np.diff(ph, axis=0) / grid_mm
+    gx = np.zeros(mask.shape); gy = np.zeros(mask.shape)
+    gx[:, :-1] = np.nan_to_num(Kx); gy[:-1, :] = np.nan_to_num(Ky)
+    Kmag = np.full(mask.shape, np.nan)
+    Kmag[mask] = (sigma_s * np.hypot(gx, gy))[mask]
+    half_cell = grid_mm / 2
+    extent = (xs[0] - half_cell, xs[-1] + half_cell,
+              ys[0] - half_cell, ys[-1] + half_cell)
+    fields = {"phi": phi, "K": Kmag, "extent": extent,
+              "mask": mask, "n_unknowns": n, "V_total_current": sigma_s * S}
+    return R, fields
+
+
+@lru_cache(maxsize=2)
+def _unit_sheet_solution(geometry, grid_mm):
+    """Cache unit sheet conductance solutions for the two most recent geometries."""
+    d = Derived(*geometry)
+    cx, cy = d.half_slit + d.r_cap, d.y_tab_top - d.r_cap
+    rc = 0.85 * d.r_cap
+    return _solve_sheet_laplace(build_outline(d), (cx, cy, rc), (-cx, cy, rc),
+                                sigma_s=1.0, grid_mm=grid_mm)
+
+
+def turn_dcr_fdm(d: Derived, cu_weight: str, temp_C: float = 20.0,
+                 grid_mm: float = 0.05, return_fields: bool = False):
+    """Per-turn DCR (ohm) with equipotential circular landing-site contacts.
+
+    Geometry fixes the normalized potential. At fixed 1 V the sheet current
+    scales with thickness/resistivity and the resistance with its reciprocal.
+    Returned arrays belong to the caller so edits cannot change later solves.
+    """
+    if not np.isfinite(grid_mm) or grid_mm <= 0:
+        raise ValueError("FDM grid spacing must be finite and positive")
+    rho = _rho_cu(temp_C)
+    if not np.isfinite(rho) or rho <= 0:
+        raise ValueError("copper temperature gives invalid resistivity")
+    sigma = (CU_WEIGHTS_UM[cu_weight] / 1000.0) / rho
+    r_unit, unit = _unit_sheet_solution(astuple(d), grid_mm)
+    resistance = r_unit / sigma
+    if not return_fields:
+        return resistance
+    fields = dict(unit, phi=unit["phi"].copy(), mask=unit["mask"].copy(),
+                  K=unit["K"] * sigma,
+                  V_total_current=unit["V_total_current"] * sigma)
+    return resistance, fields
+
+
+def winding_dcr(d: Derived, plan: WindingPlan, stack: Stackup,
+                temp_C: float = 20.0, grid_mm: float = 0.05,
+                plating_um: float = None, R_turn: float = None) -> dict:
+    """Total DC resistance per winding (ohm), 3D-model consistent.
+
+    R_winding = n_turns * R_turn(FDM) + sum of link-via barrel resistances.
+    Link resistance integrates the squared normalized barrel current
+    between the actual layer taps, assuming equal current in parallel sheets.
+    Vias (v6): clusters of vias_per_site plated barrels per site
+    (via_drill_mm / via_plating_um from Margins), matching the emitted
+    3D geometry. via_drill_mm=None restores the pre-v6 solid cylinders;
+    an explicit plating_um argument keeps its legacy meaning (annulus of
+    that wall on the solid radius). Terminal vias are EXCLUDED - they
+    belong to the external interconnect.
+    AC resistance at converter frequency will be far higher (skin/proximity);
+    this is the DC baseline only.
+    """
+    rho = _rho_cu(temp_C)
+    placements, vias, meta = assemble_stack3d(d, plan, stack)
+    rc = meta["via_cyl_r"]
+    if plating_um is not None:               # legacy explicit annulus on rc
+        area = np.pi * (rc ** 2 - max(rc - plating_um / 1000.0, 0) ** 2)
+    elif d.via_drill_mm is not None:
+        # v6 real vias: per site, vias_per_site plated barrels; copper
+        # section = N * pi * (d*t - t^2). Plating (35 um) << skin depth
+        # (112 um at 350 kHz), so this DC value holds at AC too.
+        t_pl = d.via_plating_um / 1000.0
+        area = d.vias_per_site * np.pi * (d.via_drill_mm * t_pl - t_pl ** 2)
+        # VIA_ENTRY_FACTOR (FEA-calibrated 2026-07-30): the plated-vs-
+        # solid A/B at 50 kHz (where only DC-class effects exist)
+        # measured the real via-system cost at 1.88x (secondary) and
+        # 2.03x (primary) the uniform-barrel value - two windings with
+        # different currents and via counts agreeing on ~1.9. It lumps
+        # pad-to-wall entry constriction, cap spreading resistance, and
+        # the terminal barrels the link-only model excludes.
+        area /= VIA_ENTRY_FACTOR
+    else:                                    # pre-v6 solid cylinders
+        area = np.pi * rc ** 2
+    if R_turn is None:
+        R_turn = turn_dcr_fdm(d, stack.cu_weight, temp_C, grid_mm)
+    out = {"R_turn": R_turn, "temp_C": temp_C, "windings": {}}
+    for wd in plan.windings:
+        zs = {}
+        for pl in placements:
+            if pl.winding == wd.name:
+                zs.setdefault(pl.turn, []).append(pl.z_mm)
+        # With equal sheet currents, a link barrel carries the running
+        # sum of currents injected/withdrawn at its layer taps. Integrate
+        # I_segment^2 * R_segment at unit winding current. Centroid distance
+        # misses dissipation when the two parallel groups overlap in z.
+        links = []
+        for k in range(1, wd.turns):
+            taps = sorted([(z, 1) for z in zs[k]] + [(z, -1) for z in zs[k + 1]])
+            carrying = 0
+            length_equiv = 0.0
+            for (z, step), (z_next, _) in zip(taps, taps[1:]):
+                carrying += step
+                length_equiv += (carrying / wd.parallel) ** 2 * (z_next - z)
+            links.append(length_equiv)
+        R_vias = rho * sum(links) / area
+        R_series = wd.turns * R_turn / wd.parallel
+        out["windings"][wd.name] = {
+            "turns": wd.turns, "parallel": wd.parallel,
+            "R_turns": R_series,
+            "R_link_vias": R_vias, "n_link_vias": len(links),
+            "R_total": R_series + R_vias}
+    return out
+
+
+def render_dcr_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
+                   temp_C: float = 20.0, grid_mm: float = 0.05) -> dict:
+    """STANDARD DELIVERABLE: DC-resistance report figure.
+
+    Left: solved potential on the exact coil polygon (via barrels as
+    contacts). Right: sheet current density |K| normalized to 1 A of turn
+    current - shows the crowding at the inner radius and around the slit
+    that the classic ring formula misses. Returns the winding_dcr dict.
+    """
+    R_turn, fields = turn_dcr_fdm(d, stack.cu_weight, temp_C, grid_mm,
+                                  return_fields=True)
+    res = winding_dcr(d, plan, stack, temp_C, grid_mm, R_turn=R_turn)
+    an = turn_dcr_analytic(d, stack.cu_weight, temp_C)
+    I_1V = fields["V_total_current"]
+    t = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+
+    ax1, ax2 = fig.subplots(1, 2)
+    ext = fields["extent"]
+    im1 = ax1.imshow(fields["phi"], origin="lower", extent=ext,
+                     cmap="viridis")
+    fig.colorbar(im1, ax=ax1, shrink=0.75, label="potential (V=1 drive)")
+    ax1.set_title("potential", fontsize=10)
+    K1A = fields["K"] / I_1V
+    im2 = ax2.imshow(K1A, origin="lower", extent=ext, cmap="inferno")
+    fig.colorbar(im2, ax=ax2, shrink=0.75, label="|K| (A/mm) at I = 1 A")
+    pk = np.nanmax(K1A)
+    ax2.set_title("sheet current density  (peak %.2f A/mm -> "
+                  "J = %.1f A/mm2 per amp)" % (pk, pk / t), fontsize=10)
+    for ax in (ax1, ax2):
+        ax.set_aspect("equal"); ax.set_xlabel("mm"); ax.set_ylabel("mm")
+
+    lines = ["R_turn (FDM, exact shape) = %.4f mohm at %.0f C   |   "
+             "classic ring %.4f   refined analytic %.4f"
+             % (R_turn * 1e3, temp_C, an["classic"] * 1e3,
+                an["refined"] * 1e3)]
+    for name, r in res["windings"].items():
+        lines.append("%s: %d turns -> %.4f mohm  (+ %d link vias, "
+                     "%.1f uohm)" % (name, r["turns"], r["R_total"] * 1e3,
+                                     r["n_link_vias"],
+                                     r["R_link_vias"] * 1e6))
+    fig.suptitle("DC resistance - " + "     ".join(lines), fontsize=9)
+    return res
+
+
+# ------------------------------------------------------------------------------
+# 10. AC RESISTANCE (skin + proximity via per-layer Dowell / Ferreira method)
+# ------------------------------------------------------------------------------
+
+MU0 = 4e-7 * np.pi     # H/m
+
+
+def skin_depth_mm(f_hz: float, temp_C: float = 20.0) -> float:
+    """Copper skin depth in mm: delta = sqrt(rho / (pi * f * mu0))."""
+    if not np.isfinite(f_hz) or f_hz <= 0:
+        raise ValueError("frequency must be finite and positive")
+    rho_ohm_m = _rho_cu(temp_C) * 1e-3          # ohm*mm -> ohm*m
+    return np.sqrt(rho_ohm_m / (np.pi * f_hz * MU0)) * 1e3
+
+
+def _dowell_coefficients(phi: float) -> tuple:
+    """Stable skin and proximity coefficients for RMS layer-power evaluation."""
+    if not np.isfinite(phi) or phi < 0:
+        raise ValueError("Dowell thickness parameter must be finite and nonnegative")
+    if phi < 0.01:
+        # The direct expressions subtract nearly identical values at low f.
+        return 1 + phi**4 / 180, phi**4 / 12
+    if phi > 50:
+        return phi / 2, phi / 2
+    skin = phi / 2 * (np.sinh(phi) + np.sin(phi)) / (np.cosh(phi) - np.cos(phi))
+    proximity = phi / 2 * (np.sinh(phi) - np.sin(phi)) / (np.cosh(phi) + np.cos(phi))
+    return skin, proximity
+
+
+def dowell_Fr(phi: float, m: float) -> float:
+    """Dowell foil factor for a layer with nonzero transport current."""
+    skin, proximity = _dowell_coefficients(phi)
+    return skin + proximity * (2 * m - 1) ** 2
+
+
+def default_winding_currents(plan: WindingPlan) -> dict:
+    """Per-turn currents for the MMF profile, per unit primary current.
+
+    All primaries carry +1. All secondaries carry the same current
+    -sum(Np)/sum(Ns), which balances total ampere-turns (magnetizing
+    current neglected). Override by passing winding_currents explicitly to
+    ac_resistance() for asymmetric loading.
+    """
+    np_tot = sum(w.turns for w in plan.windings if w.role == "primary")
+    ns_tot = sum(w.turns for w in plan.windings if w.role == "secondary")
+    out = {}
+    for w in plan.windings:
+        out[w.name] = 1.0 if w.role == "primary" else -np_tot / ns_tot
+    return out
+
+
+def layer_mmf_profile(plan: WindingPlan, stack: Stackup,
+                      winding_currents: dict = None) -> list:
+    """Walk the stack in physical order and build the MMF staircase.
+
+    Returns one dict per layer: winding, current I, MMF below F0 and above
+    Fh (in units of primary per-turn current), and the Dowell position
+    ratio m = Fh / (Fh - F0). Traversal direction does not matter (F_R is
+    symmetric under m -> 1-m).
+    """
+    cur = default_winding_currents(plan) if winding_currents is None else winding_currents
+    if any(w.name not in cur or not np.isfinite(cur[w.name]) for w in plan.windings):
+        raise ValueError("provide one finite signed current for every winding")
+    par = {w.name: w.parallel for w in plan.windings}
+    F = 0.0
+    prof = []
+    for name in stack.layer_windings:
+        if name == BLANK_LAYER:          # v7.0: blank = flat MMF step
+            prof.append({"winding": name, "I": 0.0, "F0": F, "Fh": F,
+                         "m": float("nan")})
+            continue
+        I = cur[name] / par[name]        # equal split across parallel layers
+        F0, F = F, F + I
+        prof.append({"winding": name, "I": I, "F0": F0, "Fh": F,
+                     "m": (F / I) if I else float("nan")})
+    return prof
+
+
+def ac_resistance(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: float,
+                  temp_C: float = 20.0, core: CoreDims = None,
+                  porosity: bool = True, winding_currents: dict = None,
+                  R_turn_dc: float = None, grid_mm: float = 0.05) -> dict:
+    """Skin + proximity AC resistance per winding at frequency f_hz.
+
+    R_AC(winding) = sum over its layers of R_turn_DC * F_R(phi, m_layer),
+    plus the (DC) link-via resistance. R_turn_DC is the exact-geometry FDM
+    value unless supplied. phi = (t_cu/delta) * sqrt(eta) with the Dowell
+    porosity factor eta = track width / core window breadth when
+    porosity=True.
+
+    1D-method caveats (why Maxwell will differ somewhat): assumes the field
+    is parallel to the layers and uniform along the turn - tab regions,
+    slit fringing and radial-edge effects are not captured; vias are added
+    at their DC value. Expect FEA a bit higher, typically O(10%) at
+    moderate phi for well-interleaved planar stacks.
+    
+    FEA-VALIDATED CAVEAT (Maxwell eddy, ER23 single-turn-per-layer,
+    2 oz / 0.2 mm interleaved stack, phi ~ 0.55): the 1D Dowell model
+    below matched the balanced FEA at DC to <1%%, but at 350 kHz the
+    measured 3D winding resistance exceeded it by ~28%% (primary) and
+    ~21%% (secondary) - slit-tip/tab current crowding and annulus edge
+    effects that a 1D layer model homogenizes away. For loss budgeting,
+    apply operating_point(..., acr_3d_factor=1.25) or similar.
+    """
+    if core is None:
+        core = CoreDims()
+    t = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+    delta = skin_depth_mm(f_hz, temp_C)
+    eta = ((d.r_out_win - d.r_in_win)
+           / ((core.dout_nom - core.din_nom) / 2)) if porosity else 1.0
+    phi = (t / delta) * np.sqrt(eta)
+    if R_turn_dc is None:
+        R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C, grid_mm)
+    dc = winding_dcr(d, plan, stack, temp_C, grid_mm, R_turn=R_turn_dc)
+    prof = layer_mmf_profile(plan, stack, winding_currents)
+
+    out = {"f_hz": f_hz, "delta_mm": delta, "phi": phi, "eta": eta,
+           "R_turn_dc": R_turn_dc, "profile": prof, "windings": {}}
+    turns_by_layer = stack.turns_map(plan)
+    skin, proximity = _dowell_coefficients(phi)
+    for wd in plan.windings:
+        frs, by_turn_m = [], {}
+        loss = 0.0
+        for i, layer in enumerate(prof):
+            if layer["winding"] != wd.name:
+                continue
+            current = layer["I"]
+            # Valid even for an open winding: surrounding MMF can drive
+            # eddy loss while the net transport current is zero.
+            layer_loss = R_turn_dc * (skin * current**2
+                                      + proximity * (layer["F0"] + layer["Fh"])**2)
+            loss += layer_loss
+            layer["P_W"] = layer_loss
+            layer["Fr"] = dowell_Fr(phi, layer["m"]) if current else None
+            frs.append(layer["Fr"])
+            if current:
+                by_turn_m.setdefault(turns_by_layer[i], []).append(layer["m"])
+        dm = max((max(v) - min(v) for v in by_turn_m.values()), default=0.0)
+        current = next(layer["I"] for layer in prof if layer["winding"] == wd.name) * wd.parallel
+        R_dc_tot = dc["windings"][wd.name]["R_total"]
+        loss += current**2 * dc["windings"][wd.name]["R_link_vias"]
+        R_eff = loss / current**2 if current else None
+        out["windings"][wd.name] = {
+            "R_dc": R_dc_tot, "R_ac": R_eff, "P_cu_W": loss,
+            "Fr_eff": R_eff / R_dc_tot if current else None,
+            "Fr_layers": frs, "parallel_delta_m": dm,
+            "circulating_risk": (None if dm < 1e-9 else
+                "Paralleled sheets occupy different MMF positions "
+                "(delta m %.2f). Check current sharing in an eddy-current solve."
+                % dm)}
+    return out
+
+
+def ac_resistance_spectrum(d: Derived, plan: WindingPlan, stack: Stackup,
+                           f0_hz: float, harmonics: dict,
+                           temp_C: float = 20.0, **kw) -> dict:
+    """Effective AC resistance for a harmonic current spectrum.
+
+    harmonics: {n: I_n_rms} (n=0 allowed for a DC component). Returns per
+    winding R_eff = sum(I_n^2 * R(n*f0)) / sum(I_n^2), the resistance that
+    reproduces the true total conduction loss.
+    """
+    if not np.isfinite(f0_hz) or f0_hz <= 0:
+        raise ValueError("fundamental frequency must be finite and positive")
+    if not harmonics or any(not isinstance(n, int) or n < 0
+                            or not np.isfinite(amp) or amp < 0 for n, amp in harmonics.items()):
+        raise ValueError("harmonics require nonnegative integer orders and finite RMS amplitudes")
+    if not any(harmonics.values()):
+        raise ValueError("effective resistance requires a nonzero RMS spectrum")
+    if kw.get("winding_currents") is not None and any(
+            kw["winding_currents"].get(w.name, 0) == 0 for w in plan.windings):
+        raise ValueError("effective resistance is undefined for a winding with zero net current")
+    R_turn_dc = kw.pop("R_turn_dc", None)
+    if R_turn_dc is None:
+        R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C,
+                                 kw.get("grid_mm", 0.05))
+    acc = {w.name: 0.0 for w in plan.windings}
+    Isq = 0.0
+    dc = winding_dcr(d, plan, stack, temp_C, R_turn=R_turn_dc)
+    for n, In in harmonics.items():
+        Isq += In ** 2
+        if n == 0:
+            for w in plan.windings:
+                acc[w.name] += In ** 2 * dc["windings"][w.name]["R_total"]
+        else:
+            r = ac_resistance(d, plan, stack, n * f0_hz, temp_C,
+                              R_turn_dc=R_turn_dc, **kw)
+            for w in plan.windings:
+                acc[w.name] += In ** 2 * r["windings"][w.name]["R_ac"]
+    return {w.name: {"R_eff": acc[w.name] / Isq,
+                     "P_loss_W": acc[w.name]} for w in plan.windings}
+
+
+def render_acr_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
+                   f_hz: float, temp_C: float = 20.0,
+                   core: CoreDims = None) -> dict:
+    """STANDARD DELIVERABLE: AC-resistance report.
+
+    Left: the MMF staircase through the stack with per-layer F_R annotated
+    at f_hz. Right: R_AC/R_DC vs frequency per winding, with f_hz marked.
+    Returns the ac_resistance dict at f_hz.
+    """
+    R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C)
+    res = ac_resistance(d, plan, stack, f_hz, temp_C, core=core,
+                        R_turn_dc=R_turn_dc)
+    colors = winding_colors(plan)
+    ax1, ax2 = fig.subplots(1, 2)
+
+    prof = res["profile"]
+    xs, Fs = [0], [0.0]
+    for i, pl in enumerate(prof):
+        xs += [i + 0.5, i + 1]; Fs += [pl["Fh"], pl["Fh"]]
+    ax1.step(xs, Fs, where="post", color="#444444", lw=1.4)
+    for i, pl in enumerate(prof):
+        if pl["winding"] == BLANK_LAYER:       # v7.0: blank = flat step
+            ax1.axvspan(i, i + 1, color="#d9d9d9", alpha=0.35, lw=0)
+            ax1.text(i + 0.5, pl["Fh"] + 0.06, "L%d\n(blank)" % (i + 1),
+                     ha="center", fontsize=7, color="#888888")
+            continue
+        ax1.bar(i + 0.5, pl["I"], bottom=pl["F0"], width=0.55,
+                color=colors[pl["winding"]], alpha=0.55)
+        ax1.text(i + 0.5, max(pl["F0"], pl["Fh"]) + 0.06,
+                 "L%d\nm=%.2f\nFr=%.3f" % (i + 1, pl["m"], pl["Fr"]),
+                 ha="center", fontsize=7)
+    ax1.axhline(0, color="k", lw=0.6)
+    ax1.set_xlabel("layer"); ax1.set_ylabel("MMF (units of I_pri)")
+    ax1.set_title("MMF staircase + per-layer Dowell F_R at %.0f kHz\n"
+                  "(phi = %.3f, delta = %.1f um, porosity eta = %.3f)"
+                  % (f_hz / 1e3, res["phi"], res["delta_mm"] * 1e3,
+                     res["eta"]), fontsize=9)
+    ax1.grid(True, lw=0.3, alpha=0.4)
+
+    freqs = np.logspace(4, 7, 120)
+    sweep = [ac_resistance(d, plan, stack, f, temp_C, core=core, R_turn_dc=R_turn_dc)
+             for f in freqs]
+    for wd in plan.windings:
+        Frs = [r["windings"][wd.name]["Fr_eff"] for r in sweep]
+        ax2.semilogx(freqs, Frs, color=colors[wd.name], lw=1.6,
+                     label="%s  (R_ac = %.3f mohm here)"
+                     % (wd.name, res["windings"][wd.name]["R_ac"] * 1e3))
+    ax2.axvline(f_hz, color="#888888", ls="--", lw=1)
+    ax2.set_xlabel("frequency (Hz)"); ax2.set_ylabel("R_AC / R_DC")
+    ax2.set_title("winding AC factor vs frequency", fontsize=10)
+    ax2.grid(True, which="both", lw=0.3, alpha=0.4); ax2.legend(fontsize=8)
+    fig.suptitle("AC resistance and winding MMF at the selected frequency", fontsize=10)
+    return res
+
+
+# ------------------------------------------------------------------------------
+# 11. WINDING CAPACITANCES (inter/intra, exact overlap + energy method)
+# ------------------------------------------------------------------------------
+
+EPS0_PF_MM = 8.854e-3     # pF/mm
+
+DIELECTRICS = {           # (er, tan_d) typical values at ~1 MHz
+    "FR4":            (4.4, 0.020),
+    "Polyimide":      (3.4, 0.002),
+    "Rogers RO4350B": (3.66, 0.0037),
+    "PTFE":           (2.1, 0.0002),
+    "Custom":         None,
+}
+
+
+def _coil_masks(d: Derived, rots_deg, grid_mm: float = 0.05):
+    """Boolean rasters of the coil at each rotation, on one shared grid
+    covering all rotations (bbox of the outline swept 360 deg)."""
+    if not np.isfinite(grid_mm) or grid_mm <= 0:
+        raise ValueError("Capacitance grid spacing must be finite and positive")
+    outline = build_outline(d)
+    rmax = np.max(np.hypot(outline[:, 0], outline[:, 1])) + 3 * grid_mm
+    xs = np.arange(-rmax, rmax + grid_mm / 2, grid_mm)
+    masks = {r: _polygon_grid_mask(_rot2d(outline, r), xs, xs)
+             for r in rots_deg}
+    return masks, grid_mm ** 2
+
+
+def interface_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
+                           grid_mm: float = 0.05,
+                           palmer: bool = True) -> list:
+    """Plate capacitance of every ADJACENT layer pair (nearest-neighbor
+    only - farther pairs are screened by the intervening full-footprint
+    copper). v7.0: "adjacent" means adjacent POPULATED layers - blank
+    layers carry no copper and no screening, so the pair across a blank
+    is kept, at its true (larger) separation.
+
+    C = eps0 * er * A_overlap / s, with A_overlap computed exactly from the
+    two rotated coil polygons on a raster, times Palmer's fringing factor
+    for a strip of the track width w:
+        kf = 1 + s/(pi*w) * (1 + ln(2*pi*w/s))
+    Returns one dict per interface, top to bottom.
+    """
+    placements, _, _ = assemble_stack3d(d, plan, stack)
+    order = sorted(placements, key=lambda q: q.layer)
+    # v7.2: canonicalize chirality before rasterizing. A CCW plan's
+    # rotations are exactly the negated CW ones, and overlap AREAS are
+    # invariant under the mirror isometry - so evaluating the masks at
+    # chi_sign*rot (the CW-equivalent geometry) removes raster-grid
+    # asymmetry and makes a CCW twin report capacitances bit-identical
+    # to its CW part. CW plans: chi_sign = +1, nothing changes.
+    _sc = plan.chi_sign
+    masks, cell = _coil_masks(d, {_sc * pl.rot_deg for pl in order},
+                              grid_mm)
+    cu_t = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+    pitch = cu_t + stack.dielectric_mm
+    w = d.r_out_win - d.r_in_win
+    out = []
+    for a, b in zip(order[:-1], order[1:]):
+        # v7.0: dielectric separation from the actual layer indices, so
+        # blank layers in between are honoured: n intervening blanks ->
+        # s = (n+1)*diel + n*cu. With no blanks this is EXACTLY
+        # dielectric_mm (bit-identical to v6.x). Palmer's factor is
+        # evaluated per interface at its own s.
+        sm = (b.layer - a.layer) * pitch - cu_t
+        kf = (1 + sm / (np.pi * w) * (1 + np.log(2 * np.pi * w / sm))
+              if palmer else 1.0)
+        A = float(np.count_nonzero(masks[_sc * a.rot_deg]
+                                   & masks[_sc * b.rot_deg])) * cell
+        C = EPS0_PF_MM * stack.er * A / sm * kf
+        out.append({"layers": (a.layer + 1, b.layer + 1),
+                    "pair": (a.winding, b.winding),
+                    "kind": ("inter" if a.winding != b.winding else "intra"),
+                    "area_mm2": A, "s_mm": sm, "C_pF": C})
+    return out
+
+
+def winding_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
+                         f_hz: float = None, grid_mm: float = 0.05,
+                         palmer: bool = True) -> dict:
+    """Inter- and intra-winding capacitances from the interface caps.
+
+    - C_pairs_pF: {(a, b): pF} lumped capacitance for every unordered
+      winding PAIR, from the adjacent interfaces between them. With two
+      secondaries this is what separates the barrier terms (P-S1, P-S2)
+      from the output-to-output term (S1-S2).
+    - C_iso_pF: the ISOLATION-BARRIER capacitance - windings shorted on
+      themselves, measured primary group against secondary group, i.e.
+      the sum of the role-crossing pairs. At one secondary this is
+      identical to the v6.3 value; at two it excludes S1-S2, which is
+      not a barrier term and is reported on its own.
+    - per winding, C_self_pF: capacitance across that winding's terminals
+      with every OTHER winding left floating, from the interface energy
+      under a linear 0..1 V profile along the winding; each floating
+      winding is one equipotential whose value comes from charge
+      neutrality (energy minimization); C = 2E/V^2.
+
+      v6.7 EXACT AZIMUTHAL PROFILE: a driven layer is not at one
+      potential - it ramps 1/N over the turn, starting at its slit. The
+      energy uses the exact second moment per interface:
+        driven vs floater : (vmean - u)^2 + 1/(12 N^2)
+        driven vs driven  : ((ta - tb)/N)^2 + g(1-g)/N^2,
+                            g = slit-rotation offset / 360
+        floater vs floater: (ua - ub)^2
+      (uniform azimuthal area assumed; ramp handedness identical on all
+      layers - both true on this platform's congruent rotated coils).
+      The floating potentials depend only on the MEANS and are
+      unchanged. The old mean-potential form dropped the variance
+      terms, which are pure added energy: it strictly UNDERESTIMATED -
+      by (1/3)/(2*dturn)^2 per driven-floater interface, i.e. +33% on a
+      2-turn winding, +4% on 5 turns. Sub-percent only for N >~ 10.
+    - if f_hz is given and tan_d > 0: equivalent parallel loss resistance
+      R_p = 1/(2*pi*f*C*tan_d) for each reported capacitance.
+
+    Assumptions worth remembering when comparing to Maxwell:
+    nearest-neighbor plates only, uniform azimuthal area distribution
+    within an interface, no capacitance to the core (not modeled).
+    """
+    ifaces = interface_capacitances(d, plan, stack, grid_mm, palmer)
+    role_of = {w.name: w.role for w in plan.windings}
+    C_pairs = {}
+    for i in ifaces:
+        if i["kind"] != "inter":
+            continue
+        key = tuple(sorted(i["pair"]))
+        C_pairs[key] = C_pairs.get(key, 0.0) + i["C_pF"]
+    C_iso = sum(v for (a, b), v in C_pairs.items()
+                if role_of[a] != role_of[b])
+
+    # node potentials: driven winding -> per-layer mean of linear
+    # profile; rotation and turn index kept for the exact second moment
+    placements, _, _ = assemble_stack3d(d, plan, stack)
+    order = sorted(placements, key=lambda q: q.layer)
+    pl_of = {pl.layer + 1: pl for pl in order}
+    self_C = {}
+    for wd in plan.windings:
+        pot = {}
+        for pl in order:
+            if pl.winding == wd.name:
+                pot[pl.layer + 1] = (pl.turn - 0.5) / wd.turns
+        floaters = [w2.name for w2 in plan.windings if w2.name != wd.name]
+        # Charge neutrality at each floating winding: sum C_ij(V_i - V_j)=0.
+        # The populated-layer chain connects every winding to the drive.
+        u = {}
+        if floaters:
+            idx = {name: i for i, name in enumerate(floaters)}
+            G = np.zeros((len(floaters), len(floaters)))
+            rhs = np.zeros(len(floaters))
+            for interface in ifaces:
+                wa, wb = interface["pair"]
+                if wa == wb:
+                    continue
+                la, lb = interface["layers"]
+                C = interface["C_pF"]
+                for node, neighbor, other_layer in ((wa, wb, lb), (wb, wa, la)):
+                    if node == wd.name:
+                        continue
+                    row = idx[node]
+                    G[row, row] += C
+                    if neighbor == wd.name:
+                        rhs[row] += C * pot[other_layer]
+                    else:
+                        G[row, idx[neighbor]] -= C
+            try:
+                potentials = np.linalg.solve(G, rhs)
+            except np.linalg.LinAlgError as exc:
+                raise ValueError("floating winding has no capacitive path to the driven winding") from exc
+            u = dict(zip(floaters, potentials.tolist()))
+        E = 0.0
+        N = float(wd.turns)
+        for i in ifaces:
+            (la, lb), (wa, wb) = i["layers"], i["pair"]
+            da, db = (wa == wd.name), (wb == wd.name)
+            va = pot[la] if da else u[wa]
+            vb = pot[lb] if db else u[wb]
+            m2 = (va - vb) ** 2                    # mean-difference term
+            if da and db:                          # driven vs driven
+                g = ((pl_of[lb].rot_deg - pl_of[la].rot_deg) / 360.0) % 1.0
+                m2 += g * (1.0 - g) / N ** 2
+            elif da or db:                         # driven vs floater
+                m2 += 1.0 / (12.0 * N ** 2)
+            E += 0.5 * i["C_pF"] * m2
+        self_C[wd.name] = {"C_self_pF": 2 * E,
+                           "floating_potentials": dict(u)}
+
+    out = {"interfaces": ifaces, "C_iso_pF": C_iso,
+           "C_pairs_pF": C_pairs, "self": self_C,
+           "er": stack.er, "tan_d": stack.tan_d}
+    if f_hz and stack.tan_d > 0:
+        w0 = 2 * np.pi * f_hz
+        if C_iso > 0:                    # v7.0: no barrier -> no R_p_iso
+            out["R_p_iso_ohm"] = 1.0 / (w0 * C_iso * 1e-12 * stack.tan_d)
+        for name, r in self_C.items():
+            if r["C_self_pF"] > 0:
+                r["R_p_ohm"] = 1.0 / (w0 * r["C_self_pF"] * 1e-12
+                                      * stack.tan_d)
+    return out
+
+
+def render_cap_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
+                   f_hz: float = None, grid_mm: float = 0.05) -> dict:
+    """STANDARD DELIVERABLE: capacitance report.
+
+    Left: per-interface plate capacitances (bars, colored by inter/intra).
+    Right: summary text - C_iso, per-winding self-C with floating
+    potentials, dielectric data and loss resistances at f_hz.
+    """
+    res = winding_capacitances(d, plan, stack, f_hz, grid_mm)
+    ax1, ax2 = fig.subplots(1, 2, width_ratios=[3, 2])
+    ifaces = res["interfaces"]
+    xs = np.arange(len(ifaces))
+    cols = ["#b03030" if i["kind"] == "inter" else "#3060b0"
+            for i in ifaces]
+    bars = ax1.bar(xs, [i["C_pF"] for i in ifaces], color=cols)
+    # v7.1.4: numeric value on every bar, plus turn numbers and the
+    # TRUE separation in the label (blank-widened interfaces differ
+    # from the stack dielectric) - previously only bar heights were
+    # shown and the per-interface numbers were unreadable.
+    tmap = stack.turns_map(plan)
+    ymax = max((i["C_pF"] for i in ifaces), default=1.0)
+    for b, i in zip(bars, ifaces):
+        ax1.text(b.get_x() + b.get_width() / 2,
+                 b.get_height() + 0.015 * ymax,
+                 "%.1f" % i["C_pF"], ha="center", va="bottom",
+                 fontsize=7)
+    labels = []
+    for i in ifaces:
+        la, lb = i["layers"]
+        ta, tb = tmap[la - 1], tmap[lb - 1]
+        lbl = "L%d-L%d\n%s-%s" % (la, lb, *i["pair"])
+        if ta is not None and tb is not None:
+            lbl += "\nT%d-T%d" % (ta, tb)
+        s_mm = i.get("s_mm", stack.dielectric_mm)
+        if abs(s_mm - stack.dielectric_mm) > 1e-9:
+            lbl += "\ns=%.3f" % s_mm
+        labels.append(lbl)
+    ax1.set_xticks(xs)
+    ax1.set_xticklabels(labels, fontsize=7)
+    ax1.set_ylim(0, ymax * 1.12)
+    ax1.set_ylabel("C (pF)")
+    ax1.set_title("adjacent-interface plate capacitances\n(red = "
+                  "inter-winding, blue = intra-winding)", fontsize=10)
+    ax1.grid(True, axis="y", lw=0.3, alpha=0.4)
+
+    lines = ["dielectric: er = %.2f, tan_d = %.4f, s = %g mm"
+             % (res["er"], res["tan_d"], stack.dielectric_mm)]
+    n_blank = sum(1 for nm in stack.layer_windings if nm == BLANK_LAYER)
+    if n_blank:
+        lines.append("%d blank layer(s): interfaces across them use "
+                     "their true separation" % n_blank)
+    lines.append("")
+    if not plan.of_role("secondary"):
+        lines += ["No secondary winding. Isolation-barrier capacitance is undefined."]
+    else:
+        lines += ["C_iso (windings shorted, P group vs S group):",
+                  "    %.1f pF" % res["C_iso_pF"]]
+        if "R_p_iso_ohm" in res:
+            lines.append("    R_p = %.1f kohm at %.0f kHz"
+                         % (res["R_p_iso_ohm"] / 1e3, f_hz / 1e3))
+    lines.append("")
+    for name, r in res["self"].items():
+        lines.append("%s self-C (others floating): %.1f pF"
+                     % (name, r["C_self_pF"]))
+        if "R_p_ohm" in r:
+            lines.append("    R_p = %.1f kohm" % (r["R_p_ohm"] / 1e3))
+        for fn, uv in r["floating_potentials"].items():
+            lines.append("    %s floats to %.3f of drive" % (fn, uv))
+    lines += ["", "Adjacent copper interfaces, rasterized overlap areas,",
+              "Palmer fringing and a linear along-turn potential model.",
+              "Core capacitance is excluded."]
+    ax2.axis("off")
+    ax2.text(0.02, 0.98, "\n".join(lines), va="top", ha="left",
+             fontsize=9, family="monospace", transform=ax2.transAxes)
+    fig.suptitle("Winding capacitances - compare against Maxwell "
+                 "electrostatic solve / LCR measurement", fontsize=10)
+    return res
+
+
+# ------------------------------------------------------------------------------
+# 12. LEAKAGE INDUCTANCE, MAGNETIZING INDUCTANCE, COUPLING COEFFICIENT
+# ------------------------------------------------------------------------------
+
+
+# Core material grades selectable per core shape. Sources:
+#   - Ferroxcube ER23/3.6/13 datasheet (2008): ungapped 3F35 core set
+#     A_L = 2600 nH +/-25%, mu_e ~ 1180.
+#   - Ferroxcube 3F35 / 3F36 material specifications (mu_i, B, Pv).
+# Legacy 3F35 is from the older Ferroxcube handbook; the 2020-02-28
+# ER23/3.6/13 set specification gives 2500 nH for 3F36. Its equivalent
+# permeability is about 1050 using the set's effective dimensions.
+CORE_MATERIALS = {
+    "ER23/3.6/13": {
+        "3F35": {"mu_i": 1400, "A_L0_nH": 2600.0, "A_L0_tol_pct": 25,
+                 "mu_e": 1180, "A_L0_source": "datasheet",
+                 "B_mT_25C": 500, "B_mT_100C": 420, "rho_ohm_m": 10.0,
+                 "f_range": "0.5-1 MHz",
+                 # ER23 core-set MAX losses (<=) at 100 C / 500 kHz,
+                 # converted to kW/m3 with Ve = 1340 mm3 -> conservative
+                 "loss_pts_100C": [(500e3, 50.0, 119.4),
+                                   (500e3, 100.0, 895.5)],
+                 "loss_source": "ER23 core-set max (conservative)"},
+        "3F36": {"mu_i": 1600, "A_L0_nH": 2500.0, "A_L0_tol_pct": 25,
+                 "mu_e": 1050, "A_L0_source": "ER23 set specification (2020)",
+                 "B_mT_25C": 520, "B_mT_100C": 420,
+                 "f_range": "0.5-1 MHz",
+                 # material spec TYPICAL Pv at 100 C / 500 kHz
+                 "loss_pts_100C": [(500e3, 50.0, 90.0),
+                                   (500e3, 100.0, 700.0)],
+                 "loss_source": "3F36 material spec typ",
+                 "rho_ohm_m": 12.0},   # DC resistivity, 3F36 material spec
+    },
+}
+
+
+def assembly_A_L_nH(mu_i: float, core: CoreDims, gap_mm: float = 0.0,
+                    t_adh_um: float = 0.0) -> float:
+    """A_L (nH) of the assembled core set from the series reluctance
+    chain - the v6.8 model that makes the adhesive bondline a physical
+    input instead of a post-hoc explanation:
+
+        A_L = mu0 / (  l_e/(mu_i*A_e)                 core path
+                     + (g + t_adh)/A_center_post      ground gap + glue
+                     +  t_adh     /A_outer_legs  )    glue only
+
+    The bondline separates the halves EVERYWHERE (one joint per
+    assembly), so the legs see t_adh and the recessed center post sees
+    g + t_adh - per the assembly practice where the adhesive fills the
+    ground center gap too. Fringing is neglected: at bondline scales
+    (um) it is negligible; at real ground gaps expect the usual ~10%
+    A_L underestimate. t_adh = 0, g = 0 is the PERFECT-MATING value,
+    which sits ABOVE catalog A_L - the catalog number corresponds to a
+    few um of effective lapped interface (measured: ~2.75 um closes
+    Ferroxcube ER23 3F35; the FEA-vs-datasheet L_m gap, quantified).
+    """
+    if not np.isfinite(mu_i) or mu_i <= 0:
+        raise ValueError("relative permeability must be finite and positive")
+    if not np.isfinite([gap_mm, t_adh_um]).all() or min(gap_mm, t_adh_um) < 0:
+        raise ValueError("gap and bondline must be finite and nonnegative")
+    g_m = gap_mm * 1e-3
+    t_m = t_adh_um * 1e-6
+    R = (core.l_e_mm * 1e-3 / (mu_i * core.A_e_mm2 * 1e-6)
+         + (g_m + t_m) / (core.center_post_area_mm2 * 1e-6)
+         + t_m / (core.outer_legs_area_mm2 * 1e-6))
+    return MU0 / R * 1e9
+
+
+def _catalog_number(value, field, *, positive=True):
+    if (type(value) not in (int, float) or not np.isfinite(value)
+            or (positive and value <= 0)):
+        kind = "positive finite" if positive else "finite"
+        raise ValueError(f"{field} must be a {kind} number")
+    return value
+
+
+def _catalog_records(path, field):
+    import json
+    with open(path, encoding="utf-8-sig") as source:
+        doc = json.load(source)
+    if (not isinstance(doc, dict)
+            or doc.get("schema") != "planar_magnetics_" + field
+            or doc.get("schema_version", 1) != 1
+            or not isinstance(doc.get(field), list)):
+        raise ValueError(f"{path}: expected a version 1 {field} catalog")
+    if field == "cores" and "units" in doc:
+        units = doc["units"]
+        expected = {"length": "mm", "area": "mm2", "volume": "mm3"}
+        if not isinstance(units, dict) or any(units.get(k) != v for k, v in expected.items()):
+            raise ValueError(f"{path}: core dimensions must use mm, mm2 and mm3")
+    seen = set()
+    for record in doc[field]:
+        name = record.get("name") if isinstance(record, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{path}: missing {field} record name")
+        if name.startswith("_"):
+            continue
+        if name in seen:
+            raise ValueError(f"{path}: duplicate record {name!r}")
+        seen.add(name)
+        yield name, record
+
+
+def core_from_json(entry: dict) -> CoreDims:
+    """CoreDims from one entry of the planar_magnetics_cores.json
+    library (nom + explicit mmc; tolerances never re-derived)."""
+    fp, h = entry["footprint"], entry["height"]
+    asm = entry["assembly"]
+    ep = entry["effective_parameters"]
+    if asm["type"] not in ("ER+ER", "ER+I", "EQ+EQ", "EQ+I"):
+        raise ValueError(f"unsupported assembly type {asm['type']!r}")
+    height_fields = ["half_height", "window_recess"]
+    if asm["type"].endswith("+I"):
+        height_fields.append("plate_height")
+    for table, keys in ((fp, ("bd", "din", "dout", "a")), (h, height_fields)):
+        for key in keys:
+            nom = _catalog_number(table[key]["nom"], key + ".nom")
+            mmc = _catalog_number(table[key]["mmc"], key + ".mmc")
+            largest = key in ("bd", "din", "a")
+            if (largest and mmc < nom) or (not largest and mmc > nom):
+                raise ValueError(f"{key}: MMC is on the wrong side of nominal")
+    if fp["din"]["mmc"] >= fp["dout"]["mmc"]:
+        raise ValueError("center post fills or exceeds the winding window")
+    if not fp["bd"]["mmc"] < fp["dout"]["mmc"] < fp["a"]["mmc"]:
+        raise ValueError("ER/EQ footprint requires depth < window diameter < width at MMC")
+    if h["window_recess"]["nom"] >= h["half_height"]["nom"]:
+        raise ValueError("window recess leaves no core back plate")
+    for key in ("center_post_area_mm2", "outer_legs_area_mm2"):
+        _catalog_number(asm[key], key)
+    for key in ("A_e_mm2", "l_e_mm", "V_e_mm3"):
+        _catalog_number(ep[key], key)
+    for grade, model in entry["materials"].items():
+        _catalog_number(model["A_L_nH"], f"{grade} catalog A_L")
+    kw = dict(
+        name=entry["name"],
+        bd_nom=fp["bd"]["nom"], bd_mmc=fp["bd"]["mmc"], bd_tol=0.0,
+        din_nom=fp["din"]["nom"], din_mmc=fp["din"]["mmc"], din_tol=0.0,
+        dout_nom=fp["dout"]["nom"], dout_mmc=fp["dout"]["mmc"],
+        dout_tol=0.0,
+        a_nom=fp["a"]["nom"], a_mmc=fp["a"]["mmc"], a_tol=0.0,
+        half_h_nom=h["half_height"]["nom"],
+        half_h_tol=round(h["half_height"]["nom"]
+                         - h["half_height"]["mmc"], 6),
+        window_nom=h["window_recess"]["nom"],
+        window_mmc=h["window_recess"]["mmc"], window_tol=0.0,
+        A_e_mm2=ep["A_e_mm2"], l_e_mm=ep["l_e_mm"],
+        V_e_mm3=ep.get("V_e_mm3", 0.0),
+        assembly_type=asm["type"],
+        center_post_area_mm2=asm["center_post_area_mm2"],
+        outer_legs_area_mm2=asm["outer_legs_area_mm2"],
+    )
+    if "plate_height" in h:
+        kw["plate_h_nom"] = h["plate_height"]["nom"]
+        kw["plate_h_min"] = h["plate_height"]["mmc"]
+    return CoreDims(**kw)
+
+
+def load_core_library(path: str) -> dict:
+    """{display name: json entry} from planar_magnetics_cores.json,
+    template entries excluded. Raises with a clear message on schema
+    mismatch so the GUI can show it verbatim."""
+    out = {}
+    for name, entry in _catalog_records(path, "cores"):
+        try:
+            core_from_json(entry)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(f"{path}, core {name}: {exc}") from exc
+        out[name] = entry
+    if not out:
+        raise ValueError("%s: no usable core entries" % path)
+    return out
+
+
+def load_material_library(path: str) -> dict:
+    """{model name: entry} from planar_magnetics_materials.json.
+    Entries with mu_i null are stubs awaiting datasheet values and are
+    skipped (they cannot drive the A_L chain)."""
+    out = {}
+    for name, entry in _catalog_records(path, "materials"):
+        try:
+            mu = entry["mu_i"]["value"]
+            if mu is None:
+                continue
+            _catalog_number(mu, "mu_i")
+            if not isinstance(entry["base_material"], str) or not entry["base_material"].strip():
+                raise ValueError("missing base material grade")
+            tol = entry["mu_i"].get("tol_pct")
+            if tol is not None and not 0 <= _catalog_number(tol, "mu_i tolerance", positive=False) < 100:
+                raise ValueError("mu_i tolerance must be in [0, 100)%")
+            for field in ("density_kg_m3", "bulk_conductivity_S_m"):
+                if entry.get(field) is not None:
+                    value = _catalog_number(entry[field], field, positive=field == "density_kg_m3")
+                    if value < 0:
+                        raise ValueError(f"{field} must be nonnegative")
+            for key, value in (entry.get("B_sat_mT") or {}).items():
+                if re.fullmatch(r"-?\d+C", key) and value is not None:
+                    _catalog_number(value, "B_sat_mT." + key)
+            cl = entry.get("core_loss") or {}
+            if cl.get("model") == "ferroxcube_piecewise":
+                if not cl.get("bands"):
+                    raise ValueError("piecewise core loss needs frequency bands")
+                previous_end = 0
+                for band in cl["bands"]:
+                    for key in ("f_min_Hz", "f_max_Hz", "Cm", "x", "y"):
+                        _catalog_number(band[key], key)
+                    if not previous_end <= band["f_min_Hz"] < band["f_max_Hz"]:
+                        raise ValueError("loss frequency bands must be ordered and non-overlapping")
+                    previous_end = band["f_max_Hz"]
+                    for key in ("Ct2", "Ct1", "Ct"):
+                        _catalog_number(band[key], key, positive=False)
+                if cl.get("T_valid_C") is not None:
+                    low, high = cl["T_valid_C"]
+                    if _catalog_number(low, "minimum temperature", positive=False) >= _catalog_number(
+                            high, "maximum temperature", positive=False):
+                        raise ValueError("loss temperature range must increase")
+            elif cl.get("modeled"):
+                for key in ("Cm", "x", "y"):
+                    _catalog_number(cl[key], key)
+            for point in entry.get("loss_reference_points") or ():
+                for key in ("f_kHz", "B_mT", "Pv_kW_m3"):
+                    _catalog_number(point[key], key)
+                _catalog_number(point["T_C"], "T_C", positive=False)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(f"{path}, material {name}: {exc}") from exc
+        out[name] = entry
+    if not out:
+        raise ValueError(f"{path}: no populated material models")
+    return out
+
+
+def material_models_for(core_entry: dict, matlib: dict) -> list:
+    """Material MODEL names offered for one core set: every model whose
+    base_material appears in the set's vendor materials object."""
+    grades = set((core_entry.get("materials") or {}).keys())
+    return [n for n, e in matlib.items()
+            if e.get("base_material") in grades]
+
+
+def mat_adapter(core_entry: dict, mat_entry: dict) -> dict:
+    """Adapt a JSON (core set, material model) pair to the legacy `mat`
+    dict consumed by the figures and exports. Marks A_L_model so those
+    call sites switch to the mu_i reluctance chain; catalog A_L rides
+    along for comparison."""
+    grade = mat_entry["base_material"]
+    cat = (core_entry.get("materials") or {}).get(grade, {})
+    bs = mat_entry.get("B_sat_mT") or {}
+    fr = mat_entry.get("f_range_kHz") or {}
+    return {
+        "A_L_model": "mu_i_chain",
+        "mu_i": mat_entry["mu_i"]["value"],
+        "mu_i_tol_pct": mat_entry["mu_i"].get("tol_pct"),
+        "A_L0_nH": cat.get("A_L_nH"),          # catalog, for comparison
+        "A_L0_tol_pct": cat.get("tol_pct"),
+        "A_L0_source": "vendor catalog (set table)",
+        "B_mT_25C": bs.get("25C"), "B_mT_100C": bs.get("100C"),
+        "B_reference_mT": {int(key[:-1]): value for key, value in bs.items()
+                           if re.fullmatch(r"-?\d+C", key) and value is not None},
+        "f_range": ("%s-%s kHz" % (fr.get("min", "?"), fr.get("max", "?"))
+                    if fr else "n/a"),
+        "core_loss": mat_entry.get("core_loss"),
+        "loss_reference_points": mat_entry.get("loss_reference_points"),
+        "bulk_conductivity_S_m": mat_entry.get("bulk_conductivity_S_m"),
+        "density_kg_m3": mat_entry.get("density_kg_m3"),
+        "model_name": mat_entry["name"],
+    }
+
+
+def resolve_A_L_nH(mat: dict, core: CoreDims, gap_mm: float = 0.0,
+                   t_adh_um: float = 0.0) -> float:
+    """One place that decides how A_L is computed.
+
+    JSON-era material models (mat["A_L_model"] == "mu_i_chain") use the
+    full assembly reluctance chain - mu_i core path + (g + t_adh) at
+    the center post + t_adh at the outer legs. Legacy CORE_MATERIALS
+    dicts keep the exact v6.x behavior (catalog A_L0 + center gap),
+    with t_adh folded in as extra interface reluctance so the knob
+    still works there.
+    """
+    if not np.isfinite([gap_mm, t_adh_um]).all() or min(gap_mm, t_adh_um) < 0:
+        raise ValueError("gap and bondline must be finite and nonnegative")
+    if mat.get("A_L_model") == "mu_i_chain":
+        return assembly_A_L_nH(mat["mu_i"], core, gap_mm, t_adh_um)
+    A_L = mat["A_L0_nH"]
+    if gap_mm > 0:
+        A_L = gapped_A_L_nH(A_L, gap_mm, core.A_e_mm2)
+    if t_adh_um > 0:
+        t_m = t_adh_um * 1e-6
+        inv = 1e9 / A_L + t_m / (MU0 * core.center_post_area_mm2 * 1e-6) \
+            + t_m / (MU0 * core.outer_legs_area_mm2 * 1e-6)
+        A_L = 1e9 / inv
+    return A_L
+
+
+def gapped_A_L_nH(A_L0_nH: float, gap_mm: float,
+                  A_e_mm2: float = 50.2) -> float:
+    """A_L with a CENTER-POST gap g (outer legs still mate).
+
+    Adds the gap reluctance to the measured ungapped reluctance:
+        1/A_L(g) = 1/A_L0 + g / (mu0 * A_e)
+    Fringing is neglected, which UNDERESTIMATES the gapped A_L by ~10%
+    (check: 3F35 A250 part, gap ~ 260 um -> model 222 nH vs datasheet
+    250 nH). Good enough for pre-Maxwell estimates; Maxwell resolves it.
+    """
+    if not np.isfinite([A_L0_nH, gap_mm, A_e_mm2]).all() or min(A_L0_nH, A_e_mm2) <= 0 or gap_mm < 0:
+        raise ValueError("A_L and area must be finite and positive, and gap nonnegative")
+    inv = 1.0 / A_L0_nH + (gap_mm * 1e-3) / (MU0 * A_e_mm2 * 1e-6) * 1e-9
+    return 1.0 / inv
+
+
+def leakage_inductance(d: Derived, plan: WindingPlan, stack: Stackup,
+                       winding_currents: dict = None,
+                       b_w: float = None, reference_winding: str = None) -> dict:
+    """Total leakage inductance referred to the primary, energy method.
+
+    PURE GEOMETRY (mu0 paths only - no core properties involved): the
+    leakage field in the window is H(z) = F(z)/b_w, and
+        W = 1/2 * mu0 * (MLT / b_w) * integral(F(z)^2 dz),  L_lk = 2W/Ip^2.
+    F(z) is the MMF staircase already used by the Dowell model: constant
+    through each dielectric gap, linear through each copper layer (the
+    layer integral is t*(F0^2 + F0*Fh + Fh^2)/3).
+
+    b_w defaults to the copper track width (r_out - r_in); the physical
+    window breadth is slightly larger, so treat the choice as a ~20%
+    modeling band and let Maxwell arbitrate.
+    For a user-supplied current vector, normalize the energy by the
+    square of the selected winding current. Defaults to the first primary.
+    Returns L in henries plus the pieces (MLT, integral) for inspection.
+    """
+    if b_w is None:
+        b_w = d.r_out_win - d.r_in_win
+    t = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+    sgap = stack.dielectric_mm
+    if not np.isfinite(b_w) or b_w <= 0:
+        raise ValueError("window breadth must be finite and positive")
+    cur = default_winding_currents(plan) if winding_currents is None else winding_currents
+    reference = reference_winding or next(w.name for w in plan.windings if w.role == "primary")
+    if reference not in cur or not np.isfinite(cur[reference]) or cur[reference] == 0:
+        raise ValueError("leakage referral needs a winding with nonzero finite current")
+    prof = layer_mmf_profile(plan, stack, cur)
+    integ = 0.0                                  # integral F^2 dz, mm
+    for i, pl in enumerate(prof):
+        integ += t * (pl["F0"] ** 2 + pl["F0"] * pl["Fh"]
+                      + pl["Fh"] ** 2) / 3.0
+        if i < len(prof) - 1:                    # gap above this layer
+            integ += sgap * pl["Fh"] ** 2
+    mlt = np.pi * (d.r_in_win + d.r_out_win)     # 2*pi*r_mean, mm
+    L = MU0 * (mlt / b_w) * (integ * 1e-3) / cur[reference] ** 2
+    balanced = abs(prof[-1]["Fh"]) < 1e-9
+    return {"L_lk_H": L, "integral_F2_dz_mm": integ, "MLT_mm": mlt,
+            "b_w_mm": b_w, "mmf_balanced": balanced,
+            "note": (None if balanced else
+                     "net ampere-turns != 0: the window integral now also "
+                     "contains magnetizing energy - NOT pure leakage")}
+
+
+def magnetizing_inductance(plan: WindingPlan, A_L_nH: float = None,
+                           mu_e: float = None, A_e_mm2: float = None,
+                           l_e_mm: float = None) -> dict:
+    """Magnetizing inductance - THIS is where the core properties enter.
+
+    Give either A_L_nH (nH per turn^2, ungapped from the datasheet) or the
+    triple (mu_e, A_e_mm2, l_e_mm) -> A_L = mu0 * mu_e * A_e / l_e.
+    VERIFY A_e / l_e / mu_e against the actual core datasheet and material
+    grade - they are inputs here, not built-in constants.
+    Returns per-winding magnetizing inductance N^2 * A_L.
+    """
+    if A_L_nH is None:
+        if None in (mu_e, A_e_mm2, l_e_mm):
+            raise ValueError("give A_L_nH, or all of mu_e, A_e_mm2, l_e_mm")
+        if not np.isfinite([mu_e, A_e_mm2, l_e_mm]).all() or min(mu_e, A_e_mm2, l_e_mm) <= 0:
+            raise ValueError("permeability, core area and path length must be finite and positive")
+        A_L_nH = MU0 * mu_e * (A_e_mm2 * 1e-6) / (l_e_mm * 1e-3) * 1e9
+    if not np.isfinite(A_L_nH) or A_L_nH <= 0:
+        raise ValueError("A_L must be finite and positive")
+    out = {"A_L_nH": A_L_nH, "windings": {}}
+    for w in plan.windings:
+        out["windings"][w.name] = w.turns ** 2 * A_L_nH * 1e-9   # H
+    return out
+
+
+def pairwise_leakage(d: Derived, plan: WindingPlan, stack: Stackup,
+                     b_w: float = None) -> dict:
+    """Two-winding leakage for EVERY pair, each referred to the first
+    winding of the pair.
+
+    Pair (i, j) is driven in opposition with the rest of the stack open:
+    per-turn currents +1 in i, -Ni/Nj in j, 0 elsewhere. That is the
+    short-circuit condition of the pair, so the window energy integral
+    is that pair's leakage referred to i. With one primary and one
+    secondary this is exactly the v6.3 leakage_inductance() call.
+
+    Returns {"names", "L_lk_H": {(i,j): H}, "profiles": {(i,j): prof}}.
+    """
+    names = [w.name for w in plan.windings]
+    turns = {w.name: w.turns for w in plan.windings}
+    out, profs = {}, {}
+    for a in range(len(names)):
+        for b in range(a + 1, len(names)):
+            ni, nj = names[a], names[b]
+            cur = {n: 0.0 for n in names}
+            cur[ni] = 1.0
+            cur[nj] = -turns[ni] / turns[nj]
+            lk = leakage_inductance(d, plan, stack, cur, b_w, reference_winding=ni)
+            out[(ni, nj)] = lk["L_lk_H"]
+            profs[(ni, nj)] = lk
+    return {"names": names, "L_lk_H": out, "profiles": profs}
+
+
+def leakage_star(d: Derived, plan: WindingPlan, stack: Stackup,
+                 b_w: float = None) -> dict:
+    """Per-winding self-leakage from the STAR (T-model) decomposition.
+
+    Writing x_i = l_i / Ni^2 (leakage permeance per turn^2), each
+    measured pair obeys
+
+        L_lk,ij / Ni^2 = x_i + x_j.
+
+    N = 2  : one equation, two unknowns -> the v6.3 convention is kept,
+             the pair leakage split half and half (x_1 = x_2), which
+             reproduces l_p = L_lk/2 and l_s = (L_lk/2)(Ns/Np)^2 exactly.
+    N = 3  : three equations, three unknowns -> exactly determined,
+             solved directly. THIS is the two-secondary case.
+    N > 3  : over-determined -> least squares, with the residual
+             reported (a large residual means the 1D window model is
+             being asked for more than it holds).
+
+    A NEGATIVE star leg is physical bookkeeping, not an error: it is the
+    normal signature of a winding sandwiched between the other two, and
+    it is reported in "negative_legs" rather than clipped.
+    """
+    pw = pairwise_leakage(d, plan, stack, b_w)
+    names = pw["names"]
+    N = {w.name: float(w.turns) for w in plan.windings}
+    k = len(names)
+    idx = {n: i for i, n in enumerate(names)}
+    if k < 2:
+        return {"names": names, "x": {names[0]: 0.0} if names else {},
+                "l_H": {n: 0.0 for n in names}, "pairwise": pw,
+                "residual": 0.0, "method": "single winding",
+                "negative_legs": []}
+    rows, rhs = [], []
+    for (ni, nj), L in pw["L_lk_H"].items():
+        r = np.zeros(k)
+        r[idx[ni]] = 1.0
+        r[idx[nj]] = 1.0
+        rows.append(r)
+        rhs.append(L / N[ni] ** 2)
+    if k == 2:
+        rows.append(np.array([1.0, -1.0]))     # half/half convention
+        rhs.append(0.0)
+        method = "N=2: half/half split (v6.3 convention)"
+    elif k == 3:
+        method = "N=3: exact star (T-model) solve"
+    else:
+        method = "N=%d: least-squares star fit" % k
+    A = np.array(rows)
+    bvec = np.array(rhs)
+    x, *_ = np.linalg.lstsq(A, bvec, rcond=None)
+    resid = float(np.max(np.abs(A @ x - bvec))) if len(bvec) else 0.0
+    xs = {n: float(x[idx[n]]) for n in names}
+    return {"names": names, "x": xs,
+            "l_H": {n: xs[n] * N[n] ** 2 for n in names},
+            "pairwise": pw, "residual": resid, "method": method,
+            "negative_legs": [n for n in names if xs[n] < 0]}
+
+
+def coupling(d: Derived, plan: WindingPlan, stack: Stackup,
+             A_L_nH: float = None, mu_e: float = None,
+             A_e_mm2: float = None, l_e_mm: float = None,
+             gap_mm: float = 0.0, core: CoreDims = None,
+             winding_currents: dict = None, b_w: float = None) -> dict:
+    """Full NxN inductance and coupling matrices.
+
+    k is NOT pure geometry: 1 - k^2 ~ L_lk / L_m couples the geometric
+    (mu0-path) leakage to the core-path (mu_e-dependent) magnetizing
+    permeance. Construction, with Lambda = A_L the shared magnetizing
+    permeance and l_i the star self-leakage of winding i:
+
+        L_ii = Ni^2 * Lambda + l_i
+        L_ij = Ni * Nj * Lambda            (i != j)
+        k_ij = L_ij / sqrt(L_ii * L_jj)
+
+    At two windings this is bit-identical to v6.3. At three (one
+    primary, two secondaries) the l_i come from the exact star solve of
+    the three pairwise window integrals - so k(S1,S2) is a real number
+    out of the geometry, not an assumption.
+
+    Legacy keys L_p_H / L_s_H / M_H / k / L_lk_H are still returned,
+    referred to the primary and the FIRST secondary, so v6.3 callers
+    keep working.
+    """
+    ws = plan.windings
+    # v7.0: a single winding (inductor) is allowed - the "matrix" is
+    # 1x1 (L = N^2 * A_L at the chosen gap), k trivially 1, no pairs.
+    if core is None:
+        core = CoreDims()
+    if not np.isfinite(gap_mm) or gap_mm < 0:
+        raise ValueError("gap must be finite and nonnegative")
+    star = leakage_star(d, plan, stack, b_w)
+    if A_L_nH is None:
+        A_L_nH = magnetizing_inductance(plan, None, mu_e, A_e_mm2,
+                                        l_e_mm)["A_L_nH"]
+    if gap_mm > 0:
+        A_L_nH = gapped_A_L_nH(A_L_nH, gap_mm, core.A_e_mm2)
+    if not np.isfinite(A_L_nH) or A_L_nH <= 0:
+        raise ValueError("A_L must be finite and positive")
+    lam = A_L_nH * 1e-9
+    names = [w.name for w in ws]
+    N = np.array([float(w.turns) for w in ws])
+    L = lam * np.outer(N, N)
+    for i, n in enumerate(names):
+        L[i, i] += star["l_H"][n]
+    if np.min(np.linalg.eigvalsh(L)) < -1e-12 * max(np.diag(L)) or np.any(np.diag(L) <= 0):
+        raise ValueError("the fitted leakage-star model gives a nonphysical inductance matrix "
+                         "at this permeance; use the pairwise leakage results or a field solve")
+    dg = np.sqrt(np.diag(L))
+    K = L / np.outer(dg, dg)
+
+    wp = next(w for w in ws if w.role == "primary")
+    secs = [w for w in ws if w.role == "secondary"]
+    ip = names.index(wp.name)
+    isec = names.index(secs[0].name) if secs else (1 if len(names) > 1
+                                                  else 0)
+    pair = ((wp.name, secs[0].name) if secs
+            else tuple(names[:2]) if len(names) > 1
+            else (names[0], names[0]))
+    pair_profiles = star["pairwise"]["profiles"]
+    profile = pair_profiles.get(pair)
+    if profile is None and pair[::-1] in pair_profiles:
+        # The stored pair is referred to its first winding. Reverse
+        # referral scales the energy and leakage by (Np/Ns)^2.
+        profile = dict(pair_profiles[pair[::-1]])
+        factor = (N[ip] / N[isec]) ** 2
+        profile["L_lk_H"] *= factor
+        profile["integral_F2_dz_mm"] *= factor
+    L_lk_leg = profile["L_lk_H"] if profile is not None else 0.0
+    return {"names": names, "turns": N, "L_H": L, "k_matrix": K,
+            "A_L_nH": A_L_nH, "star": star,
+            "leakage_pairs_H": star["pairwise"]["L_lk_H"],
+            # ---- legacy two-winding view (primary / first secondary) --
+            "k": float(K[ip, isec]), "L_p_H": float(L[ip, ip]),
+            "L_s_H": float(L[isec, isec]), "M_H": float(L[ip, isec]),
+            "L_lk_H": float(L_lk_leg),
+            "one_minus_k": float(1 - K[ip, isec]),
+            "leakage": profile}
+
+
+def _fmt_matrix(names, M, unit, fmt="%9.3f", indent="   ") -> list:
+    """Render an NxN matrix as monospace text lines with row/col labels."""
+    w = max(9, max(len(n) for n in names) + 1)
+    head = indent + " " * (w + 2) + " ".join(("%*s" % (9, n))
+                                             for n in names)
+    lines = ["%s" % head]
+    for i, n in enumerate(names):
+        row = " ".join(fmt % M[i][j] for j in range(len(names)))
+        lines.append("%s%*s  %s" % (indent, w, n, row))
+    return lines
+
+
+def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
+                        material_name: str, mat: dict, gap_mm: float = 0.0,
+                        core: CoreDims = None,
+                        t_adh_um: float = 0.0) -> dict:
+    """STANDARD DELIVERABLE: inductance / coupling report.
+
+    Left: text - material data (with A_L provenance), A_L at the chosen
+    center-post gap, the NxN L and k matrices, the pairwise leakages and
+    star legs, assumptions. Right: L_p and the primary-to-secondary
+    couplings versus center-post gap with the chosen gap marked.
+    """
+    if core is None:
+        core = CoreDims()
+    A_Lg = resolve_A_L_nH(mat, core, gap_mm, t_adh_um)
+    res = coupling(d, plan, stack, A_L_nH=A_Lg, gap_mm=0.0, core=core)
+    names = res["names"]
+    nW = len(names)
+    ax1, ax2 = fig.subplots(1, 2, width_ratios=[3, 2])
+    star = res["star"]
+    chain = mat.get("A_L_model") == "mu_i_chain"
+    lines = [
+        "core: %s (%s), material %s  (%s)"
+        % (getattr(core, "name", "ER-class"), core.assembly_type,
+           material_name, mat["f_range"]),
+        ("mu_i = %d -> A_L(g=%.3f mm, t_adh=%g um) = %.0f nH"
+         % (mat["mu_i"], gap_mm, t_adh_um, A_Lg)) if chain else
+        ("mu_i = %d, ungapped A_L0 = %.0f nH [%s]"
+         % (mat["mu_i"], mat["A_L0_nH"], mat["A_L0_source"])),
+    ]
+    if chain:
+        lines.append(
+            "reluctance chain: core(mu_i) + (g+t)/A_post + t/A_legs"
+            "  (A = %.1f / %.1f mm2)"
+            % (core.center_post_area_mm2, core.outer_legs_area_mm2))
+        if mat.get("A_L0_nH"):
+            t_cat = None
+            if gap_mm == 0:
+                Rcat = MU0 / (mat["A_L0_nH"] * 1e-9)
+                Rc = core.l_e_mm * 1e-3 / (mat["mu_i"]
+                                           * core.A_e_mm2 * 1e-6)
+                t_cat = max(Rcat - Rc, 0.0) / (
+                    1.0 / (core.center_post_area_mm2 * 1e-6)
+                    + 1.0 / (core.outer_legs_area_mm2 * 1e-6)) * 1e6
+            lines.append(
+                "vendor catalog A_L = %.0f nH +/-%s%%  (equiv. lapped "
+                "interface %s)"
+                % (mat["A_L0_nH"], mat.get("A_L0_tol_pct", "?"),
+                   ("%.2f um" % t_cat) if t_cat is not None else "n/a"))
+    flux_refs = mat.get("B_reference_mT") or {
+        t: mat.get(f"B_mT_{t}C") for t in (25, 100)}
+    flux_labels = [f"{b:g} mT ({t:g} °C)" for t, b in sorted(flux_refs.items()) if b]
+    if flux_labels:
+        lines.append("Material flux reference " + ", ".join(flux_labels))
+    lines += [
+        "",
+        "windings: " + ",  ".join(
+            "%s = %dT x %dp (%s)" % (w.name, w.turns, w.parallel, w.role)
+            for w in plan.windings),
+        "center-post gap g = %.3f mm, adhesive t = %g um -> A_L = %.0f nH"
+        % (gap_mm, t_adh_um, A_Lg),
+        "   (center separation g + t; legs t; fringing neglected:",
+        "    ground-gap A_L ~10% underestimated, bondline-scale exact)",
+        "",
+        ("L matrix (%dx%d, uH):" % (nW, nW)) if nW > 1 else "INDUCTANCE:",
+    ]
+    if nW == 1:
+        # v7.0 single-winding (inductor) view: the quantity of interest
+        # is L(gap, t_adh) itself, plus the A_L tolerance band.
+        w0 = plan.windings[0]
+        L0 = float(res["L_H"][0, 0])
+        tol = mat.get("mu_i_tol_pct") or mat.get("A_L0_tol_pct")
+        lines += [
+            "single winding: L = N^2 * A_L(g, t_adh)",
+            "",
+            "   N = %d turns x %d parallel" % (w0.turns, w0.parallel),
+            "   A_L(g=%.3f mm, t=%g um) = %.0f nH" % (gap_mm, t_adh_um,
+                                                      A_Lg),
+            "   L = %.3f uH" % (L0 * 1e6),
+        ]
+        if tol is not None:
+            if isinstance(tol, str):     # asymmetric, e.g. "+30/-20"
+                try:
+                    up, dn = (abs(float(x)) for x in tol.replace(
+                        "+", "").split("/"))
+                except ValueError:
+                    up = dn = 0.0
+            else:
+                up = dn = float(tol)
+            if up or dn:
+                # v7.1.3: propagate the mu_i tolerance THROUGH the
+                # reluctance chain instead of applying it raw to the
+                # gapped A_L - with a dominant gap the core-material
+                # share of the reluctance is small, so +/-20% on mu_i
+                # becomes ~+/-1% on L. Raw application is only correct
+                # ungapped (and the chain reduces to that at g=0).
+                if gap_mm > 0 or t_adh_um > 0:
+                    def _L_at(scale):
+                        m2 = dict(mat)
+                        varied = "mu_i" if chain else "A_L0_nH"
+                        m2[varied] = mat[varied] * scale
+                        return (w0.turns ** 2 * resolve_A_L_nH(
+                            m2, core, gap_mm, t_adh_um) * 1e-9)
+                    L_lo = _L_at(1 - dn / 100)
+                    L_hi = _L_at(1 + up / 100)
+                    lines.append(
+                        "   %s tol %s%% through the gap chain"
+                        % ("mu_i" if chain else "A_L0", tol))
+                    lines.append(
+                        "   %.3f .. %.3f uH  (%+.1f%% / %+.1f%%)"
+                        % (L_lo * 1e6, L_hi * 1e6,
+                           (L_lo / L0 - 1) * 100, (L_hi / L0 - 1) * 100))
+                    dg = 0.010
+                    A_dg = resolve_A_L_nH(mat, core, gap_mm + dg,
+                                          t_adh_um)
+                    lines.append(
+                        "   gap sensitivity: +/-%.0f um on %.3f mm -> "
+                        "-/+%.1f%% (dominant term)"
+                        % (dg * 1e3, gap_mm,
+                           abs(A_dg / A_Lg - 1) * 100))
+                else:
+                    lines.append(
+                        "   tol %s%% on mu_i/A_L -> %.3f .. %.3f uH"
+                        % (tol, L0 * 1e6 * (1 - dn / 100),
+                           L0 * 1e6 * (1 + up / 100)))
+        lines += [
+            "",
+            "no partner winding: coupling / leakage n/a;",
+            "intra-winding capacitance is on the Capacitances",
+            "report. At a ground gap remember the ~10% fringing",
+            "underestimate (Palmer applies to plates, not gaps);",
+            "Maxwell resolves the true gapped L.",
+        ]
+    else:
+        lines += _fmt_matrix(names, res["L_H"] * 1e6, "uH")
+        lines += ["", "coupling matrix k:"]
+        lines += _fmt_matrix(names, res["k_matrix"], "-", fmt="%9.6f")
+        lines += ["", "pairwise leakage (geometry only, referred to the "
+                  "FIRST name):"]
+        for (a, b), v in res["leakage_pairs_H"].items():
+            lines.append(
+                "   L_lk(%s,%s) = %7.1f nH      1 - k = %.3e"
+                % (a, b, v * 1e9,
+                   1 - res["k_matrix"][names.index(a)][names.index(b)]))
+        lines += ["", "star (T-model) self-leakage legs  [%s]"
+                  % star["method"]]
+        for n in names:
+            lines.append("   l_%-4s = %7.1f nH   (x = %.4f nH/T^2)"
+                         % (n, star["l_H"][n] * 1e9, star["x"][n] * 1e9))
+        if star["negative_legs"]:
+            lines.append("   NOTE: negative leg on %s - normal for a "
+                         "winding" % ", ".join(star["negative_legs"]))
+            lines.append("   sandwiched between the others; it is "
+                         "bookkeeping,")
+            lines.append("   not a negative inductance. Pair values above "
+                         "are")
+            lines.append("   the measurable quantities.")
+        if star["residual"] > 1e-12:
+            lines.append("   star fit residual %.2e H/T^2 "
+                         "(over-determined)" % star["residual"])
+        lines += [
+            "",
+            "leakage model: 1D window MMF energy, mu0 paths only",
+            "(b_w = %.2f mm, MLT = %.1f mm); tab/via fields excluded;"
+            % (res["leakage"]["b_w_mm"], res["leakage"]["MLT_mm"]),
+            "mu_i/A_L tolerance +/-%s%%. Let Maxwell arbitrate."
+            % (mat.get("mu_i_tol_pct") or mat.get("A_L0_tol_pct") or "?"),
+        ]
+    ax1.axis("off")
+    ax1.text(0.02, 0.98, "\n".join(lines), va="top", ha="left",
+             fontsize=8 if nW > 2 else 9, family="monospace",
+             transform=ax1.transAxes)
+
+    gaps = np.linspace(0, max(0.5, 1.1 * gap_mm), 60)
+    cs = [coupling(d, plan, stack,
+                   A_L_nH=resolve_A_L_nH(mat, core, g, t_adh_um),
+                   gap_mm=0.0, core=core) for g in gaps]
+    ax2.plot(gaps, [c["L_p_H"] * 1e6 for c in cs], color="#b03030", lw=1.6,
+             label="L_p (uH)")
+    ax2.set_xlabel("center-post gap (mm)")
+    ax2.set_ylabel("L_%s (uH)" % next(w.name for w in plan.windings if w.role == "primary"), color="#b03030")
+    ax2.tick_params(axis="y", labelcolor="#b03030")
+    ax2b = ax2.twinx()
+    pairs = [(i, j) for i in range(nW) for j in range(i + 1, nW)]
+    for pi, (i, j) in enumerate(pairs):
+        ax2b.plot(gaps, [c["k_matrix"][i][j] for c in cs], lw=1.4,
+                  color=["#3060b0", "#2ca02c", "#9467bd"][pi % 3],
+                  label="k(%s,%s)" % (names[i], names[j]))
+    if pairs:
+        ax2b.set_ylabel("k", color="#3060b0")
+        if len(pairs) > 1:
+            ax2b.legend(fontsize=7, loc="lower left")
+    else:
+        ax2b.set_visible(False)      # v7.0: single winding - no k curve
+    ax2.axvline(gap_mm, color="#888888", ls="--", lw=1)
+    ax2.set_title("gap sensitivity at t_adh = %g um (chosen gap marked)"
+                  % t_adh_um, fontsize=10)
+    ax2.grid(True, lw=0.3, alpha=0.4)
+    fig.suptitle(("Inductance (single winding) - compare against Maxwell "
+                  "magnetostatic solve") if nW == 1 else
+                 ("Inductance matrix & coupling (%dx%d) - compare against "
+                  "Maxwell magnetostatic / eddy solve" % (nW, nW)),
+                 fontsize=10)
+    return res
+
+
+# ------------------------------------------------------------------------------
+# 13. OPERATING POINT: FLUX / SATURATION, CORE LOSS, COPPER LOSS, J CHECK
+# ------------------------------------------------------------------------------
+
+STEINMETZ_ALPHA_ASSUMED = 2.5   # used ONLY when evaluating off the anchor
+                                # frequency; both anchor points sit at one f,
+                                # so alpha cannot be fitted from them
+
+
+def mating_gap_ratio(mat: dict) -> float:
+    """Fitted g/l_e for the mated core halves, from the datasheet pair
+    (mu_i, mu_e) via the series-reluctance identity 1/mu_e = 1/mu_i +
+    g/l_e. The ER23 3F35 and 3F36 entries give 3.54 and 3.53 um
+    independently - a real mechanical gap, agreeing to 0.4%, which is
+    why mu_e(f) below can be derived rather than merely scaled."""
+    return 1.0 / mat["mu_e"] - 1.0 / mat["mu_i"]
+
+
+def mu_r_at(grade: str, f_hz: float) -> float:
+    """MATERIAL relative permeability at f, interpolated from the ACT
+    mu(f) table (piecewise-linear, matching Maxwell's pwl())."""
+    tab = MATERIAL_LIBRARY[grade]["mu"]
+    return float(np.interp(f_hz, [p[0] for p in tab], [p[1] for p in tab]))
+
+
+def mu_e_at(mat: dict, grade: str, f_hz: float) -> float:
+    """EFFECTIVE core permeability at f: the ACT material mu(f) put in
+    series with the fitted mating gap. At f=0 this returns the datasheet
+    mu_e exactly, so existing (validated) results are preserved."""
+    return 1.0 / (1.0 / mu_r_at(grade, f_hz) + mating_gap_ratio(mat))
+
+
+def A_L_at(mat: dict, grade: str, f_hz: float) -> float:
+    """A_L (nH) scaled from the datasheet A_L0 by mu_e(f)/mu_e(0)."""
+    return mat["A_L0_nH"] * mu_e_at(mat, grade, f_hz) / mat["mu_e"]
+
+
+def steinmetz_act(grade: str, mat: dict = None,
+                  anchor_to_datasheet: bool = True) -> dict:
+    """Maxwell 'Power Ferrite' coefficients:  Pv[W/m3] = cm*f[Hz]^x*B[T]^y
+
+    x and y are measured fits from the ACT database and REPLACE the
+    alpha that this toolkit previously had to assume (2.5) - for 3F35
+    the true frequency exponent is 1.577, which changes core loss away
+    from the reference frequency substantially.
+
+    The published cm is fitted at the ACT's own (unstated, evidently
+    lower) temperature: for 3F35 it predicts ~187 kW/m3 at 500 kHz /
+    50 mT versus the 100 C datasheet value of 119.4, i.e. ~1.6x high.
+    With anchor_to_datasheet=True (default) x and y are kept but cm is
+    re-fitted to the material's own 100 C anchor point, which is the
+    combination to trust for a 100 C loss budget.
+    """
+    a = MATERIAL_LIBRARY[grade]
+    out = {"x": a["x"], "y": a["y"], "cm_published": a["cm"],
+           "density_kg_m3": a["density_kg_m3"],
+           "conductivity_S_m": a["conductivity_S_m"], "cm": a["cm"],
+           "anchored": False, "source": "ACT database (MIT)"}
+    if anchor_to_datasheet and mat is not None:
+        f_ref, B_ref_mT, Pv_ref_kW = mat["loss_pts_100C"][0]
+        Pv_ref = Pv_ref_kW * 1e3                       # W/m3
+        out["cm"] = Pv_ref / (f_ref ** a["x"]
+                              * (B_ref_mT / 1000.0) ** a["y"])
+        out["anchored"] = True
+        out["anchor"] = (f_ref, B_ref_mT, Pv_ref_kW)
+        out["source"] = ("ACT x/y (MIT) + cm re-anchored to %s"
+                         % mat["loss_source"])
+    return out
+
+
+def core_loss_act_W(grade: str, mat: dict, core: CoreDims, f_hz: float,
+                    B_ac_mT: float,
+                    anchor_to_datasheet: bool = True) -> dict:
+    """Core loss (W) from the ACT Power-Ferrite coefficients."""
+    st = steinmetz_act(grade, mat, anchor_to_datasheet)
+    Pv = st["cm"] * f_hz ** st["x"] * (B_ac_mT / 1000.0) ** st["y"]
+    return {"Pv_kW_m3": Pv / 1e3, "P_W": Pv * core.V_e_mm3 * 1e-9,
+            "fit": st}
+
+
+def ferroxcube_Pv_kW_m3(cl: dict, f_hz: float, B_mT: float,
+                        T_C: float = 100.0) -> dict:
+    """Ferroxcube piecewise Steinmetz with temperature polynomial.
+
+        Pv [W/m3] = Cm * f^x * B^y * (Ct2*T^2 - Ct1*T + Ct)
+        f in Hz, B in TESLA, T in degrees C
+
+    (the vendor workbook tabulates Pv in mW/cm3, which is kW/m3, i.e.
+    the expression above divided by 1000 - verified against the
+    workbook's own computed cells to 1e-6 relative.)
+
+    Coefficients are banded in frequency and the bands are NOT
+    continuous across their joins, so the band must be picked from the
+    operating frequency. Outside the tabulated span the nearest band is
+    used and out_of_range is set - Ferroxcube did not characterise the
+    material there and the extrapolation is the caller's risk.
+    """
+    if not np.isfinite(f_hz) or f_hz <= 0:
+        raise ValueError("loss frequency must be positive and finite")
+    if not np.isfinite(B_mT) or B_mT < 0 or not np.isfinite(T_C):
+        raise ValueError("loss model needs finite temperature and nonnegative flux amplitude")
+    bands = cl["bands"]
+    band, oor = None, False
+    for b in bands:
+        if b["f_min_Hz"] <= f_hz <= b["f_max_Hz"]:
+            band = b
+            break
+    if band is None:
+        oor = True
+        # Some workbook boundaries are separated by 1 Hz. A fractional-Hz
+        # input there belongs to the closest band, not the last band in the file.
+        band = min(bands, key=lambda b: min(abs(f_hz - b["f_min_Hz"]),
+                                             abs(f_hz - b["f_max_Hz"])))
+    tv = cl.get("T_valid_C")
+    t_oor = bool(tv) and not (tv[0] <= T_C <= tv[1])
+    kT = band["Ct2"] * T_C ** 2 - band["Ct1"] * T_C + band["Ct"]
+    Pv = (band["Cm"] * f_hz ** band["x"] * (B_mT / 1000.0) ** band["y"]
+          * kT / 1e3)
+    return {"Pv_kW_m3": Pv, "band": band, "k_T": kT,
+            "out_of_range": oor, "T_out_of_range": t_oor}
+
+
+def _fit_loss_points(points, f_hz, T_C):
+    """Fit log(Pv) = log(k) + alpha log(f) + beta log(B) at one temperature."""
+    # Mixing different-temperature data into one fit would attribute the
+    # temperature dependence to frequency or flux. Use the nearest measured T.
+    temperatures = sorted({point["T_C"] for point in points})
+    ref_temp = min(temperatures, key=lambda temp: abs(temp - T_C))
+    rows = [p for p in points if p["T_C"] == ref_temp]
+    anchor = min(rows, key=lambda p: abs(p["f_kHz"] - 300))
+    f_ref, B_ref = anchor["f_kHz"], anchor["B_mT"]
+    f = np.log([p["f_kHz"] / f_ref for p in rows])
+    B = np.log([p["B_mT"] / B_ref for p in rows])
+    powers = np.log([p["Pv_kW_m3"] for p in rows])
+    regressors = np.column_stack((np.ones(len(rows)), f, B))
+    coeff, _, rank, _ = np.linalg.lstsq(regressors, powers, rcond=None)
+    assumed = []
+    if rank == 3:
+        log_ref, alpha, beta = coeff
+    else:
+        # Too few independent conditions to estimate both exponents. Keep
+        # the legacy defaults for whichever exponent the data cannot resolve.
+        alpha, beta = STEINMETZ_ALPHA_ASSUMED, 2.5
+        if np.ptp(f) > 0:
+            log_ref, alpha = np.linalg.lstsq(regressors[:, :2],
+                                             powers - beta * B, rcond=None)[0]
+            assumed.append("beta")
+        elif np.ptp(B) > 0:
+            log_ref, beta = np.linalg.lstsq(regressors[:, (0, 2)],
+                                            powers - alpha * f, rcond=None)[0]
+            assumed.append("alpha")
+        else:
+            log_ref = np.mean(powers)
+            assumed = ["alpha", "beta"]
+    f_bounds = min(p["f_kHz"] for p in rows), max(p["f_kHz"] for p in rows)
+    note = f"Log fit to {len(rows)} datasheet point(s) at {ref_temp:g} C"
+    if assumed:
+        note += ", assumed " + " and ".join(assumed)
+    return {"beta": float(beta), "alpha": float(alpha), "f_ref_hz": f_ref * 1e3,
+            "B_ref_mT": B_ref, "Pv_ref_kW_m3": float(np.exp(log_ref)),
+            "T_ref_C": ref_temp, "T_out_of_range": T_C != ref_temp,
+            "alpha_assumed": "alpha" in assumed,
+            "out_of_range": f_hz is not None and not f_bounds[0] <= f_hz / 1e3 <= f_bounds[1],
+            "source": note}
+
+
+def steinmetz_fit(mat: dict, f_hz: float = None,
+                  T_C: float = 100.0) -> dict:
+    """Steinmetz parameters for Pv = k * f^alpha * B^beta.
+
+    Priority:
+    1. JSON material model with core_loss.modeled == True: Cm, x, y are
+       taken verbatim (Pv[kW/m3] = Cm * f[Hz]^x * B[T]^y, the vendor
+       convention) and re-anchored to a reference point.
+    2. JSON loss reference points: log-space fit to one temperature.
+       Sparse point sets retain documented defaults for unidentified exponents.
+    3. Legacy loss_pts_100C tables: same-frequency two-point fit.
+    Raises ValueError when the model has neither coefficients nor loss data.
+    """
+    cl = mat.get("core_loss") or {}
+    if cl.get("model") == "ferroxcube_piecewise" and cl.get("bands"):
+        f0 = f_hz if f_hz else 100e3
+        B0 = 100.0                                   # mT anchor
+        r = ferroxcube_Pv_kW_m3(cl, f0, B0, T_C)
+        b = r["band"]
+        return {"beta": b["y"], "alpha": b["x"], "f_ref_hz": f0,
+                "B_ref_mT": B0, "Pv_ref_kW_m3": r["Pv_kW_m3"],
+                "T_C": T_C, "k_T": r["k_T"],
+                "band_Hz": (b["f_min_Hz"], b["f_max_Hz"]),
+                "out_of_range": r["out_of_range"],
+                "T_out_of_range": r["T_out_of_range"],
+                "source": ("Ferroxcube Steinmetz coefficients workbook, "
+                           "%.0f-%.0f kHz band%s"
+                           % (b["f_min_Hz"] / 1e3, b["f_max_Hz"] / 1e3,
+                              "  *** EXTRAPOLATED: %.0f kHz is outside the "
+                              "tabulated range ***" % (f0 / 1e3)
+                              if r["out_of_range"] else ""))}
+    if cl.get("modeled"):
+        f0, B0 = 100e3, 100.0
+        Pv0 = cl["Cm"] * f0 ** cl["x"] * (B0 * 1e-3) ** cl["y"]
+        return {"beta": cl["y"], "alpha": cl["x"], "f_ref_hz": f0,
+                "B_ref_mT": B0, "Pv_ref_kW_m3": Pv0,
+                "source": "material model Steinmetz (Cm, x, y)"}
+    pts = mat.get("loss_reference_points")
+    if pts:
+        return _fit_loss_points(pts, f_hz, T_C)
+    if "loss_pts_100C" in mat:
+        (f1, B1, P1_), (f2, B2, P2_) = mat["loss_pts_100C"]
+        assert f1 == f2, "anchor points must share a frequency"
+        beta = np.log(P2_ / P1_) / np.log(B2 / B1)
+        return {"beta": beta, "alpha": STEINMETZ_ALPHA_ASSUMED,
+                "f_ref_hz": f1, "B_ref_mT": B1, "Pv_ref_kW_m3": P1_,
+                "alpha_assumed": True, "T_ref_C": 100.0,
+                "T_out_of_range": T_C != 100.0,
+                "source": mat["loss_source"]}
+    raise ValueError(
+        "core loss is not modeled for material '%s' (core_loss.modeled "
+        "is false and no reference points are given); pick a *_loss "
+        "model or add loss data to the materials JSON"
+        % mat.get("model_name", "?"))
+
+
+def core_loss_W(mat: dict, core: CoreDims, f_hz: float,
+                B_ac_mT: float, T_C: float = 100.0) -> dict:
+    """Core loss (W) for a sinusoidal-equivalent AC flux amplitude B_ac.
+
+    Pv = Pv_ref * (f/f_ref)^alpha * (B/B_ref)^beta, times Ve. For the
+    non-sinusoidal converter flux this ordinary-Steinmetz estimate is a
+    first cut; alpha is assumed off-reference (flagged in the result)."""
+    if not np.isfinite(f_hz) or f_hz <= 0 or not np.isfinite(T_C):
+        raise ValueError("core loss needs positive finite frequency and finite temperature")
+    if not np.isfinite(B_ac_mT) or B_ac_mT < 0:
+        raise ValueError("core loss needs a nonnegative finite flux amplitude")
+    fit = steinmetz_fit(mat, f_hz, T_C)
+    Pv = (fit["Pv_ref_kW_m3"] * (f_hz / fit["f_ref_hz"]) ** fit["alpha"]
+          * (B_ac_mT / fit["B_ref_mT"]) ** fit["beta"])          # kW/m3
+    return {"Pv_kW_m3": Pv,
+            "P_W": Pv * 1e3 * core.V_e_mm3 * 1e-9,
+            "fit": fit,
+            "out_of_range": fit.get("out_of_range", False),
+            "T_out_of_range": fit.get("T_out_of_range", False),
+            "alpha_assumed": (abs(f_hz - fit["f_ref_hz"]) > 1e-6
+                              and fit.get("alpha_assumed", False))}
+
+
+def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
+                    core: CoreDims, mat: dict, V_on: float, t_on_s: float,
+                    f_sw_hz: float, I_rms: dict, temp_C: float = 100.0,
+                    gap_mm: float = 0.0, J_limit_A_mm2: float = 30.0,
+                    R_turn_dc: float = None,
+                    acr_3d_factor: float = 1.0,
+                    loss_grade: str = None,
+                    t_adh_um: float = 0.0) -> dict:
+    """Design verdict at one operating point.
+
+    Flux swing follows Faraday's law. The transformer check assumes
+    unipolar forward operation with reset to zero. A DC-biased inductor's
+    absolute peak needs a separate DC operating point. Copper currents
+    are simultaneous fundamental-equivalent RMS, with secondaries in
+    opposition. Equal sharing is assumed between parallel sheets.
+    """
+    stack.validate(plan)
+    for label, value in (("on-voltage", V_on), ("on-time", t_on_s),
+                         ("switching frequency", f_sw_hz), ("J limit", J_limit_A_mm2),
+                         ("3-D ACR factor", acr_3d_factor)):
+        if not np.isfinite(value) or value <= 0:
+            raise ValueError(f"{label} must be finite and positive")
+    if t_on_s * f_sw_hz > 1.0 + 1e-12:
+        raise ValueError("on-time exceeds one switching period")
+    if any(not np.isfinite(i) or i < 0 for i in I_rms.values()):
+        raise ValueError("RMS currents must be finite and nonnegative")
+    _rho_cu(temp_C)
+    wp = next(w for w in plan.windings if w.role == "primary")
+    Ae_m2 = core.A_e_mm2 * 1e-6
+    dB_mT = V_on * t_on_s / (wp.turns * Ae_m2) * 1e3
+    refs = mat.get("B_reference_mT")
+    if refs is None:
+        refs = {t: mat.get(f"B_mT_{t}C") for t in (25, 100)}
+    points = sorted((float(t), v) for t, v in refs.items() if v is not None and v > 0)
+    B_lim = None
+    if points and points[0][0] <= temp_C <= points[-1][0]:
+        temps, bounds = zip(*points)
+        B_lim = float(np.interp(temp_C, temps, bounds))
+    util = dB_mT / B_lim if B_lim is not None and plan.kind == "transformer" else None
+    if plan.kind == "inductor":
+        flux_note = "Absolute peak flux requires a DC bias or an initial flux value."
+    elif B_lim is None:
+        flux_note = "No material flux reference at this temperature."
+    else:
+        flux_note = "Forward transformer model assumes reset to zero flux."
+    cl = mat.get("core_loss") or {}
+    if loss_grade in MATERIAL_LIBRARY and mat.get("loss_pts_100C"):
+        closs = core_loss_act_W(loss_grade, mat, core, f_sw_hz, dB_mT / 2.0)
+        closs["fit"]["T_ref_C"] = 100.0
+        closs["T_out_of_range"] = temp_C != 100.0
+    elif cl.get("modeled") or mat.get("loss_reference_points") or mat.get("loss_pts_100C"):
+        closs = core_loss_W(mat, core, f_sw_hz, dB_mT / 2.0, T_C=temp_C)
+    else:
+        closs = {"P_W": None, "Pv_kW_m3": None, "fit": None,
+                 "note": "No loss data for this material model."}
+    A_Lg = resolve_A_L_nH(mat, core, gap_mm, t_adh_um)
+    L_m = wp.turns ** 2 * A_Lg * 1e-9
+    dI_mag = V_on * t_on_s / L_m
+
+    solved_R, fields = turn_dcr_fdm(d, stack.cu_weight, temp_C, return_fields=True)
+    if R_turn_dc is None:
+        R_turn_dc = solved_R
+    Kpk_per_A = float(np.nanmax(fields["K"]) / fields["V_total_current"])
+    t_cu = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+    w_tr = d.r_out_win - d.r_in_win
+
+    currents = {w.name: I_rms.get(w.name, 0.0) * (1 if w.role == "primary" else -1)
+                for w in plan.windings}
+    ac = ac_resistance(d, plan, stack, f_sw_hz, temp_C, core=core,
+                       winding_currents=currents, R_turn_dc=R_turn_dc)
+    winds, P_cu = {}, 0.0
+    for w in plan.windings:
+        I = I_rms.get(w.name, 0.0)
+        # acr_3d_factor: FEA-measured 3D excess over 1D Dowell (slit/tab
+        # crowding + edge effects); 1.25 is the validated value for the
+        # ER23 single-turn-per-layer geometry at ~350 kHz
+        P_w = ac["windings"][w.name]["P_cu_W"] * acr_3d_factor
+        P_cu += P_w
+        J_avg = I / (w_tr * t_cu * w.parallel)
+        J_pk = Kpk_per_A * (I / w.parallel) / t_cu
+        winds[w.name] = {
+            "I_rms": I, "R_ac_ohm": ac["windings"][w.name]["R_ac"],
+            "P_cu_W": P_w, "J_avg_A_mm2": J_avg, "J_pk_A_mm2": J_pk,
+            "J_ok": J_pk <= J_limit_A_mm2,
+            "circulating_risk": ac["windings"][w.name].get(
+                "circulating_risk")}
+    return {"dB_mT": dB_mT, "B_limit_mT": B_lim, "B_utilization": util,
+            "B_ok": util < 1.0 if util is not None else None, "flux_note": flux_note,
+            "net_MMF_At": ac["profile"][-1]["Fh"], "dI_mag_A": dI_mag, "L_m_H": L_m,
+            "A_L_nH": A_Lg, "core_loss": closs, "P_cu_W": P_cu,
+            "P_total_W": P_cu + closs["P_W"] if closs["P_W"] is not None else None,
+            "windings": winds,
+            "J_limit_A_mm2": J_limit_A_mm2, "temp_C": temp_C,
+            "f_sw_hz": f_sw_hz}
+
+
+def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
+                  core: CoreDims, material_name: str, mat: dict,
+                  V_on: float, t_on_s: float, f_sw_hz: float,
+                  I_rms: dict, temp_C: float = 100.0, gap_mm: float = 0.0,
+                  J_limit_A_mm2: float = 30.0,
+                  acr_3d_factor: float = 1.0,
+                  t_adh_um: float = 0.0) -> dict:
+    """STANDARD DELIVERABLE: operating-point verdict panel + loss split."""
+    res = operating_point(d, plan, stack, core, mat, V_on, t_on_s,
+                          f_sw_hz, I_rms, temp_C, gap_mm, J_limit_A_mm2,
+                          acr_3d_factor=acr_3d_factor, t_adh_um=t_adh_um)
+    ax1, ax2 = fig.subplots(1, 2, width_ratios=[3, 2])
+    lines = [
+        "%s   |   %.1f V on for %.3f µs at %.1f kHz"
+        % (material_name, V_on, t_on_s * 1e6, f_sw_hz / 1e3),
+        "",
+        "FLUX AND INDUCTANCE",
+        "Volt-second swing %.1f mT. %s" % (res["dB_mT"], res["flux_note"]),
+    ]
+    if res["B_limit_mT"] is not None:
+        lines.append("Material reference %.1f mT at %g °C" % (res["B_limit_mT"], temp_C))
+    if res["B_ok"] is not None:
+        lines.append("Peak utilization %.1f%%   %s"
+                     % (100 * res["B_utilization"], "PASS" if res["B_ok"] else "FAIL"))
+    lines.append("L = %.2f µH, A_L = %.1f nH/T², current swing = %.3f A"
+                 % (res["L_m_H"] * 1e6, res["A_L_nH"], res["dI_mag_A"]))
+    closs = res["core_loss"]
+    lines.extend(["", "CORE LOSS  ·  ordinary Steinmetz, AC amplitude = ΔB/2"])
+    if closs["P_W"] is None:
+        lines.append(closs["note"])
+    else:
+        fit = closs["fit"]
+        lines.append("Pv = %.1f kW/m³   P_core = %.3f W" % (closs["Pv_kW_m3"], closs["P_W"]))
+        if "alpha" in fit:
+            lines.append("α = %.3g   β = %.3g   %s"
+                         % (fit["alpha"], fit["beta"], fit["source"]))
+        elif fit.get("source"):
+            lines.append(fit["source"])
+        if closs.get("T_out_of_range") and fit.get("T_ref_C") is None:
+            lines.append("Temperature is outside the fitted loss range.")
+        if fit.get("T_ref_C") is not None and fit["T_ref_C"] != temp_C:
+            lines.append("Loss reference is at %g °C." % fit["T_ref_C"])
+    lines.extend(["", "COPPER  ·  fundamental RMS, 3-D factor %.2f" % acr_3d_factor,
+                  "Secondary currents oppose primaries. Parallel sheets share current equally.",
+                  "Net ampere-turns %.3g A·turn. DC bias and harmonics excluded." % res["net_MMF_At"]])
+    for n, w in res["windings"].items():
+        lines.append("%s   %.2f A   %.3f W   J avg %.1f / peak %.1f A/mm²   %s"
+                     % (n, w["I_rms"], w["P_cu_W"], w["J_avg_A_mm2"], w["J_pk_A_mm2"],
+                        "PASS" if w["J_ok"] else "FAIL"))
+        if w["circulating_risk"]:
+            lines.append(w["circulating_risk"])
+    lines.append("J limit %.1f A/mm². Peak is local DC sheet crowding at entered RMS." % J_limit_A_mm2)
+    lines.append("Copper %.3f W   |   %s" % (res["P_cu_W"],
+                 ("Total %.3f W" % res["P_total_W"] if res["P_total_W"] is not None
+                  else "Total unavailable without core loss")))
+    ax1.axis("off")
+    ax1.text(0.02, 0.98, "\n".join(lines), va="top", ha="left", fontsize=9,
+             family="monospace", transform=ax1.transAxes)
+    labels = list(res["windings"])
+    vals = [w["P_cu_W"] for w in res["windings"].values()]
+    colors = [winding_colors(plan)[name] for name in labels]
+    if closs["P_W"] is not None:
+        labels.append("core")
+        vals.append(closs["P_W"])
+        colors.append("#606060")
+    ax2.bar(labels, vals, color=colors)
+    ax2.set_ylabel("loss (W)")
+    ax2.set_title("loss split", fontsize=10)
+    ax2.grid(True, axis="y", lw=0.3, alpha=0.4)
+    fig.suptitle("Operating-point check - flux, core loss, copper loss, "
+                 "current density", fontsize=10)
+    return res
+
+
+def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
+                      stack: Stackup, pcb_margin: float = 1.5,
+                      decimate: int = 4, core: CoreDims = None,
+                      gap_mm: float = 0.0, adaptive_freq_hz: float = 350e3,
+                      include_core: bool = True, mat: dict = None,
+                      material_grade: str = None,
+                      core_conductivity_S_m: float = 0.0,
+                      t_adh_um: float = 0.0,
+                      pcb_bottom_clearance_mm: float = None,
+                      temp_C: float = 20.0) -> str:
+    """Ansys Q3D Extractor build script (Tools -> Run Script).
+
+    Same verified geometry as the Maxwell export, transformed for Q3D:
+      - NO loop-closing jumpers: Q3D wants OPEN conductor nets, and the
+        terminal via end faces at z = 0 are the natural source/sink faces
+      - 1 mm terminal PINS extending each terminal via above and below
+        the board; AutoIdentifyNets + one Source (IN, top pin face) and
+        one Sink (OUT, top pin face) per winding, faces by coordinates
+      - a Matrix setup with Cap + AC RL + DC RL enabled at adaptive_freq,
+        with the Q3D magnetic-material recommendations applied: >= 5
+        inductance passes (AC and DC RL), Uniform Current terminals, and
+        length-based mesh seeding on the core halves
+
+    WHAT Q3D VALIDATES:
+      - DC R      <-> winding_dcr (should match closely)
+      - AC R(f)   <-> ac_open_r_matrix (open-net convention). The core
+                      is exported NON-conducting by default
+                      (core_conductivity_S_m=0): a conductive core turns
+                      the open-net magnetizing flux (~300 mT/A, ungapped
+                      mu_e) into a large eddy-loss term scaling as Ni*Nj
+                      that swamps the copper values by ~10x (observed on
+                      hardware-config runs). Set core_conductivity_S_m =
+                      1/rho only for winding-to-core capacitance studies
+                      or core-eddy curiosity - not for copper validation.
+      - C matrix  <-> winding_capacitances; the semi-conductive ferrite
+                      appears as a floating body and adds the
+                      winding-to-core terms our estimate excludes
+                      (set include_core=False to compare like-for-like)
+      - leakage   <-> short-circuit inductance from a mu_r = 1 run
+      - L matrix / k: per Ansys support, Q3D's quasi-static solvers DO
+        account for material permeability (linear only - no saturation,
+        no core loss). This was not independently confirmed in official
+        Technical Notes, so the generated script includes a 5-minute A/B
+        verification recipe; if your install passes it, the cored L
+        matrix and k are comparable to coupling()'s A_L-anchored values.
+        Pass mat= to build the core with mu_r = mu_e for exactly that.
+    Terminal/net naming conventions vary slightly across Q3D versions; if
+    AssignSource complains about the net name, re-pick the two printed
+    faces by hand - the coordinates are in the comments.
+    """
+    import os
+    import tempfile
+    from pathlib import Path
+
+    if not np.isfinite(adaptive_freq_hz) or adaptive_freq_hz <= 0:
+        raise ValueError("Adaptive frequency must be finite and positive")
+    if not np.isfinite(core_conductivity_S_m) or core_conductivity_S_m < 0:
+        raise ValueError("Core conductivity must be finite and nonnegative")
+    with tempfile.TemporaryDirectory() as scratch:
+        base = Path(scratch) / "base.py"
+        export_maxwell_script(base, d, plan, stack, pcb_margin, decimate,
+                              "planar_xfmr_q3d", core, gap_mm, mat,
+                              material_grade, t_adh_um=t_adh_um, temp_C=temp_C,
+                              pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+        src = base.read_text(encoding="utf-8")
+
+    src = src.replace(
+        'oProject.InsertDesign("Maxwell 3D", "planar_xfmr_q3d", '
+        '"Magnetostatic", "")',
+        'oProject.InsertDesign("Q3D Extractor", "planar_xfmr_q3d", "", "")')
+    # Q3D-specific core conductivity (default 0 = non-conducting):
+    # a sigma = 1/rho core adds open-net magnetizing-flux eddy loss
+    # ~Ni*Nj to the AC R matrix, ~10x the copper values, and makes the
+    # balanced reduction an ill-conditioned difference of large numbers.
+    src = re.sub(r'("permeability:=", "\d+", "conductivity:=", ")'
+                 r'[0-9.eE+-]+(")',
+                 lambda m2: m2.group(1) + "%.6g" % core_conductivity_S_m
+                 + m2.group(2), src)
+    a = src.index("# === MAXWELL-EXCITATION-BEGIN ===")
+    b = src.index("# === MAXWELL-EXCITATION-END ===")
+    b += len("# === MAXWELL-EXCITATION-END ===")
+
+    if core is None:
+        core = CoreDims()
+    _, vias, meta = assemble_stack3d(d, plan, stack)
+    Rv = meta["via_ring_r"]
+    L = []
+    w = L.append
+    t_cu = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+    z_top = ((len(stack.layer_windings) - 1)     # v7.1.2: utilized layers
+             * (t_cu + stack.dielectric_mm) + t_cu)
+    rc = meta["via_cyl_r"]
+    pin_h = 1.0
+    w("# === Q3D NETS, TERMINALS AND SETUP ===")
+    w("# excitation faces are the TOP pin faces (z = %.3f mm): "
+      "IN = Source, OUT = Sink." % (z_top + pin_h))
+    w("# The current-carrying top pins add ~2 x rho*1mm/(pi*rc^2) ~ 7 uohm")
+    w("# and a small partial L per winding; bottom pins are floating stubs.")
+    # terminal pins are created in the shared geometry (inherited from
+    # the Maxwell generator); this tail only picks their TOP faces.
+    if not include_core:
+        w('oEditor.Delete(["NAME:Selections", "Selections:=", '
+          '"CORE_TOP,CORE_BOT"])')
+    w('oModule = oDesign.GetModule("BoundarySetup")')
+    w("oModule.AutoIdentifyNets()")
+    for wd in plan.windings:
+        term = {v.kind: v for v in vias if v.winding == wd.name
+                and v.kind in ("in", "out")}
+        for kind, mod in (("in", "AssignSource"), ("out", "AssignSink")):
+            v = term[kind]
+            cx = Rv * np.cos(np.radians(v.angle_deg))
+            cy = Rv * np.sin(np.radians(v.angle_deg))
+            w("# %s terminal of %s: TOP pin face at (%.4f, %.4f, %.4f) mm"
+              % (kind.upper(), wd.name, cx, cy, z_top + pin_h))
+            w('fid = oEditor.GetFaceByPosition(["NAME:FaceParameters", '
+              '"BodyName:=", "%s", "XPosition:=", "%.6fmm", '
+              '"YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm"])'
+              % (wd.name, cx, cy, z_top + pin_h))
+            w('oModule.%s(["NAME:%s_%s", "Faces:=", [fid], '
+              '"ParentBndID:=", "%s", "TerminalType:=", '
+              '"UniformCurrent"])'
+              % (mod, "Src" if kind == "in" else "Snk", wd.name, wd.name))
+    # Ansys: "for magnetic materials solve for at least 5 inductance
+    # passes" -> applied to AC RL and DC RL whenever the core is present;
+    # plus length-based mesh seeding on the core (guarded, perf-only)
+    min_rl = 5 if include_core else 2
+    w('oAnalysis = oDesign.GetModule("AnalysisSetup")')
+    w('oAnalysis.InsertSetup("Matrix", ["NAME:Setup1", '
+      '"AdaptiveFreq:=", "%gHz", "SaveFields:=", False, "Enabled:=", True,'
+      % adaptive_freq_hz)
+    w('    ["NAME:Cap", "MaxPass:=", 15, "MinPass:=", 2, '
+      '"MinConvPass:=", 2, "PerError:=", 0.5, "PerRefine:=", 30, '
+      '"AutoIncreaseSolutionOrder:=", True, "SolutionOrder:=", "High", '
+      '"Solver Type:=", "Iterative"],')
+    w('    ["NAME:AC", "MaxPass:=", 15, "MinPass:=", %d, '
+      '"MinConvPass:=", 2, "PerError:=", 0.5, "PerRefine:=", 30],' % min_rl)
+    w('    ["NAME:DC", ["NAME:Cond", "MaxPass:=", 15, "MinPass:=", %d, '
+      '"MinConvPass:=", 2, "PerError:=", 0.5, "PerRefine:=", 30], '
+      '["NAME:Mult", "MaxPass:=", 1, "MinPass:=", 1, "MinConvPass:=", 1, '
+      '"PerError:=", 1, "PerRefine:=", 30], "Solution Order:=", "Normal"]])'
+      % min_rl)
+    if include_core:
+        w("# length-based mesh seeding on the magnetic cores (Q3D solver")
+        w("# recommendation). UNIQUE name per half - a shared name raises")
+        w("# 'Duplicate mesh operation name'. Placed after the setup so a")
+        w("# macro-level error here costs nothing but Save/STEP; manual")
+        w("# fallback: Mesh > Length Based Refinement on each core half.")
+        w('oMesh = oDesign.GetModule("MeshSetup")')
+        for _half in ("TOP", "BOT"):
+            w("try:")
+            w('    oMesh.AssignLengthOp(["NAME:CoreLength_%s", '
+              '"RefineInside:=", True, "Enabled:=", True, "Objects:=", '
+              '["CORE_%s"], "RestrictElem:=", False, "NumMaxElem:=", '
+              '"1000", "RestrictLength:=", True, "MaxLength:=", "2mm"])'
+              % (_half, _half))
+            w("except Exception:")
+            w("    pass")
+    w("# PERMEABILITY VERIFICATION (5 minutes, decisive on YOUR install):")
+    w("#   1) Solve as-is (core mu_r = mu_e if mat was passed).")
+    w("#   2) Set the core material mu_r = 1 (or delete the core), re-solve.")
+    w("#   If DC L_p drops from the ~uH class to hundreds of nH, Q3D honors")
+    w("#   permeability (per Ansys support it should) -> cored L matrix and")
+    w("#   k are then valid comparisons. The mu_r = 1 run is useful either")
+    w("#   way: its short-circuit inductance is the leakage estimate, and")
+    w("#   its AC R is the coreless proximity comparison for Dowell.")
+    w("# Q3D is LINEAR mu only: no saturation, no core loss - use the")
+    w("# operating-point tool for those.")
+
+    out = src[:a] + "\n".join(L) + src[b:]
+    dest = Path(path)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
+        script = Path(scratch) / "build.py"
+        script.write_text(out, encoding="utf-8")
+        if mat is not None and len(plan.windings) >= 2:
+            report = Path(scratch) / "matrix.txt"
+            write_q3d_expected_matrices(
+                report, d, plan, stack, mat, gap_mm=gap_mm,
+                f_hz=adaptive_freq_hz, temp_C=temp_C, core=core,
+                t_adh_um=t_adh_um)
+            os.replace(report, dest.with_name(dest.stem + "_expected_matrices.txt"))
+        os.replace(script, dest)
+    return path
+
+
+def write_q3d_expected_matrices(txt_path: str, d: Derived,
+                                plan: WindingPlan, stack: Stackup,
+                                mat: dict, gap_mm: float = 0.0,
+                                f_hz: float = 350e3, temp_C: float = 20.0,
+                                core: CoreDims = None,
+                                t_adh_um: float = 0.0) -> str:
+    """Analytic expectations formatted like Q3D's result matrices (CG,
+    DC RL, AC RL) so the comparison is cell-by-cell. Any winding count.
+
+    Written automatically next to the Q3D script by export_q3d_script.
+    """
+    ws = plan.windings
+    names = [w.name for w in ws]
+    k = len(names)
+    if k < 2:
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write("expected-matrices report needs at least two "
+                    "windings\n")
+        return txt_path
+    R_turn = turn_dcr_fdm(d, stack.cu_weight, temp_C)
+    dc = winding_dcr(d, plan, stack, temp_C, R_turn=R_turn)
+    ac = ac_resistance(d, plan, stack, f_hz, temp_C, core=core,
+                       R_turn_dc=R_turn)
+    cp = coupling(d, plan, stack,
+                  A_L_nH=resolve_A_L_nH(mat, core or CoreDims(), gap_mm,
+                                        t_adh_um),
+                  gap_mm=0.0, core=core)
+    cap = winding_capacitances(d, plan, stack)
+    Rdc = np.diag([dc["windings"][n]["R_total"] * 1e3 for n in names])
+    Rac = [ac["windings"][n]["R_ac"] * 1e3 for n in names]
+    orm = ac_open_r_matrix(d, plan, stack, f_hz, temp_C, core=core,
+                           R_turn_dc=R_turn)
+    Ro = np.array(orm["R_ohm"]) * 1e3
+
+    def matrix(title, unit, M, fmt="%11.4f"):
+        M = np.asarray(M, dtype=float)
+        head = "%14s " % "" + " ".join("%11s" % n for n in names)
+        rows = ["%14s " % names[i]
+                + " ".join(fmt % M[i][j] for j in range(k))
+                for i in range(k)]
+        return "%s (%s)\n%s\n%s\n" % (title, unit, head,
+                                        "\n".join(rows))
+
+    # inter-winding capacitance: the estimate resolves adjacent-interface
+    # coupling, reported here as the lumped pair value on every pair
+    Cm = np.zeros((k, k))
+    pair_C = cap["C_pairs_pF"]
+    for i in range(k):
+        for j in range(i):
+            pair = tuple(sorted((names[i], names[j])))
+            Cm[i, j] = Cm[j, i] = pair_C.get(pair, 0.0)
+
+    L = []
+    L.append("ANALYTIC EXPECTATIONS IN Q3D MATRIX FORMAT")
+    L.append("stack: %d layers, %s, %g mm %s (er=%g)  |  A_L(g,t)=%.0f nH"
+             " [%s], gap=%g mm, t_adh=%g um  |  %.0f kHz, %.0f C"
+             % (len(stack.layer_windings), stack.cu_weight,
+                stack.dielectric_mm,
+                "diel", stack.er,
+                resolve_A_L_nH(mat, core or CoreDims(), gap_mm, t_adh_um),
+                ("mu_i chain" if mat.get("A_L_model") == "mu_i_chain"
+                 else mat["A_L0_source"][:9]),
+                gap_mm, t_adh_um, f_hz / 1e3, temp_C))
+    L.append("windings: " + ",  ".join(
+        "%s = %dT x %dp (%s)" % (w.name, w.turns, w.parallel, w.role)
+        for w in ws))
+    L.append("=" * 62)
+    L.append(matrix("Capacitance Matrix, Spice (lumped) form", "pF", Cm))
+    L.append("  diagonal = net-to-ground lumped C (no ground/core net in")
+    L.append("  this estimate -> 0); off-diagonal = net-to-net lumped C.")
+    if k > 2:
+        L.append("  Only facing winding layers contribute to this estimate.")
+        L.append("  A zero pair omits fringing and other non-adjacent coupling.")
+    L.append("")
+    L.append(matrix("Capacitance Matrix, Maxwell form (Q3D default view)",
+                    "pF", np.diag(Cm.sum(axis=1)) - Cm))
+    L.append("  note: Q3D with the (semi-conductive) core present reports")
+    L.append("  an extra core row/column; include_core=False compares")
+    L.append("  %dx%d." % (k, k))
+    L.append("")
+    L.append(matrix("DC R Matrix", "mohm", Rdc))
+    L.append("")
+    c = balance_vector(plan)
+    L.append(matrix("AC R Matrix @ %.0f kHz (Q3D convention: other nets "
+                    "OPEN)" % (f_hz / 1e3), "mohm", Ro))
+    L.append("  All other winding currents are zero for each open-net excitation.")
+    L.append("  Design current vector c = (%s), relative to the primary current."
+             % ", ".join("%.4g" % v for v in c))
+    L.append("  c'Rc = %.4f mohm. Sum of c_i^2 R_i = %.4f mohm."
+             % (float(c @ Ro @ c),
+                float(sum(ci ** 2 * Ri for ci, Ri in zip(c, Rac)))))
+    L.append(matrix("AC L Matrix (analytic cored assembly)", "uH", cp["L_H"] * 1e6))
+    L.append(matrix("AC Coupling Coefficient Matrix", "-",
+                    cp["k_matrix"], fmt="%11.6f"))
+    L.append("=" * 62)
+    L.append("comparison notes:")
+    L.append(" - AC off-diagonals include induced loss in the 1D sheet model.")
+    L.append(" - our L is LOOP inductance; Q3D open-path partials differ")
+    L.append("   somewhat on the diagonals. Robust comparisons:")
+    for i in range(k):
+        for j in range(i + 1, k):
+            L.append("     k(%s,%s) = %.6f   L_lk = %.1f nH"
+                     % (names[i], names[j], cp["k_matrix"][i][j],
+                        cp["leakage_pairs_H"].get(
+                            (names[i], names[j]), 0.0) * 1e9))
+    L.append("   and the short-circuit L (mu_r=1 run)")
+    L.append(" - AC L sits slightly below DC L (internal flux expelled);")
+    L.append("   the same cored matrix is listed for both as the anchor")
+    L.append(" - The analytical R and L matrices exclude the terminal pins.")
+    L.append(" - Out-of-plane magnetizing flux can induce additional copper loss.")
+    L.append("   The rank-one term in decompose_q3d_acr() cancels when")
+    L.append("   the current vector exactly balances total ampere-turns.")
+    L.append(" - Core conductivity can add eddy loss. Use zero to compare copper alone.")
+    with open(txt_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(L) + "\n")
+    return txt_path
+
+
+def ac_open_r_matrix(d: Derived, plan: WindingPlan, stack: Stackup,
+                     f_hz: float, temp_C: float = 20.0,
+                     core: CoreDims = None,
+                     R_turn_dc: float = None) -> dict:
+    """AC resistance MATRIX in Q3D's convention, NxN.
+
+    Q3D extracts the matrix by exciting each net SEPARATELY with the
+    other nets OPEN - no ampere-turn cancellation. The diagonal R_ii is
+    therefore the no-cancellation condition: the driven winding sees a
+    monotonically building MMF staircase, plus eddy loss induced in the
+    OPEN windings' copper (billed to R_ii). This is why matrix diagonals
+    sit well above the balanced (operational) ac_resistance values for
+    an interleaved stack - expected, not an error.
+
+    Per-layer loss uses the general Dowell/Ferreira form, valid for
+    zero-current layers too:
+        P_layer = R_dc,turn * phi * [(F0^2+Fh^2)G1 - 4*F0*Fh*G2]
+    (F in amps; reduces to Fr for a current-carrying layer). Off-diagonal
+    R_ij comes from the both-driven cross term. Link-via DC resistance is
+    added to the diagonals. Sign convention: every IN terminal is the
+    current reference ("all dots as source") -> positive mutuals,
+    matching coupling().
+
+    Identity (validated in the audit) with the balanced current vector
+    c from default_winding_currents():
+        c^T R c  ==  sum_i c_i^2 * R_ac,i   (balanced operation)
+    which is also how to reduce Q3D's measured matrix to the operational
+    value. At two windings c = (1, -Np/Ns) and this is the familiar
+    R11 + n^2 R22 - 2n R12.
+    """
+    ws = plan.windings
+    if len(ws) < 2:
+        raise ValueError("ac_open_r_matrix(): at least two windings")
+    if core is None:
+        core = CoreDims()
+    t = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+    delta = skin_depth_mm(f_hz, temp_C)
+    eta = (d.r_out_win - d.r_in_win) / ((core.dout_nom - core.din_nom) / 2)
+    phi = (t / delta) * np.sqrt(eta)
+    skin, proximity = _dowell_coefficients(phi)
+    if R_turn_dc is None:
+        R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C)
+    dc = winding_dcr(d, plan, stack, temp_C, R_turn=R_turn_dc)
+
+    def total_loss(cur):
+        """total AC copper loss (ohm at the drive currents) for the given
+        per-turn winding currents"""
+        prof = layer_mmf_profile(plan, stack, winding_currents=cur)
+        return R_turn_dc * sum(
+            skin * p["I"]**2 + proximity * (p["F0"] + p["Fh"])**2
+            for p in prof if p["winding"] != BLANK_LAYER)
+
+    names = [w.name for w in ws]
+    k = len(names)
+    zero = {n: 0.0 for n in names}
+    P = {}
+    for n in names:
+        c = dict(zero); c[n] = 1.0
+        P[n] = total_loss(c)
+    R = np.zeros((k, k))
+    for i, n in enumerate(names):
+        R[i, i] = P[n] + dc["windings"][n]["R_link_vias"]
+    for i in range(k):
+        for j in range(i + 1, k):
+            c = dict(zero)
+            c[names[i]] = 1.0
+            c[names[j]] = 1.0
+            Rij = (total_loss(c) - P[names[i]] - P[names[j]]) / 2.0
+            R[i, j] = R[j, i] = Rij
+    return {"names": tuple(names), "R_ohm": R.tolist(),
+            "phi": phi, "f_hz": f_hz,
+            "note": "diagonals are the OTHER-NETS-OPEN condition"}
+
+
+def balance_vector(plan: WindingPlan,
+                   winding_currents: dict = None) -> np.ndarray:
+    """Per-turn current vector used to reduce an open-net matrix to the
+    balanced (operational) condition. Defaults to
+    default_winding_currents(), i.e. primaries +1 and the secondaries
+    sharing -sum(Np)/sum(Ns)."""
+    cur = winding_currents or default_winding_currents(plan)
+    return np.array([cur[w.name] for w in plan.windings], dtype=float)
+
+
+def decompose_q3d_acr(R_meas_mohm, d: Derived, plan: WindingPlan,
+                      stack: Stackup, f_hz: float, temp_C: float = 20.0,
+                      core: CoreDims = None,
+                      winding_currents: dict = None) -> dict:
+    """Interpret a measured Q3D AC R matrix (NxN, mohm, open-net
+    convention) for a cored transformer.
+
+    Even with a NON-conducting core, Q3D's open-net diagonals sit far
+    above the 1D copper values: driving one net with the others open
+    magnetizes the ungapped mu_e core (~300 mT/A), and the 3D fringe
+    components of that flux pass PERPENDICULARLY through the flat copper
+    sheets, driving in-plane eddy loops - a real loss mechanism invisible
+    to the 1D (azimuthal-field) Dowell model. Because the loss scales
+    with (net MMF)^2, it appears in the matrix as alpha * N_i * N_j - a
+    rank-one term that cancels EXACTLY under ampere-turn balance
+    (c^T N = 0 for the balanced current vector), so the operational
+    converter never sees it (weighting (I_mag/I_load)^2, typically well
+    under 10%%).
+
+    This routine projects the measured excess onto N*N^T:
+        R_meas = R_copper + alpha*N*N^T + residual
+    Small residual (few %% of the flux term) => the measurement is
+    consistent; the balanced reduction of R_meas should then approach the
+    1D balanced value as the adaptive solve tightens (it is an
+    ill-conditioned difference of large numbers - use PerError <= 0.2).
+    Works at any winding count; with two secondaries the reduction uses
+    the balanced current vector (default: the two secondaries sharing the
+    ampere-turns), so state the load split you actually intend.
+    """
+    ws = plan.windings
+    if len(ws) < 2:
+        raise ValueError("decompose_q3d_acr(): at least two windings")
+    Q = np.asarray(R_meas_mohm, dtype=float)
+    k = len(ws)
+    if Q.shape != (k, k):
+        raise ValueError("decompose_q3d_acr(): expected a %dx%d matrix "
+                         "for %d windings, got %s"
+                         % (k, k, k, "x".join(str(v) for v in Q.shape)))
+    orm = ac_open_r_matrix(d, plan, stack, f_hz, temp_C, core=core)
+    Rcu = np.array(orm["R_ohm"]) * 1e3
+    N = np.array([float(w.turns) for w in ws])
+    NN = np.outer(N, N)
+    Dm = Q - Rcu
+    alpha = float(np.sum(Dm * NN) / np.sum(NN * NN))
+    fit = alpha * NN
+    c = balance_vector(plan, winding_currents)
+    bal = lambda M: float(c @ np.asarray(M) @ c)
+    return {"names": tuple(w.name for w in ws),
+            "alpha_mohm_per_turn2": alpha, "flux_term_mohm": fit,
+            "residual_mohm": Dm - fit, "copper_implied_mohm": Q - fit,
+            "copper_1d_mohm": Rcu, "balanced_measured_mohm": bal(Q),
+            "balanced_1d_mohm": bal(Rcu), "balance_vector": c,
+            "n": (N[0] / N[1]) if k == 2 else None,
+            "flux_term_cancels": float(abs(c @ N))}
+
+
+def _load_of(I_load_A, name: str) -> float:
+    """Per-secondary load current: a scalar applies to every output, a
+    dict {winding name: amps} sets them individually."""
+    if isinstance(I_load_A, dict):
+        if name not in I_load_A:
+            raise ValueError("I_load_A dict is missing winding '%s'" % name)
+        return float(I_load_A[name])
+    return float(I_load_A)
+
+
+def maxwell_group_names(plan: WindingPlan) -> dict:
+    """Winding-group names used in the Maxwell eddy design.
+
+    One primary -> "pri"; one secondary -> "sec" (the names in the
+    recorded AEDT session, kept so results compare directly with the
+    v6.3 runs). Two of a role -> "pri1"/"pri2", "sec1"/"sec2".
+    """
+    out = {}
+    for role, stem in (("primary", "pri"), ("secondary", "sec")):
+        wl = plan.of_role(role)
+        for i, w in enumerate(wl):
+            out[w.name] = stem if len(wl) == 1 else "%s%d" % (stem, i + 1)
+    return out
+
+
+def maxwell_turns_vars(plan: WindingPlan) -> dict:
+    """Local-variable name carrying each winding's turns in the AEDT
+    design ("N_pri", "N_sec", "N_sec1", ...)."""
+    return {n: "N_" + g for n, g in maxwell_group_names(plan).items()}
+
+
+def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
+                               stack: Stackup, pcb_margin: float = 1.5,
+                               decimate: int = 4, core: CoreDims = None,
+                               gap_mm: float = 0.0, mat: dict = None,
+                               material_grade: str = None,
+                               f_hz: float = 350e3,
+                               I_primary_A: float = 1.0,
+                               drive: str = "voltage",
+                               freq_dep_material: bool = True,
+                               V_in_V: float = 20.0,
+                               I_load_A=5.0,
+                               sweep_start_hz: float = 50e3,
+                               sweep_stop_hz: float = 950e3,
+                               sweep_step_hz: float = 100e3,
+                               t_adh_um: float = 0.0,
+                               pcb_bottom_clearance_mm: float = None,
+                               temp_C: float = 25.0) -> str:
+    """Maxwell 3D EDDY CURRENT build script: the purpose-fit AC-loss
+    validation for a cored transformer (per Ansys guidance, Maxwell -
+    not Q3D - is the recommended tool for transformer analysis).
+
+    Same verified geometry and closed-loop excitation topology as the
+    magnetostatic export (jumper-closed loops with one internal sheet
+    terminal each - the sanctioned method; nothing needs to touch the
+    region wall), transformed to:
+      - Solution type EddyCurrent at f_hz
+      - BALANCED co-excitation baked in for ANY winding count: primary
+        I_primary_A, each secondary I_primary_A*N_pri/N_sectot, so the
+        solved fields are the operating condition - ampere-turn
+        cancellation happens physically, no matrix reduction needed
+        (sum(Ns_i*Is_i) = Np*Ip by construction). With two secondaries
+        that is an EQUAL-PER-TURN split; pass I_load_A as a dict
+        {name: amps} for the voltage-drive prediction to reflect the
+        real per-output loading.
+      - eddy effects enabled on the windings (guarded; ON is the solver
+        default for conductors)
+      - fields-calculator named expressions P_cu_<winding>
+        (volume-integrated OhmicLoss per winding) with the analytic
+        targets in comments
+      - Winding groups ("pri"; "sec" with one secondary, "sec1"/"sec2"
+        with two) driven through coil terminals on
+        the excitation sheets, with turns as local variables so the
+        secondary current stays parametric (I_sec = I_pri*N_pri/N_sec).
+        A Winding group IS matrix-eligible even with IsSolid=True - so
+        this ONE design gives the NxN R/L/CplCoef matrices AND true solid
+        skin/proximity loss. (Only raw sheet AssignCurrent with
+        IsSolid=True is rejected by the matrix setup.) Verified against
+        a recorded AEDT 2024.2 session.
+      - a frequency sweep plus four data-table reports (R, L, CplCoef,
+        per-winding loss), so results populate without hand steps.
+    """
+    import tempfile
+    from pathlib import Path
+
+    ws = plan.windings
+    plan.validate()
+    primaries = plan.of_role("primary")
+    secs = plan.of_role("secondary")
+    wp = primaries[0]
+    if drive not in ("voltage", "current"):
+        raise ValueError("Select voltage or current drive")
+    if drive == "voltage" and len(primaries) > 1:
+        raise ValueError("Voltage drive requires one driven primary. Select current drive for multiple primaries.")
+    values = [f_hz, sweep_start_hz, sweep_stop_hz, sweep_step_hz]
+    values += [V_in_V, *(_load_of(I_load_A, w.name) for w in secs)] if drive == "voltage" else [I_primary_A]
+    if not np.isfinite(values).all() or min(values) <= 0:
+        raise ValueError("Excitation and sweep values must be finite and positive")
+    if sweep_stop_hz < sweep_start_hz:
+        raise ValueError("Sweep stop must equal or exceed the start frequency")
+    grp = maxwell_group_names(plan)
+    core = core or CoreDims()
+    with tempfile.TemporaryDirectory() as scratch:
+        base = Path(scratch) / "base.py"
+        export_maxwell_script(base, d, plan, stack, pcb_margin, decimate,
+                              "planar_xfmr_eddy", core, gap_mm, mat,
+                              material_grade, t_adh_um=t_adh_um, temp_C=temp_C,
+                              pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+        src = base.read_text(encoding="utf-8")
+    src = src.replace(
+        'oProject.InsertDesign("Maxwell 3D", "planar_xfmr_eddy", '
+        '"Magnetostatic", "")',
+        'oProject.InsertDesign("Maxwell 3D", "planar_xfmr_eddy", '
+        '"EddyCurrent", "")')
+
+    # balanced excitation, any winding count
+    ns_tot = sum(w.turns for w in secs)
+    # SIGN CONVENTION (caught by measurement): the terminal sheets are
+    # +X rectangles, but they sit on OPPOSITE sides of the ring - the
+    # CCW tangent at 270 deg is +x while at 90 deg it is -x - so the
+    # geometric references already encode opposite loop circulations.
+    # EQUAL phases therefore give ampere-turn CANCELLATION; a 180 deg
+    # offset gives aiding MMF (measured: +9 mW of fringe-field eddy loss
+    # concentrated in the plate-adjacent outer layers). With the
+    # secondaries BOTH in the top half their tangents agree with each
+    # other, so all groups stay at 0 deg.
+
+    # FREQUENCY-DEPENDENT CORE MATERIAL (recorded AEDT 2024.2 form).
+    # The dataset carries the EFFECTIVE permeability mu_e(f), not the raw
+    # material mu_r(f): our two core halves butt with no modelled gap, so
+    # the ~3.5 um mating gap has to live in the material. At f = 0 this
+    # reproduces the datasheet mu_e exactly, which preserves the
+    # validated L_p agreement (64.94 uH measured vs 65.01 analytic).
+    _act_ok = (mat is not None
+               and material_grade in MATERIAL_LIBRARY
+               and "loss_pts_100C" in mat and "mu" not in (mat or {}).get(
+                   "_json", {}))
+    if freq_dep_material and _act_ok:
+        g = material_grade
+        st = steinmetz_act(g, mat, True)
+        L3 = ["# --- frequency-dependent mu_e(f) + Power Ferrite loss ---",
+              "# mu_e(f) = 1/(1/mu_r(f) + g/l_e), g/l_e = %.4e fitted from"
+              % mating_gap_ratio(mat),
+              "# the datasheet (mu_i, mu_e) pair -> a %.2f um mating gap."
+              % (mating_gap_ratio(mat) * (core.l_e_mm if core is not None
+                                          else 26.6) * 1000.0),
+              "# Steinmetz x/y are MEASURED ACT fits (x = %.3f replaces the"
+              % st["x"],
+              "# 2.5 this toolkit had to assume); cm re-anchored to the"
+              "# material's own 100 C datasheet point.",
+              'oProject.AddDataset(["NAME:$Mu_%s", ["NAME:Coordinates",' % g,
+              '    ["NAME:DimUnits", "", ""],']
+        pts = MATERIAL_LIBRARY[g]["mu"]
+        for k, (f_pt, _mu) in enumerate(pts):
+            L3.append('    ["NAME:Point", %.6g, %.4f]%s'
+                      % (f_pt, mu_e_at(mat, g, f_pt),
+                         "]])" if k == len(pts) - 1 else ","))
+        L3.append('oProject.ChangeProperty(["NAME:AllTabs", '
+                  '["NAME:ProjectVariableTab", ["NAME:PropServers", '
+                  '"ProjectVariables"], ["NAME:NewProps",')
+        for vn, vv in (("Cm_%s" % g, "%.6g" % st["cm"]),
+                       ("x_%s" % g, "%.6g" % st["x"]),
+                       ("y_%s" % g, "%.6g" % st["y"]),
+                       ("density_%s" % g,
+                        "%gkg_per_m3" % st["density_kg_m3"])):
+            L3.append('    ["NAME:$%s", "PropType:=", "VariableProp", '
+                      '"UserDef:=", True, "Value:=", "%s"],' % (vn, vv))
+        L3[-1] = L3[-1][:-1] + "]]])"
+        L3.append("oDefinitionManager = oProject.GetDefinitionManager()")
+        L3.append('oDefinitionManager.EditMaterial("FERRITE_%s", '
+                  '["NAME:FERRITE_%s", "CoordinateSystemType:=", '
+                  '"Cartesian", "BulkOrSurfaceType:=", 1,' % (g, g))
+        L3.append('    ["NAME:PhysicsTypes", "set:=", ["Electromagnetic"]],')
+        L3.append('    "permittivity:=", "1", "permeability:=", '
+                  '"pwl($Mu_%s,Freq)", "conductivity:=", "0",' % g)
+        L3.append('    ["NAME:core_loss_type", "property_type:=", '
+                  '"ChoiceProperty", "Choice:=", "Power Ferrite"],')
+        L3.append('    "core_loss_cm:=", "$Cm_%s", "core_loss_x:=", '
+                  '"$x_%s", "core_loss_y:=", "$y_%s", '
+                  '"core_loss_kdc:=", "0", "mass_density:=", '
+                  '"$density_%s", "core_loss_equiv_cut_depth:=", '
+                  '"0.001meter"])' % (g, g, g, g))
+        L3.append("")
+        i_am = src.index("oDefinitionManager.AddMaterial([\"NAME:FERRITE_")
+        i_ae = src.index("\n", src.index('"conductivity:="', i_am)) + 1
+        src = src[:i_ae] + "\n".join(L3) + src[i_ae:]
+
+    # JSON-MATERIAL CORE LOSS (Ferroxcube piecewise or generic
+    # Steinmetz).  The frequency-dependent-mu_e path above only fires
+    # for ACT materials in the in-code MATERIAL_LIBRARY; a material that
+    # lives in the JSON library (e.g. 3C95) would otherwise reach the
+    # solver with NO Power-Ferrite coefficients at all - the bug this
+    # block fixes.  Maxwell's Power Ferrite model takes a SINGLE cm/x/y,
+    # so we emit the band covering the solve frequency and FOLD THE
+    # TEMPERATURE FACTOR into cm at the solution temperature (Maxwell
+    # has no T term).  B is in tesla, f in Hz - the Ferroxcube form's
+    # native units, so cm/x/y drop straight in.
+    _emit_json_loss = (mat is not None and material_grade
+                       and (mat.get("core_loss") or mat.get("loss_reference_points"))
+                       and not (freq_dep_material and _act_ok))
+    core_loss_enabled = bool(freq_dep_material and _act_ok)
+    if _emit_json_loss:
+        try:
+            fit = steinmetz_fit(mat, f_hz, temp_C)
+        except ValueError:
+            fit = None
+        cmxy = None
+        if fit is not None:
+            # Convert the model's anchor (kW/m³, Hz, mT) to the
+            # Power Ferrite convention (W/m³, Hz, T).
+            cm = (fit["Pv_ref_kW_m3"] * 1e3
+                  / (fit["f_ref_hz"] ** fit["alpha"]
+                     * (fit["B_ref_mT"] / 1e3) ** fit["beta"]))
+            cmxy = (cm, fit["alpha"], fit["beta"],
+                    fit.get("out_of_range", False) or fit.get("T_out_of_range", False),
+                    fit["source"])
+            core_loss_enabled = True
+        dens = mat.get("density_kg_m3") or 4800.0
+        # recompute the FEA permeability/conductivity the magnetostatic
+        # builder used (they are local to that function; EditMaterial
+        # must re-state them or they revert to defaults).
+        _cond = (1.0 / mat["rho_ohm_m"]) if mat.get("rho_ohm_m") else \
+            (mat.get("bulk_conductivity_S_m") or 0.0)
+        _mu_fea = (mat["mu_i"] if mat.get("A_L_model") == "mu_i_chain"
+                   else mat.get("mu_e", 1))
+        g = material_grade.replace(" ", "_")
+        L4 = ["# --- Power Ferrite core loss from the JSON material ---"]
+        if cmxy is None:
+            L4.append("# NOTE: material '%s' has no usable loss model; "
+                      "core loss left UNSET." % material_grade)
+        else:
+            cm, xx, yy, oor, note = cmxy
+            L4.append("# %s" % note)
+            if oor:
+                L4.append("# *** WARNING: %.0f kHz / %.0f C is outside the "
+                          "material's tabulated range - extrapolated. ***"
+                          % (f_hz / 1e3, temp_C))
+            L4.append("# Pv[W/m3] = cm*f[Hz]^x*B[T]^y ; cm=%.6g x=%.4f "
+                      "y=%.4f, mass_density=%.0f kg/m3" % (cm, xx, yy, dens))
+            L4.append("oDefinitionManager = oProject.GetDefinitionManager()")
+            # EditMaterial REPLACES the property set - any omitted
+            # property reverts to its default (mu_r -> 1, sigma -> 0),
+            # which silently wiped the core out of the model in v6.12.
+            # Re-state permeability and conductivity here so only core
+            # loss is ADDED.
+            L4.append('oDefinitionManager.EditMaterial("FERRITE_%s", '
+                      '["NAME:FERRITE_%s", "CoordinateSystemType:=", '
+                      '"Cartesian", "BulkOrSurfaceType:=", 1,' % (g, g))
+            L4.append('    ["NAME:PhysicsTypes", "set:=", '
+                      '["Electromagnetic"]],')
+            L4.append('    "permittivity:=", "1", "permeability:=", "%d", '
+                      '"conductivity:=", "%.6g",' % (_mu_fea, _cond))
+            L4.append('    ["NAME:core_loss_type", "property_type:=", '
+                      '"ChoiceProperty", "Choice:=", "Power Ferrite"],')
+            L4.append('    "core_loss_cm:=", "%.6g", "core_loss_x:=", '
+                      '"%.6f", "core_loss_y:=", "%.6f", '
+                      '"core_loss_kdc:=", "0", "mass_density:=", '
+                      '"%gkg_per_m3", "core_loss_equiv_cut_depth:=", '
+                      '"0.001meter"])' % (cm, xx, yy, dens))
+            L4.append("# Power Ferrite loss uses this coefficient set across the sweep.")
+        L4.append("")
+        i_am = src.index('oDefinitionManager.AddMaterial(["NAME:FERRITE_')
+        i_ae = src.index("\n", src.index('"conductivity:="', i_am)) + 1
+        src = src[:i_ae] + "\n".join(L4) + src[i_ae:]
+
+    # WINDING-BASED EXCITATION (from a recorded AEDT 2024.2 session):
+    # a Winding group driven through coil terminals IS matrix-eligible
+    # even with IsSolid=True, so ONE design yields both the R/L/k matrix
+    # and true solid-conductor skin/proximity loss. (It is raw sheet
+    # AssignCurrent with IsSolid=True that the matrix setup rejects.)
+    L2 = []
+    a = L2.append
+    tv_name = maxwell_turns_vars(plan)
+    a("# --- winding-based excitation: matrix-eligible AND solid ---")
+    a('oModule = oDesign.GetModule("BoundarySetup")')
+    for primary in primaries:
+        a('oModule.AssignWindingGroup(["NAME:%s", "Type:=", "Current", '
+          '"IsSolid:=", True, "Current:=", "%gA", "Resistance:=", "0ohm", '
+          '"Inductance:=", "0nH", "Voltage:=", "0mV", '
+          '"ParallelBranchesNum:=", "1", "Phase:=", "0deg"])'
+          % (grp[primary.name], I_primary_A))
+    a("# turns as local variables: the secondary currents stay")
+    a("# parametric, so ampere-turn balance survives a turns edit")
+    props = []
+    for w_ in ws:
+        props.append('["NAME:%s", "PropType:=", "VariableProp", '
+                     '"UserDef:=", True, "Value:=", "%d"]'
+                     % (tv_name[w_.name], w_.turns))
+    if len(secs) > 1:
+        props.append('["NAME:N_sectot", "PropType:=", "VariableProp", '
+                     '"UserDef:=", True, "Value:=", "%s"]'
+                     % "+".join(tv_name[w_.name] for w_ in secs))
+    a('oDesign.ChangeProperty(["NAME:AllTabs", '
+      '["NAME:LocalVariableTab", ["NAME:PropServers", '
+      '"LocalVariables"], ["NAME:NewProps", %s]]])' % ", ".join(props))
+    # BALANCED split: every secondary carries the same current PER
+    # TURN, I_pri*N_pri/N_sectot, so sum(Ns_i*Is_i) = Np*Ip exactly.
+    sect = "N_sectot" if len(secs) > 1 else (tv_name[secs[0].name] if secs else None)
+    np_expr = "(" + "+".join(tv_name[p.name] for p in primaries) + ")"
+    if len(secs) > 1:
+        a("# BALANCED SPLIT: each secondary carries the SAME current,")
+        a("# I_pri*N_pri/(sum of secondary turns), so the ampere-turn")
+        a("# sum cancels the primary exactly. That is an equal-per-")
+        a("# turn assumption, NOT the real load split - edit the")
+        a("# per-winding Current (or use the voltage drive below) if")
+        a("# your outputs are loaded unevenly.")
+    for w_ in secs:
+        a('oModule.AssignWindingGroup(["NAME:%s", "Type:=", "Current", '
+          '"IsSolid:=", True, "Current:=", "%gA*%s/%s", '
+          '"Resistance:=", "0ohm", "Inductance:=", "0nH", "Voltage:=", '
+          '"0mV", "ParallelBranchesNum:=", "1", "Phase:=", "0deg"])'
+          % (grp[w_.name], I_primary_A, np_expr, sect))
+    a("# EQUAL phase = ampere-turn CANCELLATION: the primary terminal")
+    a("# sheet sits opposite the secondaries on the ring, so the +X")
+    a("# references already encode opposite loop circulations")
+    a("# (180deg would AID - measured +9 mW of fringe eddy loss).")
+    for w_ in ws:
+        a('oModule.DeleteBoundaries(["Cur_%s"])' % w_.name)
+    for w_ in ws:
+        a('oModule.AssignCoilTerminal(["NAME:%sT", "Objects:=", '
+          '["ISECT_%s"], "Conductor number:=", "1", '
+          '"Point out of terminal:=", False])' % (grp[w_.name], w_.name))
+    for w_ in ws:
+        a('oModule.AddWindingTerminals("%s", ["%sT"])'
+          % (grp[w_.name], grp[w_.name]))
+    if drive == "voltage":
+        a("")
+        a("# VOLTAGE DRIVE (recorded form): the primary is a voltage")
+        a("# source at the square wave's fundamental amplitude and")
+        a("# each secondary is a shorted winding through its own")
+        a("# R_load, so ALL currents are solved, not imposed - the")
+        a("# magnetizing mismatch (I_pri/I_sec departs from Ns/Np by")
+        a("# ~0.1%) appears by itself, and so does the real load")
+        a("# split between the outputs. R_load is parametric.")
+        vprops = ['["NAME:V_in", "PropType:=", "VariableProp", '
+                  '"UserDef:=", True, "Value:=", "%gV"]' % V_in_V]
+        for w_ in secs:
+            sfx = "" if len(secs) == 1 else grp[w_.name][3:]
+            vprops.append(
+                '["NAME:I_load%s", "PropType:=", "VariableProp", '
+                '"UserDef:=", True, "Value:=", "%gA"]'
+                % (sfx, _load_of(I_load_A, w_.name)))
+            vprops.append(
+                '["NAME:R_load%s", "PropType:=", "VariableProp", '
+                '"UserDef:=", True, "Value:=", '
+                '"V_in*(%s/%s)/I_load%s"]'
+                % (sfx, tv_name[w_.name], tv_name[wp.name], sfx))
+        a('oDesign.ChangeProperty(["NAME:AllTabs", '
+          '["NAME:LocalVariableTab", ["NAME:PropServers", '
+          '"LocalVariables"], ["NAME:NewProps", %s]]])'
+          % ", ".join(vprops))
+        a('oModule.EditWindingGroup("%s", ["NAME:%s", "Type:=", '
+          '"Voltage", "IsSolid:=", True, "Current:=", "0A", '
+          '"Resistance:=", "0ohm", "Inductance:=", "0nH", '
+          '"Voltage:=", "V_in", "ParallelBranchesNum:=", "1", '
+          '"Phase:=", "0deg"])' % (grp[wp.name], grp[wp.name]))
+        for w_ in secs:
+            sfx = "" if len(secs) == 1 else grp[w_.name][3:]
+            a('oModule.EditWindingGroup("%s", ["NAME:%s", "Type:=", '
+              '"Voltage", "IsSolid:=", True, "Current:=", "0", '
+              '"Resistance:=", "R_load%s", "Inductance:=", "0nH", '
+              '"Voltage:=", "0mV", "ParallelBranchesNum:=", "1", '
+              '"Phase:=", "0deg"])'
+              % (grp[w_.name], grp[w_.name], sfx))
+    a("")
+    i_p = src.index('oParam = oDesign.GetModule('
+                    '"MaxwellParameterSetup")')
+    src = src[:i_p] + "\n".join(L2) + src[i_p:]
+    i_am = src.index("oParam.AssignMatrix(")
+    i_ae = src.index("\n", i_am)
+    entries = ", ".join('["NAME:MatrixEntry", "Source:=", "%s"]'
+                        % grp[w_.name] for w_ in ws)
+    src = (src[:i_am]
+           + 'oParam.AssignMatrix(["NAME:Matrix1", '
+             '["NAME:MatrixEntry", %s]])' % entries
+           + src[i_ae:])
+    # setup: EddyCurrent at f_hz (replace the magnetostatic setup line)
+    i0 = src.index('oAnalysis.InsertSetup("Magnetostatic"')
+    i1 = src.index("\n", i0)
+    setup = ('oAnalysis.InsertSetup("EddyCurrent", ["NAME:Setup1", '
+             '"Enabled:=", True, "MaximumPasses:=", 15, '
+             '"MinimumPasses:=", 5, "MinimumConvergedPasses:=", 2, '
+             '"PercentRefinement:=", 30, "SolveFieldOnly:=", False, '
+             '"PercentError:=", 0.5, "Frequency:=", "%gHz", '
+             '"HasSweepSetup:=", False, "UseHighOrderShapeFunc:=", '
+             'False])' % f_hz)
+    tail = []
+    w = tail.append
+    objs_on = [wd.name for wd in ws]
+    objs_off = ["PCB"] + (["CORE_BOT", "CORE_TOP"] if core is not None
+                          else []) + ["Region"]
+    w("# eddy effects + displacement current, explicit for every object")
+    w("# (exactly as recorded: windings ON, dielectric/core/region OFF)")
+    w('oModule = oDesign.GetModule("BoundarySetup")')
+    w("try:")
+    w('    oModule.SetEddyEffect(["NAME:Eddy Effect Setting",')
+    w('        ["NAME:EddyEffectVector",')
+    ee = ['         ["NAME:Data", "Object Name:=", "%s", '
+          '"Eddy Effect:=", %s, "Displacement Current:=", %s]'
+          % (nm, flag, flag)
+          for nm, flag in ([(n, "True") for n in objs_on]
+                           + [(n, "False") for n in objs_off])]
+    w(",\n".join(ee) + "]])")
+    w("except Exception:")
+    w("    pass")
+    if core is not None:
+        _cl = core_loss_enabled
+        w("# core loss %s: %s"
+          % ("ENABLED" if _cl else "off",
+             "Power Ferrite coefficients are defined above, so the "
+             "CoreLoss report is meaningful" if _cl else
+             "Steinmetz owns core loss analytically"))
+        w("try:")
+        w('    oModule.SetCoreLoss(["CORE_BOT", "CORE_TOP"], %s)' % _cl)
+        w("except Exception:")
+        w("    pass")
+    w("# full setup edit incl. the frequency sweep (recorded form)")
+    w('oAnalysis.EditSetup("Setup1", ["NAME:Setup1", "Enabled:=", True, '
+      '["NAME:MeshLink", "ImportMesh:=", False], "MaximumPasses:=", 15, '
+      '"MinimumPasses:=", 5, "MinimumConvergedPasses:=", 2, '
+      '"PercentRefinement:=", 30, "SolveFieldOnly:=", False, '
+      '"PercentError:=", 0.5, "SolveMatrixAtLast:=", True, '
+      '"UseNonLinearIterNum:=", False, "UseCacheFor:=", ["Pass"], '
+      '"UseIterativeSolver:=", False, "RelativeResidual:=", 1E-05, '
+      '"NonLinearResidual:=", 0.0001, "RelaxationFactor:=", 1, '
+      '"SmoothBHCurve:=", False, "Frequency:=", "%gHz", '
+      '"HasSweepSetup:=", True, ["NAME:SweepRanges", ["NAME:Subrange", '
+      '"RangeType:=", "LinearStep", "RangeStart:=", "%gHz", '
+      '"RangeEnd:=", "%gHz", "RangeStep:=", "%gHz"]], '
+      '"SaveAllFields:=", True, "UseHighOrderShapeFunc:=", False, '
+      '"ImportMeshForMuLink:=", False, "LossAdaptiveCtrl:=", "0.5", '
+      '"UseMuLink:=", False])'
+      % (f_hz, sweep_start_hz, sweep_stop_hz, sweep_step_hz))
+    if len(primaries) == 1 and secs:
+        Rt = turn_dcr_fdm(d, stack.cu_weight, temp_C)
+        ac = ac_resistance(d, plan, stack, f_hz, temp_C, core=core, R_turn_dc=Rt)
+        # balanced per-winding currents at the stated primary drive
+        Ibal = {wp.name: I_primary_A}
+        for w_ in secs:
+            Ibal[w_.name] = I_primary_A * wp.turns / ns_tot
+        Pw = {n_: Ibal[n_] ** 2 * ac["windings"][n_]["R_ac"]
+              for n_ in Ibal}
+        # jumper loss adder: the named expressions integrate over the
+        # UNITED winding objects, so each includes its jumper's copper
+        # (l = 2 radial stubs + arc at R_j; skin-limited at f_hz)
+        _, viasE, metaE = assemble_stack3d(d, plan, stack)
+        RvE = metaE["via_ring_r"]
+        rcE = metaE["via_cyl_r"]
+        RjE = RvE                     # strip centred on the via ring
+        w_jE, h_jE = 2.0 * rcE, 0.32                 # mm
+        deltaE = skin_depth_mm(f_hz, temp_C)           # mm
+        A_geo = w_jE * h_jE
+        core_ins = max(w_jE - 2 * deltaE, 0) * max(h_jE - 2 * deltaE, 0)
+        A_eff = A_geo - core_ins                     # mm^2
+        theta_vE = via_pitch_deg(d)
+        jmp = {}
+        A_pin = np.pi * rcE**2 - np.pi * max(rcE - deltaE, 0.0)**2
+        a_extE = np.degrees(np.arcsin(rcE / RvE))
+        for wd_ in ws:
+            span = np.radians(2 * wd_.turns * theta_vE + 2 * a_extE)
+            l_j = RjE * span          # single arc, no radial stubs
+            jmp[wd_.name] = (_rho_cu(temp_C) * l_j / A_eff
+                             + 2 * _rho_cu(temp_C) * 1.0 / A_pin)  # + 2 pins
+        Pj = {n_: Ibal[n_] ** 2 * jmp[n_] for n_ in Ibal}
+        w("# REGION AXES (v6.5): "
+          + ",  ".join("%s = %.2f deg" % (n_, metaE["axes_deg"][n_])
+                       for n_ in sorted(metaE["axes_deg"])))
+        _ai = metaE["axis_info"].get("secondary", {})
+        if _ai.get("reason"):
+            w("#   axis note: " + _ai["reason"])
+        if metaE.get("via_clearance_mm") is not None:
+            w("#   worst foreign-via-to-copper clearance %.3f mm"
+              % metaE["via_clearance_mm"])
+        for wd_ in ws:
+            cr = ac["windings"][wd_.name].get("circulating_risk")
+            if wd_.parallel > 1 and cr:
+                w("# PARALLEL-BRANCH WARNING (%s, %dT x %dp): %s"
+                  % (wd_.name, wd_.turns, wd_.parallel, cr))
+                w("# The equal-split analytic targets below are therefore")
+                w("# OPTIMISTIC for this winding - the measured")
+                w("# PerWindingSolidLoss will include the circulating")
+                w("# component. That excess is real and is exactly what")
+                w("# this solve exists to quantify.")
+        w("# per-winding copper loss as fields-calculator named")
+        w("# expressions; after Analyze read them via Fields Calculator")
+        w("# or a data-table report.")
+        w("# CONVENTION: Maxwell phasor magnitudes are PEAK, and eddy")
+        w("# loss is time-averaged (P = 0.5*Int(J.J*/sigma)), so every")
+        w("# measured value is HALF of the I_rms-based figure. The")
+        w("# targets below are I_rms-based; DIVIDE THEM BY 2 to compare")
+        w("# with the expressions, or drive %.4gA for rms-equivalent."
+          % (I_primary_A * 2**0.5))
+        if drive == "voltage" and mat is not None:
+            cpE = coupling(d, plan, stack,
+                           A_L_nH=resolve_A_L_nH(mat, core or CoreDims(),
+                                                 gap_mm, t_adh_um),
+                           gap_mm=0.0, core=core)
+            wE = 2.0 * np.pi * f_hz
+            f3d = acr_3d_factor_at(f_hz, d, plan, stack, core=core)
+            rw = {n_: ac["windings"][n_]["R_ac"] * f3d + jmp[n_]
+                  for n_ in Ibal}
+            # T-model: series primary leakage, magnetizing shunt, one
+            # reflected branch per output. With ONE secondary the star
+            # legs are the v6.3 half/half split and this reduces to the
+            # v6.3 lumped form (all leakage in series) when we collapse
+            # it - which is what the single-output branch below does, so
+            # the validated 2-winding numbers are unchanged.
+            lstar = cpE["star"]["l_H"]
+            single = (len(secs) == 1)
+            l_p = cpE["L_lk_H"] if single else lstar[wp.name]
+            ZmE = 1j * wE * cpE["L_p_H"]
+            Zbr, R_loadE = {}, {}
+            for w_ in secs:
+                n_i = wp.turns / w_.turns
+                R_loadE[w_.name] = (V_in_V * (w_.turns / wp.turns)
+                                    / _load_of(I_load_A, w_.name))
+                l_s = 0.0 if single else lstar[w_.name]
+                Zbr[w_.name] = n_i ** 2 * (1j * wE * l_s + rw[w_.name]
+                                           + R_loadE[w_.name])
+            ZrefE = 1.0 / sum(1.0 / Zbr[n_] for n_ in Zbr)
+            ZparE = ZmE * ZrefE / (ZmE + ZrefE)
+            IpE = V_in_V / (rw[wp.name] + 1j * wE * l_p + ZparE)
+            VparE = IpE * ZparE
+            IsE = {w_.name: (VparE / Zbr[w_.name]) * (wp.turns / w_.turns)
+                   for w_ in secs}
+            w("# VOLTAGE DRIVE: V_in = %g V pk" % V_in_V)
+            for w_ in secs:
+                w("#   %s: I_load = %g A pk -> R_load = %.3f ohm"
+                  % (w_.name, _load_of(I_load_A, w_.name),
+                     R_loadE[w_.name]))
+            w("# Currents are SOLVED. Predicted from the %s circuit model"
+              % ("T-model (star leakage legs)" if not single
+                 else "lumped-leakage"))
+            w("# with ER23-based 3D estimate (%.3fx over Dowell):"
+              % f3d)
+            w("#   I_%s ~ %.3f A pk (%.3f A rms)"
+              % (wp.name, abs(IpE), abs(IpE) / 2 ** 0.5))
+            for w_ in secs:
+                w("#   I_%s ~ %.3f A pk (%.3f A rms)"
+                  % (w_.name, abs(IsE[w_.name]),
+                     abs(IsE[w_.name]) / 2 ** 0.5))
+            at_sum = sum(w_.turns * IsE[w_.name] for w_ in secs)
+            w("#   sum(Ns*Is)/(Np*Ip) = %.4f - the shortfall IS the"
+              % abs(at_sum / (wp.turns * IpE)))
+            w("#   magnetizing mismatch (I_mag ~ %.3f A pk)"
+              % abs(IpE * ZparE / ZmE))
+            w("# EXPECT PerWindingSolidLoss (peak convention, already")
+            w("# time-averaged - no further /2):")
+            tot = 0.0
+            for n_ in [wp.name] + [w_.name for w_ in secs]:
+                I_ = abs(IpE) if n_ == wp.name else abs(IsE[n_])
+                Pn = 0.5 * I_ ** 2 * rw[n_]
+                tot += Pn
+                w("#   %s ~ %.1f mW" % (n_, Pn * 1e3))
+            w("#   total ~ %.1f mW" % (tot * 1e3))
+            w("# (loss includes each winding's arc jumper + top pins;")
+            w("#  the lumped R_load dissipates OUTSIDE the field solve)")
+            if d.via_drill_mm is not None:
+                vc = via_current_check(
+                    d, plan, stack,
+                    dict([(wp.name, abs(IpE) / 2 ** 0.5)]
+                         + [(w_.name, abs(IsE[w_.name]) / 2 ** 0.5)
+                            for w_ in secs]))
+                w("# VIA CURRENT CHECK (isolated-via chart, dT=%g C):"
+                  % vc["dT_C"])
+                w("#   chart rating %.2f A/barrel (A=%.4f mm2)"
+                  % (vc["I_chart_A"], vc["A_barrel_mm2"]))
+                for wd_ in [wp] + secs:
+                    r_ = vc["windings"][wd_.name]
+                    w("#   %s: %.2f A/barrel (J=%.0f A/mm2) margin "
+                      "%.2fx -> %s"
+                      % (wd_.name, r_["I_per_barrel_A"], r_["J_A_mm2"],
+                         r_["margin"],
+                         "PASS" if r_["ok"] else "REVIEW FLAG"))
+        else:
+            w("# ANALYTIC TARGETS at %gA_rms primary (winding copper "
+              "only), balanced equal-per-turn secondary split:"
+              % I_primary_A)
+            w("#   " + "   ".join("P_cu_%s ~ %.2f mW" % (n_, Pw[n_] * 1e3)
+                                  for n_ in Pw)
+              + "   total ~ %.2f mW" % (sum(Pw.values()) * 1e3))
+            w("# MEASURED expressions ALSO include each jumper's "
+              "skin-limited")
+            w("# loss (A_eff %.3f mm2), so expect:" % A_eff)
+            for n_ in Pw:
+                w("#   P_cu_%s ~ %.2f + %.2f = %.2f mW"
+                  % (n_, Pw[n_] * 1e3, Pj[n_] * 1e3,
+                     (Pw[n_] + Pj[n_]) * 1e3))
+            w("# => EXPECT THE EXPRESSIONS TO READ (peak convention, /2):")
+            for n_ in Pw:
+                w("#   P_cu_%s ~ %.2f mW" % (n_, (Pw[n_] + Pj[n_]) * 5e2))
+            w("# NOTE: a measured excess of ~20-30% over these targets")
+            w("# at switching frequency is GENUINE 3D loss (via-entry")
+            w("# and slit-tip crowding, edge effects) not captured by")
+            w("# the 1D Dowell targets - validated by a 1 kHz solve")
+            w("# matching the DC floor to <1%. See acr_3d_factor_at().")
+    w("try:")
+    w('    oFields = oDesign.GetModule("FieldsReporter")')
+    for wd in ws:
+        w('    oFields.EnterQty("OhmicLoss")')
+        w('    oFields.EnterVol("%s")' % wd.name)
+        w('    oFields.CalcOp("Integrate")')
+        w('    oFields.AddNamedExpression("P_cu_%s", "Fields")'
+          % wd.name)
+    w("except Exception:")
+    w("    pass")
+    if ws:
+        w("")
+        w("# data-table reports (recorded form): R/L/CplCoef matrices and")
+        w("# per-winding loss vs frequency. After Analyze these populate")
+        w("# directly - no Fields Calculator needed.")
+        w('oReport = oDesign.GetModule("ReportSetup")')
+        gl = [grp[w_.name] for w_ in ws]
+        cells = lambda q: ["%s(%s,%s)" % (q, a_, b_)
+                           for a_ in gl for b_ in gl]
+        sweep_vars = "".join(
+            '"%s:=", ["Nominal"], ' % v
+            for v in sorted(set(maxwell_turns_vars(plan).values())))
+        for title, quants in (
+                ("Table 1", cells("R")),
+                ("L Table 1", cells("L")),
+                ("Coupling Coeff Table 1", cells("CplCoef")),
+                ("Loss Table 1",
+                 (["CoreLoss"] if core_loss_enabled else [])
+                 + ["PerWindingSolidLoss(%s)" % g_ for g_ in gl]
+                 + ["SolidLoss"])):
+            w("try:")
+            w('    oReport.CreateReport("%s", "EddyCurrent", '
+              '"Data Table", "Setup1 : LastAdaptive", '
+              '["Context:=", "Matrix1", "Domain:=", "Sweep"], '
+              '["Freq:=", ["All"], %s], '
+              '["X Component:=", "Freq", "Y Component:=", [%s]])'
+              % (title, sweep_vars.rstrip(", "),
+                 ", ".join('"%s"' % q for q in quants)))
+            w("except Exception:")
+            w("    pass")
+    if len(ws) >= 2:
+        w("")
+        w("# field plots (recorded form): |J| on the WINDINGS only and")
+        w("# |B| on the CORES only. Restricting the object list is what")
+        w("# makes the colour scale usable - including PCB/Region drags")
+        w("# the log scale across ~29 decades (their loss is ~0), every")
+        w("# conductor saturates into the top band, and only the")
+        w("# externally visible copper (vias, pins, jumpers) appears to")
+        w("# glow while the buried coil layers are hidden from view.")
+        w('oFields = oDesign.GetModule("FieldsReporter")')
+        _iv = "Freq='%gkHz' Phase='0deg'" % (f_hz / 1e3)
+        plots = [("Mag_J1", "Mag_J", "J", [wd.name for wd in ws])]
+        if core is not None:
+            plots.append(("Mag_B1", "Mag_B", "B",
+                          ["CORE_BOT", "CORE_TOP"]))
+        for pname, qty, folder, objs in plots:
+            w("try:")
+            w('    oFields.CreateFieldPlot(["NAME:%s", "SolutionName:=", '
+              '"Setup1 : LastAdaptive", "UserSpecifyName:=", 0, '
+              '"UserSpecifyFolder:=", 0, "QuantityName:=", "%s", '
+              '"PlotFolder:=", "%s", "StreamlinePlot:=", False, '
+              '"AdjacentSidePlot:=", False, "FullModelPlot:=", False, '
+              '"IntrinsicVar:=", "%s", "PlotGeomInfo:=", [1, "Volume", '
+              '"ObjList", %d, %s], "FilterBoxes:=", [0],'
+              % (pname, qty, folder, _iv, len(objs),
+                 ", ".join('"%s"' % o for o in objs)))
+            w('        ["NAME:PlotOnVolumeSettings", "PlotIsoSurface:=", '
+              'True, "PointSize:=", 1, "Refinement:=", 0, '
+              '"CloudSpacing:=", 0.5, "CloudMinSpacing:=", -1, '
+              '"CloudMaxSpacing:=", -1, "ShadingType:=", 0, '
+              '"IsoMapTransparency:=", True, "IsoTransparency:=", 0.9, '
+              '"IsoTransScaleThreshold:=", 0.2,')
+            w('         ["NAME:Arrow3DSpacingSettings", '
+              '"ArrowUniform:=", True, "ArrowSpacing:=", 0, '
+              '"MinArrowSpacing:=", 0, "MaxArrowSpacing:=", 0]],')
+            w('        "EnableGaussianSmoothing:=", False, '
+              '"SurfaceOnly:=", False], "Field")')
+            w("except Exception:")
+            w("    pass")
+    src = src[:i0] + setup + "\n" + "\n".join(tail) + src[i1:]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src)
+    return path
+
+
+# Empirical 3D calibration: Maxwell 3D eddy sweep, 2026-07-28, hardware
+# config (ER23/3.6/13 + 3F35, 9L full interleave 5T/4T, 2 oz, 0.2 mm
+# polyimide, via_area 1.6). Winding-only 3D resistance after removing the
+# modeled test leads; matrix-vs-field-integral self-consistency was 0.00%
+# at all seven points. Excess over 1D Dowell fits ~f^0.33 (sub-sqrt(f):
+# saturating slit/tab crowding + edge effects).
+MAXWELL_EDDY_CAL_2026_07 = {
+    "f_hz":      [150e3, 250e3, 350e3, 450e3, 550e3, 650e3, 750e3],
+    "R3d_P1_mohm": [16.38, 17.08, 17.52, 17.85, 18.12, 18.35, 18.56],
+    "R3d_S1_mohm": [12.48, 12.93, 13.22, 13.43, 13.61, 13.75, 13.88],
+}
+
+
+def acr_3d_factor_at(f_hz: float, d: Derived = None,
+                     plan: WindingPlan = None,
+                     stack: Stackup = None, core: CoreDims = None) -> float:
+    """Loss-weighted 3D/1D copper factor from the Maxwell calibration
+    sweep, interpolated in frequency (clamped to 150-750 kHz). With the
+    geometry arguments supplied, the 1D reference is recomputed for that
+    stack; without them, the calibration config's own 1D values are used.
+    At 350 kHz this returns ~1.25 - the operating_point() suggestion.
+    """
+    cal = MAXWELL_EDDY_CAL_2026_07
+    f = min(max(f_hz, cal["f_hz"][0]), cal["f_hz"][-1])
+    r3p = np.interp(f, cal["f_hz"], cal["R3d_P1_mohm"])
+    r3s = np.interp(f, cal["f_hz"], cal["R3d_S1_mohm"])
+    # Per-winding RATIOS transfer between designs; ABSOLUTE resistances
+    # do not (a 2T x 3p secondary is 1.8 mohm, not 13 mohm). Compute the
+    # calibration config's own per-winding 3D/1D ratios, then weight
+    # them by the TARGET design's 1D loss split. (v6 fix: the previous
+    # absolute-transfer formula inflated the factor ~4x for designs
+    # whose winding resistances differ from the calibration config.)
+    d_cal = derive(CoreDims(), Margins(via_area_dia=1.6,
+                                       via_drill_mm=None))
+    plan_cal = WindingPlan("transformer",
+                           [Winding("P1", "primary", 5),
+                            Winding("S1", "secondary", 4)])
+    st_cal = Stackup(["P1", "S1"] * 4 + ["P1"], "2 oz", 0.2, er=3.4,
+                     tan_d=0.0, diel_name="Polyimide")
+    ac_cal = ac_resistance(d_cal, plan_cal, st_cal, f)
+    ratio_p = r3p / (ac_cal["windings"]["P1"]["R_ac"] * 1e3)
+    ratio_s = r3s / (ac_cal["windings"]["S1"]["R_ac"] * 1e3)
+    if all(arg is None for arg in (d, plan, stack)):
+        ac, plan = ac_cal, plan_cal
+    elif any(arg is None for arg in (d, plan, stack)):
+        raise ValueError("supply geometry, winding plan and stack together")
+    else:
+        if plan.kind != "transformer":
+            raise ValueError("the 3-D calibration requires a transformer")
+        ac = ac_resistance(d, plan, stack, f, core=core)
+    # Transfer the two measured role factors using the complete target
+    # transformer's default balanced loss split, irrespective of name/order.
+    losses = {w.name: ac["windings"][w.name]["P_cu_W"] for w in plan.windings}
+    return sum(losses[w.name] * (ratio_p if w.role == "primary" else ratio_s)
+               for w in plan.windings) / sum(losses.values())
+
+
+CORE_LIBRARY_ER_PLANAR = {
+    # From the Ansys Electronic Transformer ACT core database (MIT,
+    # beliaev-maksim/ansys-electronic-transformer-act). Index order
+    # decoded against our ER23/3.6/13 entry, which matches exactly:
+    #   (a_nom, dout_nom, din_nom, half_h_nom, plate_nom, bd_nom)
+    # Only LOW-PROFILE (planar) ER shapes are kept - the tall
+    # wound-type ER sizes in the source file are excluded because our
+    # geometry engine builds planar ring windings.
+    # A_e/l_e/V_e are NOT in the source file: A_e is computed as
+    # pi/4*din^2 (0.13% against the ER23 datasheet), but l_e and V_e
+    # are datasheet effective quantities and must be supplied to use a
+    # library core for flux or core-loss work.
+    "Ferroxcube|ER11/2.5/6": (11, 8.7, 4.25, 2.45, 1.5, 6),
+    "Ferroxcube|ER18/3.2/10": (18, 15.6, 6.2, 3.15, 1.6, 9.7),
+    "Ferroxcube|ER23/3.6/13": (23.2, 20.2, 8, 3.6, 1.6, 12.5),
+    "Ferroxcube|ER9.5/2.5/5": (9.5, 7.5, 3.5, 2.45, 1.6, 5),
+    "Phillips|ER11": (11, 8.7, 4.25, 2.45, 1.5, 6),
+    "Phillips|ER14.5": (14.5, 11.8, 4.8, 2.95, 1.55, 6.8),
+    "Phillips|ER9.5": (9.5, 7.5, 3.5, 2.45, 1.6, 5),
+    "TDK|ER25/6/15": (25, 21.7, 9.4, 5.5, 3.1, 14.8),
+}
+
+MATERIAL_LIBRARY = {
+    # Same MIT source. Steinmetz is Maxwell's 'Power Ferrite' form:
+    #     Pv [W/m3] = cm * f[Hz]**x * B[T]**y
+    # 'mu' is the MATERIAL relative permeability vs frequency
+    # (mu at f=0 is mu_i), NOT the effective core value - see
+    # mu_e_at() for the mating-gap correction.
+    "3C15": {"cm": 0.535, "x": 1.615, "y": 2.766,
+        "density_kg_m3": 4800, "conductivity_S_m": 1,
+        "mu": [(0, 1800), (98459.7, 1805), (128193, 1810), (164335, 1815),
+            (197984, 1836), (246043, 1880), (296422, 1923.2), (346199,
+            2014.6), (391975, 2086), (450747, 2160), (502486, 2236.5),
+            (596048, 2426), (696140, 2631.2), (752323, 2724.5), (800517,
+            2821.1), (825760, 2921.1), (851799, 2989.7), (892405, 3024.6),
+            (920545, 2989.7), (949572, 2887.4), (994839, 2788.5),
+            (1.05857e+06, 2454.2), (1.21729e+06, 1923.2), (1.37824e+06,
+            1422.1), (1.46653e+06, 1208.8), (1.53644e+06, 1003.8),
+            (1.58489e+06, 904.2), (1.66045e+06, 805.1), (1.7128e+06, 692.3),
+            (1.76681e+06, 602.3), (1.88e+06, 500.2), (2.00043e+06, 405.9),
+            (2.1957e+06, 300.1), (2.60454e+06, 200), (2.94892e+06, 139.5),
+            (3.55273e+06, 90.7), (4.41513e+06, 60.4), (5.6599e+06, 39.8),
+            (7.96386e+06, 24.1), (8.74124e+06, 21.2)]},
+    "3C30": {"cm": 0.867, "x": 1.533, "y": 2.7,
+        "density_kg_m3": 4800, "conductivity_S_m": 0.5,
+        "mu": [(0, 2100), (100000, 2130), (197984, 2180), (296422, 2205),
+            (398107, 2205), (494746, 2179.6), (605372, 2154.4), (800517,
+            2080.5), (994839, 1963), (1.144e+06, 1873.8), (1.27532e+06, 1768),
+            (1.3998e+06, 1629.7), (2.00043e+06, 1011.7), (2.94892e+06, 503.5),
+            (3.78032e+06, 301.8), (6.02248e+06, 115), (9.15794e+06, 50.3),
+            (1.24919e+07, 31)]},
+    "3C34": {"cm": 1.06, "x": 1.5, "y": 2.8,
+        "density_kg_m3": 4800, "conductivity_S_m": 0.2,
+        "mu": [(0, 2100), (98459.7, 2102), (145144, 2104), (201081, 2107),
+            (301059, 2110), (398107, 2114), (487125, 2120), (596048, 2160),
+            (685417, 2245), (800517, 2436.8), (892405, 2583.2), (979515,
+            2770.5), (1.144e+06, 2869.2), (1.33611e+06, 2869.2), (1.46653e+06,
+            2613.5), (1.56048e+06, 2193.9), (1.68642e+06, 1619.8),
+            (1.82253e+06, 1224.1), (1.90941e+06, 893.3), (2.03173e+06, 691),
+            (2.1957e+06, 504.3), (2.30037e+06, 404), (2.48603e+06, 301.8),
+            (2.77138e+06, 200.6), (3.23677e+06, 138.1), (3.78032e+06, 99.6),
+            (4.84611e+06, 59.6), (6.21239e+06, 39.6), (7.25561e+06, 30.6)]},
+    "3C81": {"cm": 2.55, "x": 1.485, "y": 2.51,
+        "density_kg_m3": 4800, "conductivity_S_m": 1,
+        "mu": [(0, 2700), (100000, 2712), (126153, 2732), (159145, 2750.4),
+            (200766, 2848), (295700, 3018.5), (396876, 3200), (500670,
+            3236.7), (602933, 3236.7), (796793, 3089.5), (974517, 2848),
+            (1.32837e+06, 2448.4), (1.62466e+06, 2032.7), (2.01805e+06, 1401),
+            (2.43025e+06, 811.1), (2.75082e+06, 509.4), (3.21164e+06, 305.3),
+            (3.69202e+06, 200.9), (4.95527e+06, 81.1), (5.78538e+06, 50.9),
+            (6.96706e+06, 30.1), (7.88608e+06, 21.3)]},
+    "3C90": {"cm": 0.823, "x": 1.54, "y": 2.69,
+        "density_kg_m3": 4800, "conductivity_S_m": 0.2,
+        "mu": [(0, 2300), (98459.7, 2331.4), (142908, 2358.7), (197984, 2386.3),
+            (296422, 2471.2), (398107, 2529.5), (494746, 2559.1), (596048,
+            2559.1), (696140, 2559.1), (788187, 2529.5), (906366, 2442.6),
+            (979515, 2386.4), (1.09195e+06, 2277.7), (1.27532e+06, 2051),
+            (1.63487e+06, 1480.2), (2.12858e+06, 1007.8), (2.85877e+06,
+            603.6), (4.02248e+06, 303.6), (6.40828e+06, 101.56), (9.30121e+06,
+            40), (1.12057e+07, 25.4)]},
+    "3C91": {"cm": 1.9, "x": 1.5, "y": 2.875,
+        "density_kg_m3": 4800, "conductivity_S_m": 0.2,
+        "mu": [(0, 3000), (100000, 3012.4), (136310, 3047.7), (197681, 3083.4),
+            (300316, 3119.6), (396876, 3230.5), (492975, 3384.6), (593667,
+            3758.7), (651480, 3847.3), (714924, 3984.1), (784547, 3984.1),
+            (874388, 3938), (944792, 3847.3), (1.05298e+06, 3629.6),
+            (1.15553e+06, 3230.5), (1.30795e+06, 2744.4), (1.43533e+06,
+            2251.3), (1.8107e+06, 1031.5), (2.24915e+06, 401.5), (2.66691e+06,
+            201.9), (3.80818e+06, 66.7), (5.69646e+06, 21.3)]},
+    "3C94": {"cm": 2.18, "x": 1.44, "y": 2.725,
+        "density_kg_m3": 4800, "conductivity_S_m": 0.2,
+        "mu": [(0, 2300), (100000, 2392), (134304, 2420), (197984, 2477),
+            (301059, 2565), (398107, 2595), (494746, 2625.3), (596048,
+            2625.3), (696140, 2595), (788187, 2535.3), (878659, 2477),
+            (994839, 2420.1), (1.10903e+06, 2283.4), (1.21729e+06, 2154.4),
+            (1.31553e+06, 1963), (1.48948e+06, 1687.6), (1.7396e+06, 1353),
+            (2.00043e+06, 1097.5), (2.41003e+06, 801.7), (3.13783e+06, 503.5),
+            (4.02248e+06, 305.4), (5.31916e+06, 157.4), (6.40828e+06, 101.1),
+            (1.1381e+07, 25.6)]},
+    "3C96": {"cm": 0.244, "x": 1.6, "y": 2.576,
+        "density_kg_m3": 4800, "conductivity_S_m": 0.2,
+        "mu": [(0, 2000), (96943.1, 2051), (154442, 2075), (238522, 2100),
+            (351615, 2124), (464960, 2148.8), (526439, 2174), (586867,
+            2251.3), (696140, 2386.4), (800517, 2529.5), (892405, 2712.6),
+            (994839, 2842), (1.09195e+06, 2943), (1.21729e+06, 2943),
+            (1.31553e+06, 2842), (1.37824e+06, 2712.6), (1.46653e+06, 2500.2),
+            (1.53644e+06, 2251.3), (1.60969e+06, 2027.2), (1.68642e+06,
+            1605.9), (1.79446e+06, 1242.9), (1.90941e+06, 918.1),
+            (2.00043e+06, 710.5), (2.16188e+06, 512.8), (2.30037e+06, 396.8),
+            (2.48603e+06, 303.6), (2.7287e+06, 234.9), (3.04191e+06, 173.5),
+            (3.498e+06, 119.5), (4.41513e+06, 72.4), (5.48688e+06, 50.5),
+            (7.36912e+06, 30.9)]},
+    "3F3": {"cm": 0.195, "x": 1.561, "y": 2.15,
+        "density_kg_m3": 4750, "conductivity_S_m": 0.5,
+        "mu": [(0, 2000), (98459.7, 2027.2), (197984, 2051), (398107, 2100),
+            (494746, 2124), (596048, 2174), (696140, 2251.3), (788187,
+            2304.4), (892405, 2386.3), (994839, 2500.2), (1.12638e+06,
+            2589.1), (1.25567e+06, 2619.4), (1.37824e+06, 2619.4),
+            (1.53644e+06, 2559.1), (1.7128e+06, 2414.3), (1.82253e+06,
+            2251.3), (1.96962e+06, 2075), (2.16188e+06, 1846.9), (2.37291e+06,
+            1550.8), (2.60454e+06, 1242.9), (2.81474e+06, 1019.6),
+            (3.28741e+06, 603.6), (3.78032e+06, 300), (4.21424e+06, 188.3),
+            (4.6256e+06, 122.3), (4.84611e+06, 100.3), (5.15655e+06, 88.3),
+            (5.40237e+06, 77.7), (5.6599e+06, 70), (6.1167e+06, 60.1),
+            (6.71377e+06, 49.3), (7.96386e+06, 39.5), (9.01688e+06, 34.3),
+            (1.02091e+07, 31.3), (1.1559e+07, 28.8)]},
+    "3F35": {"cm": 0.718, "x": 1.577, "y": 2.744,
+        "density_kg_m3": 4750, "conductivity_S_m": 0.1,
+        "mu": [(0, 1400), (100000, 1417.1), (200766, 1433.5), (305004, 1466.8),
+            (500670, 1501), (693118, 1535.8), (901897, 1553.6), (1.05298e+06,
+            1589.7), (1.22938e+06, 1626.7), (1.41327e+06, 1683.8),
+            (1.62466e+06, 1742.8), (1.78288e+06, 1763), (1.89682e+06, 1763),
+            (2.11403e+06, 1742.8), (2.43025e+06, 1683.8), (2.70854e+06,
+            1608.1), (3.0187e+06, 1466.8), (3.5244e+06, 1307.6), (3.9893e+06,
+            1100.5), (5.11117e+06, 719.3), (6.65074e+06, 404.8), (8.65406e+06,
+            200.8), (1.16151e+07, 100.7), (1.39875e+07, 60.7), (1.51137e+07,
+            50.5), (1.68445e+07, 39.7), (1.9364e+07, 31.9)]},
+    "3F36": {"cm": 6.83, "x": 1.43902, "y": 3.26718,
+        "density_kg_m3": 4750, "conductivity_S_m": 0.08333,
+        "mu": [(0, 1600), (100000, 1617.1), (200766, 1633.5), (305004, 1666.8),
+            (500670, 1701), (693118, 1735.8), (901897, 1753.6), (1.05298e+06,
+            1789.7), (1.22938e+06, 1826.7), (1.41327e+06, 1883.8),
+            (1.62466e+06, 1942.8), (1.78288e+06, 1963), (1.89682e+06, 1963),
+            (2.11403e+06, 1942.8), (2.43025e+06, 1883.8), (2.70854e+06,
+            1808.1), (3.0187e+06, 1666.8), (3.5244e+06, 1507.6), (3.9893e+06,
+            1300.5), (5.11117e+06, 919.3), (6.65074e+06, 604.8), (8.65406e+06,
+            400.8), (1.16151e+07, 300.7), (1.39875e+07, 260.7), (1.51137e+07,
+            250.5), (1.68445e+07, 239.7), (1.9364e+07, 231.9)]},
+    "3F4": {"cm": 2.981, "x": 1.368, "y": 2.1,
+        "density_kg_m3": 4700, "conductivity_S_m": 0.1,
+        "mu": [(0, 900), (98456.2, 911.1), (195227, 921.8), (393183, 932.6),
+            (496531, 943.5), (699189, 954.5), (882970, 977), (1.03161e+06,
+            1000), (1.20526e+06, 1023.5), (1.34394e+06, 1072.2), (1.52206e+06,
+            1110.3), (1.64519e+06, 1149.7), (1.89246e+06, 1176.8),
+            (2.1769e+06, 1176.8), (2.58322e+06, 1149.7), (3.01807e+06,
+            1110.3), (3.41809e+06, 1072.2), (3.81137e+06, 1035.5),
+            (4.31653e+06, 965.7), (4.73888e+06, 890.2), (5.12223e+06, 792.4),
+            (5.45113e+06, 705.4), (6.36875e+06, 509.4), (7.44083e+06, 301.8),
+            (8.29696e+06, 200.9), (9.54398e+06, 132.2), (1.13254e+07, 74.7),
+            (1.34394e+07, 39.9), (1.52206e+07, 27.1), (1.64519e+07, 20.3),
+            (1.80616e+07, 16.4)]},
+    "4F1": {"cm": 15.358, "x": 1.29, "y": 2.181,
+        "density_kg_m3": 4600, "conductivity_S_m": 1e-06,
+        "mu": [(0, 80), (984562, 81.1), (2.01397e+06, 82), (5.04316e+06, 83),
+            (7.10152e+06, 84.9), (8.96815e+06, 86), (1.03161e+07, 87),
+            (1.24335e+07, 89), (1.61979e+07, 92.1), (1.92213e+07, 94.3),
+            (2.2457e+07, 97.7), (2.66487e+07, 101.1), (2.97148e+07, 106),
+            (3.36533e+07, 111), (3.58141e+07, 115), (3.87113e+07, 119),
+            (4.2499e+07, 123.2), (4.73888e+07, 124.7), (5.12223e+07, 124.7),
+            (5.5366e+07, 121.8), (5.8921e+07, 115), (6.27043e+07, 108.4),
+            (6.46861e+07, 100), (6.77768e+07, 90), (7.44083e+07, 70.5),
+            (8.04277e+07, 50.3), (8.96815e+07, 32.7), (1.03161e+08, 20),
+            (1.13254e+08, 14.5), (1.24335e+08, 10.2), (1.45265e+08, 7.1),
+            (1.61979e+08, 5), (1.77828e+08, 4), (2.04555e+08, 3)]},
+}
+
+# ------------------------------------------------------------------------------
+# 5. MAIN
+# ------------------------------------------------------------------------------
+
+def main():
+    p = argparse.ArgumentParser(description="Single-turn planar winding generator")
+    defaults = Margins()
+    # Core (defaults: ER23/3.6/13)
+    p.add_argument("--bd",   nargs=2, type=float, default=[12.5, 0.25],
+                   metavar=("NOM", "TOL"), help="core depth / outer-leg slot height, nominal and tolerance")
+    p.add_argument("--din",  nargs=2, type=float, default=[8.0, 0.2],
+                   metavar=("NOM", "TOL"), help="center hole dia nom tol")
+    p.add_argument("--dout", nargs=2, type=float, default=[20.2, 0.4],
+                   metavar=("NOM", "TOL"), help="winding window dia nom tol")
+    p.add_argument("--a",    nargs=2, type=float, default=[23.2, 0.45],
+                   metavar=("NOM", "TOL"), help="overall core width nom tol")
+    # Margins
+    p.add_argument("--pcb2core-bd",   type=float, default=defaults.pcb2core_bd)
+    p.add_argument("--pcb2core-din",  type=float, default=defaults.pcb2core_din)
+    p.add_argument("--pcb2core-dout", type=float, default=defaults.pcb2core_dout)
+    p.add_argument("--pcb2core-a",    type=float, default=defaults.pcb2core_a)
+    p.add_argument("--cu2pcb-in",     type=float, default=defaults.cu2pcb_in)
+    p.add_argument("--cu2pcb-out",    type=float, default=defaults.cu2pcb_out)
+    p.add_argument("--cu2cu",         type=float, default=defaults.cu2cu)
+    p.add_argument("--via-area-dia",  type=float, default=defaults.via_area_dia)
+    p.add_argument("--cu2core-z",     type=float, default=defaults.cu2core_z)
+    p.add_argument("--r-fillet-outer", type=float, default=None)
+    p.add_argument("--r-round-inner",  type=float, default=None)
+    p.add_argument("--out", default="planar_coil.png")
+    p.add_argument("--csv", action="store_true", help="also write outline CSV")
+    p.add_argument("--no-core", action="store_true",
+                   help="omit the core MMC overlay")
+    p.add_argument("--no-annotate", action="store_true",
+                   help="omit dimension callouts on the figure")
+    args = p.parse_args()
+
+    core = CoreDims(args.bd[0], args.bd[1], args.din[0], args.din[1],
+                    args.dout[0], args.dout[1], args.a[0], args.a[1])
+    m = Margins(pcb2core_bd=args.pcb2core_bd, pcb2core_din=args.pcb2core_din,
+                pcb2core_dout=args.pcb2core_dout, pcb2core_a=args.pcb2core_a,
+                cu2pcb_in=args.cu2pcb_in, cu2pcb_out=args.cu2pcb_out,
+                cu2cu=args.cu2cu, via_area_dia=args.via_area_dia,
+                cu2core_z=args.cu2core_z,
+                r_fillet_outer=args.r_fillet_outer,
+                r_round_inner=args.r_round_inner)
+
+    d = derive(core, m)
+    print("Derived dimensions (mm):")
+    print(f"  PCB cutout : bd={d.bd_pcb}  din={d.din_pcb}  "
+          f"dout={d.dout_pcb}  a={d.a_pcb}")
+    print(f"  Winding    : r_in_win={d.r_in_win}  r_out_win={d.r_out_win}  "
+          f"track_width={d.r_out_win - d.r_in_win}")
+    print(f"  Reference  : r_bd_win={d.r_bd_win}")
+    print(f"  Tabs       : x=+/-[{d.half_slit}, {d.x_tab}]  "
+          f"y_top={d.y_tab_top}  cap/fillet r={d.r_cap}")
+
+    outline = build_outline(d)
+    draw(d, outline, args.out, core=None if args.no_core else core,
+         annotate=not args.no_annotate)
+    print(f"Saved: {args.out}  ({len(outline)} outline points)")
+
+    if args.csv:
+        csv_path = args.out.rsplit('.', 1)[0] + "_outline.csv"
+        np.savetxt(csv_path, outline, delimiter=",", header="x_mm,y_mm", comments="")
+        print(f"Saved: {csv_path}")
+
+
+if __name__ == "__main__":
+    main()

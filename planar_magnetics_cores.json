@@ -1,0 +1,2084 @@
+{
+ "schema": "planar_magnetics_cores",
+ "schema_version": 1,
+ "units": {
+  "length": "mm",
+  "area": "mm2",
+  "volume": "mm3"
+ },
+ "conventions": {
+  "nom": "datasheet nominal value",
+  "mmc": "the worst-case-for-fit extreme the app uses for PCB clearance and stack-budget checks. Protrusions through the PCB (bd, din, a) -> largest value (nom + tol). Winding window (dout) and window recess / heights -> smallest value (nom - tol). Enter the number itself; the app never re-derives it from a tolerance.",
+  "gap": "entered in the app, never stored here. Applied to the CENTER POST only: gap_location tells the app which surface to recess.",
+  "adhesive": "bondline thickness entered in the app in um, never stored here. Applied to EVERY surface listed in mating_surfaces (one glue joint per assembly plane): A_L = mu0 / ( l_e/(mu_i*A_e) + (g + t_adh)/center_post_area + t_adh/outer_legs_area ), lengths in m, areas in m2.",
+  "materials": "per-set object: grade -> catalog A_L (nH) with tolerance, from the vendor's set table. The app populates the material dropdown from THIS object once a core set is selected, so only grades the vendor actually offers for that set appear. tol_pct is a number for symmetric +/-%, a string for asymmetric (e.g. '+30/-20'). 'preliminary' marks vendor footnote 'preliminary data'; grades listed as 'on request' in the brief are omitted."
+ },
+ "cores": [
+  {
+   "name": "ER23/3.6/13",
+   "vendor": "Ferroxcube",
+   "family": "ER planar",
+   "notes": "Twin lapped ER halves (no I plate). Footprint values match the v6.x built-in library exactly. window_recess is datasheet dim F (the recess of ONE half, directly toleranced - NOT the plate; plate = half_height - window_recess = 2.0 derived). Total winding window = 2 x window_recess = 3.2 nom / 3.0 mmc. Materials list and A_L values taken from the 2020-02-28 product specification; 3F35 is NOT offered in this core and was removed from the materials list (the historical 2600 nH value comes from the earlier Ferroxcube handbook ER23/3.6/13-3F35-S set table). Dimensions on that spec match this entry exactly (A 23.20+/-0.45, B 12.50+/-0.25, D2 20.20+/-0.40, D3 8.00+/-0.20, E 3.60+/-0.10, F 1.60+/-0.10); it also gives C = 17.50 mm min, not modelled here.",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 50.27,
+    "outer_legs_area_mm2": 54.7,
+    "mating_area_source": "computed from the nominal footprint (pi/4*din^2; rectangle a x bd minus the clipped dout circle). Override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER23/3.6/13",
+     "ER23/3.6/13"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 12.5,
+     "mmc": 12.75,
+     "about": "core depth (dim B): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 8.0,
+     "mmc": 8.2,
+     "about": "center pole diameter; mmc = largest"
+    },
+    "dout": {
+     "nom": 20.2,
+     "mmc": 19.8,
+     "about": "winding window diameter; mmc = smallest"
+    },
+    "a": {
+     "nom": 23.2,
+     "mmc": 23.65,
+     "about": "overall core width; mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 3.6,
+     "mmc": 3.5,
+     "about": "one half, total; mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.6,
+     "mmc": 1.5,
+     "about": "dim F, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 50.2,
+    "l_e_mm": 26.6,
+    "V_e_mm3": 1340.0,
+    "source": "Ferroxcube ER23/3.6/13 product specification, 2020-02-28",
+    "A_min_mm2": 50.0,
+    "core_factor_C1_mm-1": 0.53,
+    "mass_g_per_set": 3.2
+   },
+   "materials": {
+    "3C92": {
+     "A_L_nH": 2800,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER23/3.6/13 product specification, 2020-02-28, inductance factor table"
+    },
+    "3C95": {
+     "A_L_nH": 4460,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER23/3.6/13 product specification, 2020-02-28, inductance factor table",
+     "note": "the material this platform is moving to: mu_i 3000, flat loss 25-100 C. Core spec also gives MAX set loss 0.640 W/set at 100 kHz/200 mT/100 C and 0.700 W/set at 25 C (= 478 / 522 kW/m3 over Ve=1340 mm3), about 1.5-1.65x the material datasheet's TYPICAL 290 / 350 kW/m3."
+    },
+    "3C96": {
+     "A_L_nH": 3400,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER23/3.6/13 product specification, 2020-02-28, inductance factor table"
+    },
+    "3C97": {
+     "A_L_nH": 4460,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER23/3.6/13 product specification, 2020-02-28, inductance factor table"
+    },
+    "3F36": {
+     "A_L_nH": 2500,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER23/3.6/13 product specification, 2020-02-28, inductance factor table",
+     "note": "CORRECTED in v6.10: the library previously carried 2900 nH, an estimate scaled from 3F35. The catalog value is 2500 nH - the old figure was 16% high. The legacy in-code CORE_MATERIALS table still holds 2900 and has NOT been touched."
+    },
+    "3F46": {
+     "A_L_nH": 1400,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER23/3.6/13 product specification, 2020-02-28, inductance factor table"
+    }
+   },
+   "B_sat_core_set_mT": {
+    "conditions": "10 kHz, 250 A/m, 100 C (core-set minimum; NOT the material datasheet's 1200 A/m figure - much lower drive, so these are lower numbers and are not interchangeable)",
+    "3C92": 370,
+    "3C95": 330,
+    "3C96": 340,
+    "3C97": 330,
+    "3F36": 340,
+    "3F46": 330
+   }
+  },
+  {
+   "name": "ER11/2.5/6",
+   "vendor": "Ferroxcube",
+   "family": "ER planar",
+   "notes": "Twin lapped ER halves (no I plate). Total winding window = 2 x window_recess = 3.0 nom / 3.0 mmc. Ferroxcube tolerances are single-sided in the favorable direction for every fit dimension (A/B/D3 +0/-tol, D2/F +tol/-0), so mmc = nom for a, bd, din, dout and recess. Sheet also gives C = 8.00 +0.2/-0 (outer-leg inner-face span), not modelled here. Datasheet mass ~0.5 g/pcs -> 1.0 g/set. Geometric twin of the EPCOS 'EER 11 (ER 11/2.5/6 x2)' entry (same nominal footprint), but the vendors' effective parameters differ (Fx: Ae 11.9 / le 14.7 vs EPCOS Ae 12.4 / le 14.1) - keep each entry with its own vendor's numbers and A_L table. Source: Ferroxcube ER11/2.5/6 product specification, 2016.",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 14.19,
+    "outer_legs_area_mm2": 18.3,
+    "mating_area_source": "computed from the nominal footprint (pi/4*din^2; rectangle a x bd minus the clipped dout circle). Override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER11/2.5/6",
+     "ER11/2.5/6"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 6.0,
+     "mmc": 6.0,
+     "about": "core depth (dim B): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 4.25,
+     "mmc": 4.25,
+     "about": "center pole diameter (dim D3); mmc = largest"
+    },
+    "dout": {
+     "nom": 8.7,
+     "mmc": 8.7,
+     "about": "winding window diameter; mmc = smallest"
+    },
+    "a": {
+     "nom": 11.0,
+     "mmc": 11.0,
+     "about": "overall core width (dim A); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 2.45,
+     "mmc": 2.4,
+     "about": "one half, total (dim E); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.5,
+     "mmc": 1.5,
+     "about": "dim F, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 11.9,
+    "l_e_mm": 14.7,
+    "V_e_mm3": 174.0,
+    "source": "Ferroxcube ER11/2.5/6 product specification, 2016",
+    "A_min_mm2": 10.3,
+    "core_factor_C1_mm-1": 1.23,
+    "mass_g_per_set": 1.0
+   },
+   "materials": {
+    "3C92": {
+     "A_L_nH": 1050,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER11/2.5/6 product specification (2016), inductance factor table"
+    },
+    "3C95": {
+     "A_L_nH": 1620,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER11/2.5/6 product specification (2016), inductance factor table",
+     "note": "Core spec gives MAX set loss 0.084 W/set at 100 kHz/200 mT/100 C and 0.090 W/set at 25 C (= 483 / 517 kW/m3 over Ve=174 mm3)."
+    },
+    "3C96": {
+     "A_L_nH": 1250,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER11/2.5/6 product specification (2016), inductance factor table"
+    },
+    "3C97": {
+     "A_L_nH": 1620,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER11/2.5/6 product specification (2016), inductance factor table"
+    },
+    "3F36": {
+     "A_L_nH": 920,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER11/2.5/6 product specification (2016), inductance factor table"
+    },
+    "3F46": {
+     "A_L_nH": 610,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER11/2.5/6 product specification (2016), inductance factor table"
+    }
+   },
+   "B_sat_core_set_mT": {
+    "conditions": "25 kHz, 250 A/m, 100 C (core-set minimum; NOT the material datasheet's 1200 A/m figure - much lower drive, so these are lower numbers and are not interchangeable)",
+    "3C92": 370,
+    "3C95": 330,
+    "3C96": 340,
+    "3C97": 330,
+    "3F36": 340,
+    "3F46": 330
+   }
+  },
+  {
+   "name": "ER14.5/3/7",
+   "vendor": "Ferroxcube",
+   "family": "ER planar",
+   "notes": "Twin lapped ER halves (no I plate). Total winding window = 2 x window_recess = 3.1 nom / 3.1 mmc. On this sheet (drawing MFP078) the winding window diameter is dim C (11.80 +/-0.20) - there is no D2. NOT identical to the EPCOS 'EER 14.5 (ER 14.5/3/6.7 x2)' entry: Fx depth 6.8 vs 6.7, pole 4.8 vs 4.7, recess 1.55 vs 1.65 (hence the /7 vs /6.7 naming); effective parameters match (Ae 17.6, le 19.0). Datasheet mass ~0.9 g/pcs -> 1.8 g/set. Source: Ferroxcube ER14.5/3/7 product specification, 2016.",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 18.1,
+    "outer_legs_area_mm2": 23.05,
+    "mating_area_source": "computed from the nominal footprint (pi/4*din^2; rectangle a x bd minus the clipped dout circle). Override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER14.5/3/7",
+     "ER14.5/3/7"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 6.8,
+     "mmc": 6.8,
+     "about": "core depth (dim B): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 4.8,
+     "mmc": 4.8,
+     "about": "center pole diameter (dim D3); mmc = largest"
+    },
+    "dout": {
+     "nom": 11.8,
+     "mmc": 11.6,
+     "about": "winding window diameter; mmc = smallest"
+    },
+    "a": {
+     "nom": 14.5,
+     "mmc": 14.7,
+     "about": "overall core width (dim A); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 2.95,
+     "mmc": 2.9,
+     "about": "one half, total (dim E); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.55,
+     "mmc": 1.55,
+     "about": "dim F, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 17.6,
+    "l_e_mm": 19.0,
+    "V_e_mm3": 333.0,
+    "source": "Ferroxcube ER14.5/3/7 product specification, 2016",
+    "A_min_mm2": 17.3,
+    "core_factor_C1_mm-1": 1.08,
+    "mass_g_per_set": 1.8
+   },
+   "materials": {
+    "3C92": {
+     "A_L_nH": 1250,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER14.5/3/7 product specification (2016), inductance factor table"
+    },
+    "3C95": {
+     "A_L_nH": 1850,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER14.5/3/7 product specification (2016), inductance factor table",
+     "note": "Core spec gives MAX set loss 0.160 W/set at 100 kHz/200 mT/100 C and 0.170 W/set at 25 C (= 480 / 511 kW/m3 over Ve=333 mm3)."
+    },
+    "3C96": {
+     "A_L_nH": 1500,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER14.5/3/7 product specification (2016), inductance factor table"
+    },
+    "3C97": {
+     "A_L_nH": 1850,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER14.5/3/7 product specification (2016), inductance factor table"
+    },
+    "3F36": {
+     "A_L_nH": 1100,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER14.5/3/7 product specification (2016), inductance factor table"
+    },
+    "3F46": {
+     "A_L_nH": 730,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER14.5/3/7 product specification (2016), inductance factor table"
+    }
+   },
+   "B_sat_core_set_mT": {
+    "conditions": "25 kHz, 250 A/m, 100 C (core-set minimum; NOT the material datasheet's 1200 A/m figure - much lower drive, so these are lower numbers and are not interchangeable)",
+    "3C92": 370,
+    "3C95": 330,
+    "3C96": 340,
+    "3C97": 330,
+    "3F36": 340,
+    "3F46": 330
+   }
+  },
+  {
+   "name": "ER18/3.2/10",
+   "vendor": "Ferroxcube",
+   "family": "ER planar",
+   "notes": "Twin lapped ER halves (no I plate). Total winding window = 2 x window_recess = 3.2 nom / 3.0 mmc. Geometric twin of the EPCOS 'EER 18 (ER 18/3/10 x2)' entry - identical nominal footprint, height and effective parameters (Ae 30.2, le 22.1, Ve 667) - EXCEPT window recess: Fx F = 1.60 +/-0.10 (mmc 1.50) vs EPCOS D = 1.55 (mmc 1.45), so the two are not stack-budget interchangeable at mmc. Sheet also gives C = 13.50 mm min, not modelled here. Datasheet mass ~1.6 g/pcs -> 3.2 g/set. Source: Ferroxcube ER18/3.2/10 product specification, 2016.",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 30.19,
+    "outer_legs_area_mm2": 33.69,
+    "mating_area_source": "computed from the nominal footprint (pi/4*din^2; rectangle a x bd minus the clipped dout circle). Override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER18/3.2/10",
+     "ER18/3.2/10"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 9.7,
+     "mmc": 9.9,
+     "about": "core depth (dim B): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 6.2,
+     "mmc": 6.35,
+     "about": "center pole diameter (dim D3); mmc = largest"
+    },
+    "dout": {
+     "nom": 15.6,
+     "mmc": 15.3,
+     "about": "winding window diameter; mmc = smallest"
+    },
+    "a": {
+     "nom": 18.0,
+     "mmc": 18.35,
+     "about": "overall core width (dim A); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 3.15,
+     "mmc": 3.05,
+     "about": "one half, total (dim E); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.6,
+     "mmc": 1.5,
+     "about": "dim F, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 30.2,
+    "l_e_mm": 22.1,
+    "V_e_mm3": 667.0,
+    "source": "Ferroxcube ER18/3.2/10 product specification, 2016",
+    "A_min_mm2": 30.1,
+    "core_factor_C1_mm-1": 0.73,
+    "mass_g_per_set": 3.2
+   },
+   "materials": {
+    "3C92": {
+     "A_L_nH": 1900,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER18/3.2/10 product specification (2016), inductance factor table"
+    },
+    "3C95": {
+     "A_L_nH": 3120,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER18/3.2/10 product specification (2016), inductance factor table",
+     "note": "Core spec gives MAX set loss 0.320 W/set at 100 kHz/200 mT/100 C and 0.350 W/set at 25 C (= 480 / 525 kW/m3 over Ve=667 mm3)."
+    },
+    "3C96": {
+     "A_L_nH": 2400,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER18/3.2/10 product specification (2016), inductance factor table"
+    },
+    "3C97": {
+     "A_L_nH": 3120,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER18/3.2/10 product specification (2016), inductance factor table"
+    },
+    "3F36": {
+     "A_L_nH": 1700,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER18/3.2/10 product specification (2016), inductance factor table"
+    },
+    "3F46": {
+     "A_L_nH": 1100,
+     "tol_pct": 25,
+     "source": "Ferroxcube ER18/3.2/10 product specification (2016), inductance factor table"
+    }
+   },
+   "B_sat_core_set_mT": {
+    "conditions": "25 kHz, 250 A/m, 100 C (core-set minimum; NOT the material datasheet's 1200 A/m figure - much lower drive, so these are lower numbers and are not interchangeable)",
+    "3C92": 370,
+    "3C95": 330,
+    "3C96": 340,
+    "3C97": 330,
+    "3F36": 340,
+    "3F46": 330
+   }
+  },
+  {
+   "name": "EEQ 13 (EQ 13/2.85/8.7 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "EQ planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "EQ+EQ",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 19.63,
+    "outer_legs_area_mm2": 24.89,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "EQ 13/2.85/8.7",
+     "EQ 13/2.85/8.7"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 8.7,
+     "mmc": 8.95,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 5.0,
+     "mmc": 5.15,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 11.2,
+     "mmc": 10.9,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 12.8,
+     "mmc": 13.1,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 2.85,
+     "mmc": 2.775,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.75,
+     "mmc": 1.625,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 19.8,
+    "l_e_mm": 17.5,
+    "A_min_mm2": 19.2,
+    "V_e_mm3": 347,
+    "le_over_Ae_mm-1": 0.9,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 1360,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 1640,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 1320,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 2250,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "N97": {
+     "A_L_nH": 1700,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 1000,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EIQ 13 (EQ 13/2.85/8.7 + I 13/1/8.7)",
+   "vendor": "TDK / EPCOS",
+   "family": "EQ planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "EQ+I",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 19.63,
+    "outer_legs_area_mm2": 24.89,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "EQ 13/2.85/8.7",
+     "I 13/1/8.7"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 8.7,
+     "mmc": 8.95,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 5.0,
+     "mmc": 5.15,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 11.2,
+     "mmc": 10.9,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 12.8,
+     "mmc": 13.1,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 2.85,
+     "mmc": 2.775,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.75,
+     "mmc": 1.625,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    },
+    "plate_height": {
+     "nom": 1.1,
+     "mmc": 1.0,
+     "about": "I plate (dim B); mmc = smallest"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 19.8,
+    "l_e_mm": 15.9,
+    "A_min_mm2": 19.2,
+    "V_e_mm3": 315,
+    "le_over_Ae_mm-1": 0.803,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 1600,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 1700,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 1550,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 1800,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 1200,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EEQ 20 (EQ 20/6.3/14 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "EQ planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "EQ+EQ",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 60.82,
+    "outer_legs_area_mm2": 56.44,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "EQ 20/6.3/14",
+     "EQ 20/6.3/14"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 14.0,
+     "mmc": 14.3,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 8.8,
+     "mmc": 8.95,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 18.0,
+     "mmc": 17.65,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 20.0,
+     "mmc": 20.35,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 6.3,
+     "mmc": 6.2,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 4.1,
+     "mmc": 3.95,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 59.0,
+    "l_e_mm": 33.2,
+    "A_min_mm2": 55.0,
+    "V_e_mm3": 1960,
+    "le_over_Ae_mm-1": 0.56,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 2400,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 3100,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 2450,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 3700,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 3700,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 3200,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 1400,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EIQ 20 (EQ 20/6.3/14 + I 20/2.3/14)",
+   "vendor": "TDK / EPCOS",
+   "family": "EQ planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). I-plate footprint width differs from the half (20.35 vs 20.00); the larger governs a. ",
+   "assembly": {
+    "type": "EQ+I",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 60.82,
+    "outer_legs_area_mm2": 61.34,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "EQ 20/6.3/14",
+     "I 20/2.3/14"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 14.0,
+     "mmc": 14.3,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 8.8,
+     "mmc": 8.95,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 18.0,
+     "mmc": 17.65,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 20.35,
+     "mmc": 20.7,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 6.3,
+     "mmc": 6.2,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 4.1,
+     "mmc": 3.95,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    },
+    "plate_height": {
+     "nom": 2.3,
+     "mmc": 2.25,
+     "about": "I plate (dim B); mmc = smallest"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 59.8,
+    "l_e_mm": 25.1,
+    "A_min_mm2": 55.0,
+    "V_e_mm3": 1500,
+    "le_over_Ae_mm-1": 0.42,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 3000,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 3680,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 2950,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 4600,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 4600,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 3770,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 1900,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EEQ 25 (EQ 25/5.6/18 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "EQ planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "EQ+EQ",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 95.03,
+    "outer_legs_area_mm2": 104.26,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "EQ 25/5.6/18",
+     "EQ 25/5.6/18"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 18.0,
+     "mmc": 18.3,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 11.0,
+     "mmc": 11.2,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 22.0,
+     "mmc": 21.6,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 25.0,
+     "mmc": 25.4,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 5.6,
+     "mmc": 5.55,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 3.2,
+     "mmc": 3.05,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 93.51,
+    "l_e_mm": 32.95,
+    "A_min_mm2": 86.4,
+    "V_e_mm3": 3082,
+    "le_over_Ae_mm-1": 0.352,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 3600,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 4700,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 3650,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 4800,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 2400,
+     "tol_pct": 25
+    }
+   }
+  },
+  {
+   "name": "EIQ 25 (EQ 25/5.6/18 + I 25/2.3/18)",
+   "vendor": "TDK / EPCOS",
+   "family": "EQ planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "EQ+I",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 95.03,
+    "outer_legs_area_mm2": 104.26,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "EQ 25/5.6/18",
+     "I 25/2.3/18"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 18.0,
+     "mmc": 18.3,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 11.0,
+     "mmc": 11.2,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 22.0,
+     "mmc": 21.6,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 25.0,
+     "mmc": 25.4,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 5.6,
+     "mmc": 5.55,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 3.2,
+     "mmc": 3.05,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    },
+    "plate_height": {
+     "nom": 2.3,
+     "mmc": 2.25,
+     "about": "I plate (dim B); mmc = smallest"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 89.7,
+    "l_e_mm": 26.4,
+    "A_min_mm2": 82.8,
+    "V_e_mm3": 2370,
+    "le_over_Ae_mm-1": 0.294,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 4200,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 5100,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 4150,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 5300,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 2900,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EEQ 30 (EQ 30/8/20 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "EQ planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "EQ+EQ",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 95.03,
+    "outer_legs_area_mm2": 137.23,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "EQ 30/8/20",
+     "EQ 30/8/20"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 20.0,
+     "mmc": 20.3,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 11.0,
+     "mmc": 11.2,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 26.0,
+     "mmc": 25.6,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 30.0,
+     "mmc": 30.4,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 8.0,
+     "mmc": 7.85,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 5.3,
+     "mmc": 5.1,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 108.0,
+    "l_e_mm": 46.0,
+    "A_min_mm2": 95.0,
+    "V_e_mm3": 4970,
+    "le_over_Ae_mm-1": 0.426,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 3330,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 4300,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 3270,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 5300,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 5300,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 4500,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 2000,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EIQ 30 (EQ 30/8/20 + I 30/2.7/20)",
+   "vendor": "TDK / EPCOS",
+   "family": "EQ planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "EQ+I",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 95.03,
+    "outer_legs_area_mm2": 137.23,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "EQ 30/8/20",
+     "I 30/2.7/20"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 20.0,
+     "mmc": 20.3,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 11.0,
+     "mmc": 11.2,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 26.0,
+     "mmc": 25.6,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 30.0,
+     "mmc": 30.4,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 8.0,
+     "mmc": 7.85,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 5.3,
+     "mmc": 5.1,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    },
+    "plate_height": {
+     "nom": 2.7,
+     "mmc": 2.6,
+     "about": "I plate (dim B); mmc = smallest"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 108.0,
+    "l_e_mm": 31.5,
+    "A_min_mm2": 95.0,
+    "V_e_mm3": 3400,
+    "le_over_Ae_mm-1": 0.29,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 4350,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 5600,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 4450,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 6500,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 6500,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 5750,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 2700,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EER 9.5 (ER 9.5/2.5/5 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "ER planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). Datasheet gives SET height/window; per-half values here are the set values halved. ",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 9.62,
+    "outer_legs_area_mm2": 13.0,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER 9.5/2.5/5",
+     "ER 9.5/2.5/5"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 5.0,
+     "mmc": 5.0,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 3.5,
+     "mmc": 3.5,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 7.5,
+     "mmc": 7.5,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 9.5,
+     "mmc": 9.5,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 2.5,
+     "mmc": 2.4,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.6,
+     "mmc": 1.6,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 8.81,
+    "l_e_mm": 13.6,
+    "A_min_mm2": 7.6,
+    "V_e_mm3": 120,
+    "le_over_Ae_mm-1": 1.54,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 660,
+     "tol_pct": "+30/-20"
+    },
+    "N87": {
+     "A_L_nH": 800,
+     "tol_pct": "+30/-20"
+    },
+    "N92": {
+     "A_L_nH": 660,
+     "tol_pct": "+30/-20"
+    },
+    "N97": {
+     "A_L_nH": 840,
+     "tol_pct": "+30/-20"
+    },
+    "PC200": {
+     "A_L_nH": 480,
+     "tol_pct": "+30/-20"
+    }
+   }
+  },
+  {
+   "name": "EER 11 (ER 11/2.5/6 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "ER planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). Datasheet gives SET height/window; per-half values here are the set values halved. ",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 14.19,
+    "outer_legs_area_mm2": 18.3,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER 11/2.5/6",
+     "ER 11/2.5/6"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 6.0,
+     "mmc": 6.0,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 4.25,
+     "mmc": 4.25,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 8.7,
+     "mmc": 8.7,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 11.0,
+     "mmc": 11.0,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 2.5,
+     "mmc": 2.4,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.5,
+     "mmc": 1.5,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 12.4,
+    "l_e_mm": 14.1,
+    "A_min_mm2": 10.3,
+    "V_e_mm3": 174,
+    "le_over_Ae_mm-1": 1.1,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 800,
+     "tol_pct": "+30/-20"
+    },
+    "N87": {
+     "A_L_nH": 1200,
+     "tol_pct": "+30/-20"
+    },
+    "N92": {
+     "A_L_nH": 900,
+     "tol_pct": "+30/-20"
+    },
+    "N97": {
+     "A_L_nH": 1200,
+     "tol_pct": "+30/-20"
+    },
+    "PC200": {
+     "A_L_nH": 640,
+     "tol_pct": "+30/-20"
+    }
+   }
+  },
+  {
+   "name": "EER 14.5 (ER 14.5/3/6.7 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "ER planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). Datasheet gives SET height/window; per-half values here are the set values halved. ",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 17.35,
+    "outer_legs_area_mm2": 22.57,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER 14.5/3/6.7",
+     "ER 14.5/3/6.7"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 6.7,
+     "mmc": 6.8,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 4.7,
+     "mmc": 4.8,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 11.8,
+     "mmc": 11.6,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 14.5,
+     "mmc": 14.7,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 2.95,
+     "mmc": 2.9,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.65,
+     "mmc": 1.55,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 17.6,
+    "l_e_mm": 19.0,
+    "A_min_mm2": 17.3,
+    "V_e_mm3": 334,
+    "le_over_Ae_mm-1": 1.1,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 1100,
+     "tol_pct": "+30/-20"
+    },
+    "N87": {
+     "A_L_nH": 1500,
+     "tol_pct": "+30/-20"
+    },
+    "N92": {
+     "A_L_nH": 1100,
+     "tol_pct": "+30/-20"
+    },
+    "N97": {
+     "A_L_nH": 1500,
+     "tol_pct": "+30/-20"
+    },
+    "PC200": {
+     "A_L_nH": 750,
+     "tol_pct": "+30/-20"
+    }
+   }
+  },
+  {
+   "name": "EER 18 (ER 18/3/10 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "ER planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 30.19,
+    "outer_legs_area_mm2": 33.69,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER 18/3/10",
+     "ER 18/3/10"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 9.7,
+     "mmc": 9.9,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 6.2,
+     "mmc": 6.35,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 15.6,
+     "mmc": 15.3,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 18.0,
+     "mmc": 18.35,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 3.15,
+     "mmc": 3.05,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 1.55,
+     "mmc": 1.45,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 30.2,
+    "l_e_mm": 22.1,
+    "A_min_mm2": 30.1,
+    "V_e_mm3": 667,
+    "le_over_Ae_mm-1": 0.732,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 1800,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 2300,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 1800,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 2750,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 2890,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 2300,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 1200,
+     "tol_pct": 25
+    }
+   }
+  },
+  {
+   "name": "EER 23 (ER 23/5/13 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "ER planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 50.27,
+    "outer_legs_area_mm2": 54.7,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER 23/5/13",
+     "ER 23/5/13"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 12.5,
+     "mmc": 12.75,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 8.0,
+     "mmc": 8.2,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 20.2,
+     "mmc": 19.8,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 23.2,
+     "mmc": 23.65,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 5.1,
+     "mmc": 5.0,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 3.1,
+     "mmc": 3.0,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 50.3,
+    "l_e_mm": 32.6,
+    "A_min_mm2": 50.0,
+    "V_e_mm3": 1640,
+    "le_over_Ae_mm-1": 0.648,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 2200,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 3000,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 2200,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 3700,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 3900,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 3000,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 1400,
+     "tol_pct": 25
+    }
+   }
+  },
+  {
+   "name": "EIR 23 (ER 23/5/13 + I 23/2/13)",
+   "vendor": "TDK / EPCOS",
+   "family": "ER planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "ER+I",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 50.27,
+    "outer_legs_area_mm2": 54.7,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER 23/5/13",
+     "I 23/2/13"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 12.5,
+     "mmc": 12.75,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 8.0,
+     "mmc": 8.2,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 20.2,
+     "mmc": 19.8,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 23.2,
+     "mmc": 23.65,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 5.1,
+     "mmc": 5.0,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 3.1,
+     "mmc": 3.0,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    },
+    "plate_height": {
+     "nom": 2.1,
+     "mmc": 2.0,
+     "about": "I plate (dim B); mmc = smallest"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 50.3,
+    "l_e_mm": 26.6,
+    "A_min_mm2": 50.0,
+    "V_e_mm3": 1335,
+    "le_over_Ae_mm-1": 0.53,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 2600,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 3400,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 2600,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 4200,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 4400,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 3400,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 1600,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EER 25 (ER 25/6/15 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "ER planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 69.4,
+    "outer_legs_area_mm2": 75.85,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER 25/6/15",
+     "ER 25/6/15"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 14.8,
+     "mmc": 15.1,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 9.4,
+     "mmc": 9.6,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 21.7,
+     "mmc": 21.3,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 25.0,
+     "mmc": 25.5,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 5.5,
+     "mmc": 5.4,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 3.1,
+     "mmc": 3.0,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 70.8,
+    "l_e_mm": 34.1,
+    "A_min_mm2": 69.4,
+    "V_e_mm3": 2414,
+    "le_over_Ae_mm-1": 0.482,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 3000,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 4100,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 3000,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 5000,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 5300,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 4100,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 1800,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EIR 25 (ER 25/6/15 + I 25/3/15)",
+   "vendor": "TDK / EPCOS",
+   "family": "ER planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "ER+I",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 69.4,
+    "outer_legs_area_mm2": 75.85,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER 25/6/15",
+     "I 25/3/15"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 14.8,
+     "mmc": 15.1,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 9.4,
+     "mmc": 9.6,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 21.7,
+     "mmc": 21.3,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 25.0,
+     "mmc": 25.5,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 5.5,
+     "mmc": 5.4,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 3.1,
+     "mmc": 3.0,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    },
+    "plate_height": {
+     "nom": 2.5,
+     "mmc": 2.4,
+     "about": "I plate (dim B); mmc = smallest"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 70.4,
+    "l_e_mm": 28.1,
+    "A_min_mm2": 69.4,
+    "V_e_mm3": 1978,
+    "le_over_Ae_mm-1": 0.399,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 3400,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 4600,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 3400,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 5700,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 6000,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 4600,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 2100,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "EER 32 (ER 32/5/21 x2)",
+   "vendor": "TDK / EPCOS",
+   "family": "ER planar",
+   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "assembly": {
+    "type": "ER+ER",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": 98.52,
+    "outer_legs_area_mm2": 105.1,
+    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "pieces": [
+     "ER 32/5/21",
+     "ER 32/5/21"
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": 21.0,
+     "mmc": 21.4,
+     "about": "core depth (dim C): sets the PCB outer-leg slot height; mmc = largest"
+    },
+    "din": {
+     "nom": 11.2,
+     "mmc": 11.4,
+     "about": "center pole diameter (dim F); mmc = largest"
+    },
+    "dout": {
+     "nom": 29.7,
+     "mmc": 29.2,
+     "about": "winding window diameter (dim E); mmc = smallest"
+    },
+    "a": {
+     "nom": 32.0,
+     "mmc": 32.6,
+     "about": "overall width (dim A, worst piece); mmc = largest"
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": 5.1,
+     "mmc": 5.0,
+     "about": "one half (dim B); mmc = smallest"
+    },
+    "window_recess": {
+     "nom": 2.7,
+     "mmc": 2.6,
+     "about": "dim D, recess of one half; mmc = smallest -> stack budget"
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": 100.5,
+    "l_e_mm": 38.3,
+    "A_min_mm2": 98.5,
+    "V_e_mm3": 3847,
+    "le_over_Ae_mm-1": 0.381,
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+   },
+   "materials": {
+    "N49": {
+     "A_L_nH": 3800,
+     "tol_pct": 25
+    },
+    "N87": {
+     "A_L_nH": 4900,
+     "tol_pct": 25
+    },
+    "N92": {
+     "A_L_nH": 3800,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 6900,
+     "tol_pct": 25,
+     "note": "not for new designs (TDK)"
+    },
+    "PC95": {
+     "A_L_nH": 7300,
+     "tol_pct": 25
+    },
+    "N97": {
+     "A_L_nH": 5000,
+     "tol_pct": 25
+    },
+    "PC200": {
+     "A_L_nH": 2300,
+     "tol_pct": 25,
+     "preliminary": true
+    }
+   }
+  },
+  {
+   "name": "_TEMPLATE - copy me, fill every null, delete this note",
+   "vendor": null,
+   "family": "ER planar",
+   "notes": "For an ER + I assembly set assembly.type to 'ER+I': window_recess then belongs to the ER half alone (total window = 1 x window_recess), half_height is the ER half, and add plate_height for the I plate. Everything else is identical - one glue plane, same mating_surfaces list, gap still center_post only.",
+   "assembly": {
+    "type": "ER+I",
+    "gap_location": "center_post",
+    "mating_surfaces": [
+     "center_post",
+     "outer_legs"
+    ],
+    "center_post_area_mm2": null,
+    "outer_legs_area_mm2": null,
+    "mating_area_source": null,
+    "pieces": [
+     null,
+     null
+    ]
+   },
+   "footprint": {
+    "bd": {
+     "nom": null,
+     "mmc": null
+    },
+    "din": {
+     "nom": null,
+     "mmc": null
+    },
+    "dout": {
+     "nom": null,
+     "mmc": null
+    },
+    "a": {
+     "nom": null,
+     "mmc": null
+    }
+   },
+   "height": {
+    "half_height": {
+     "nom": null,
+     "mmc": null
+    },
+    "window_recess": {
+     "nom": null,
+     "mmc": null
+    },
+    "plate_height": {
+     "nom": null,
+     "mmc": null
+    }
+   },
+   "effective_parameters": {
+    "A_e_mm2": null,
+    "l_e_mm": null,
+    "V_e_mm3": null,
+    "source": null
+   },
+   "materials": {}
+  }
+ ]
+}
