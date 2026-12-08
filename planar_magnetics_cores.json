@@ -8,17 +8,21 @@
  },
  "conventions": {
   "nom": "datasheet nominal value",
-  "mmc": "the worst-case-for-fit extreme the app uses for PCB clearance and stack-budget checks. Protrusions through the PCB (bd, din, a) -> largest value (nom + tol). Winding window (dout) and window recess / heights -> smallest value (nom - tol). Enter the number itself; the app never re-derives it from a tolerance.",
+  "mmc": "the worst-case-for-fit extreme the app uses for PCB clearance and stack-budget checks. Protrusions through the PCB (bd, din, a) -> largest value (nom + tol). Winding window (dout), leg opening (c) and window recess / heights -> smallest value (nom - tol). Enter the number itself; the app never re-derives it from a tolerance.",
   "gap": "entered in the app, never stored here. Applied to the CENTER POST only: gap_location tells the app which surface to recess.",
   "adhesive": "bondline thickness entered in the app in um, never stored here. Applied to EVERY surface listed in mating_surfaces (one glue joint per assembly plane): A_L = mu0 / ( l_e/(mu_i*A_e) + (g + t_adh)/center_post_area + t_adh/outer_legs_area ), lengths in m, areas in m2.",
-  "materials": "per-set object: grade -> catalog A_L (nH) with tolerance, from the vendor's set table. The app populates the material dropdown from THIS object once a core set is selected, so only grades the vendor actually offers for that set appear. tol_pct is a number for symmetric +/-%, a string for asymmetric (e.g. '+30/-20'). 'preliminary' marks vendor footnote 'preliminary data'; grades listed as 'on request' in the brief are omitted."
+  "materials": "per-set object: grade -> catalog A_L (nH) with tolerance, from the vendor's set table. The app populates the material dropdown from THIS object once a core set is selected, so only grades the vendor actually offers for that set appear. tol_pct is a number for symmetric +/-%, a string for asymmetric (e.g. '+30/-20'). 'preliminary' marks vendor footnote 'preliminary data'; grades listed as 'on request' in the brief are omitted.",
+  "c": "footprint.c, added in v7.6: the opening between the two outer-leg tips. The legs do not follow the window arc out to the long sides - each tip is cut back to a flat at x = c/2. Set to null when the sheet dimensions no opening; the app then runs the arc to the edge.",
+  "corner_radius": "footprint.corner_radius, added in v7.6: plan-view radii of one half in mm. The app draws the ferrite with them and sizes the PCB cut-out corner radius from them (recommended_cutout.corner_radius_max when listed, else radius - 0.2 mm, held at 0.25 mm where the ferrite radius allows).",
+  "basis": "how a v7.6 plan-view value was obtained: 'datasheet' = printed on this maker's own sheet; 'same shape, other maker' = printed on another maker's drawing of the same IEC shape; 'assumed' = not found, estimated from the other cores. The app flags anything that is not 'datasheet'. Replace assumed values with the supplier drawing when you have it.",
+  "datasheet": "every dimension the sheet lists, as printed, with the documents it was read from. Reference only: the app reads footprint, height and assembly."
  },
  "cores": [
   {
    "name": "ER23/3.6/13",
    "vendor": "Ferroxcube",
    "family": "ER planar",
-   "notes": "Twin lapped ER halves (no I plate). Footprint values match the v6.x built-in library exactly. window_recess is datasheet dim F (the recess of ONE half, directly toleranced - NOT the plate; plate = half_height - window_recess = 2.0 derived). Total winding window = 2 x window_recess = 3.2 nom / 3.0 mmc. Materials list and A_L values taken from the 2020-02-28 product specification; 3F35 is NOT offered in this core and was removed from the materials list (the historical 2600 nH value comes from the earlier Ferroxcube handbook ER23/3.6/13-3F35-S set table). Dimensions on that spec match this entry exactly (A 23.20+/-0.45, B 12.50+/-0.25, D2 20.20+/-0.40, D3 8.00+/-0.20, E 3.60+/-0.10, F 1.60+/-0.10); it also gives C = 17.50 mm min, not modelled here.",
+   "notes": "Twin lapped ER halves (no I plate). Footprint values match the v6.x built-in library exactly. window_recess is datasheet dim F (the recess of ONE half, directly toleranced - NOT the plate; plate = half_height - window_recess = 2.0 derived). Total winding window = 2 x window_recess = 3.2 nom / 3.0 mmc. Materials list and A_L values taken from the 2020-02-28 product specification; 3F35 is NOT offered in this core and was removed from the materials list (the historical 2600 nH value comes from the earlier Ferroxcube handbook ER23/3.6/13-3F35-S set table). Dimensions on that spec match this entry exactly (A 23.20+/-0.45, B 12.50+/-0.25, D2 20.20+/-0.40, D3 8.00+/-0.20, E 3.60+/-0.10, F 1.60+/-0.10); it also gives C = 17.50 mm min, modelled since v7.6 as footprint.c.",
    "assembly": {
     "type": "ER+ER",
     "gap_location": "center_post",
@@ -27,8 +31,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 50.27,
-    "outer_legs_area_mm2": 54.7,
-    "mating_area_source": "computed from the nominal footprint (pi/4*din^2; rectangle a x bd minus the clipped dout circle). Override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 51.73,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER23/3.6/13",
      "ER23/3.6/13"
@@ -54,6 +58,32 @@
      "nom": 23.2,
      "mmc": 23.65,
      "about": "overall core width; mmc = largest"
+    },
+    "c": {
+     "nom": 17.5,
+     "mmc": 17.5,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "17.5 min",
+     "basis": "datasheet",
+     "source": "Ferroxcube ER23/3.6/13 data sheet, 2008 Sep 01, Fig.1; product specification 2020-02-28 (C = 17.50 min)"
+    },
+    "corner_radius": {
+     "outer": 0.8,
+     "tip": 0.8,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "R0.8 (8x)",
+     "basis": "datasheet",
+     "source": "Ferroxcube ER23/3.6/13 data sheet, 2008 Sep 01, Fig.1"
+    },
+    "recommended_cutout": {
+     "overall_length_min": 23.85,
+     "slot_height_min": 12.95,
+     "window_diameter_max": 19.6,
+     "leg_opening_max": 17.3,
+     "centre_hole_min": 8.35,
+     "corner_radius_max": 0.6,
+     "spec": "R0.6 max (8x)",
+     "source": "Ferroxcube ER23/3.6/13 data sheet, 2008 Sep 01, recommended PCB cut-out"
     }
    },
    "height": {
@@ -119,13 +149,36 @@
     "3C97": 330,
     "3F36": 340,
     "3F46": 330
+   },
+   "manufacturer": "Ferroxcube",
+   "datasheet": {
+    "document": "Ferroxcube ER23/3.6/13, planar ER cores and accessories data sheet (2008 Sep 01); product specification (2020-02-28)",
+    "dimensions_mm": {
+     "A (length)": "23.2 ±0.45",
+     "B (depth)": "12.5 ±0.25",
+     "C (leg opening)": "17.5 min",
+     "D2 (window diameter)": "20.2 ±0.4",
+     "D3 (centre post)": "8.0 ±0.2",
+     "E (half height)": "3.6 ±0.1",
+     "F (window recess)": "1.6 ±0.1",
+     "R (plan corners)": "0.8 (8x)"
+    },
+    "winding_data": {
+     "winding_area_mm2": 19.5,
+     "average_track_length_mm": 44.3,
+     "footprint_area_mm2": 375
+    },
+    "sources": [
+     "https://dtsheet.com/model/1621301",
+     "https://www.ferroxcube.com/zh-CN/products_ferroxcube/detail/shape_cores_accessories/planar_er_cores"
+    ]
    }
   },
   {
    "name": "ER11/2.5/6",
    "vendor": "Ferroxcube",
    "family": "ER planar",
-   "notes": "Twin lapped ER halves (no I plate). Total winding window = 2 x window_recess = 3.0 nom / 3.0 mmc. Ferroxcube tolerances are single-sided in the favorable direction for every fit dimension (A/B/D3 +0/-tol, D2/F +tol/-0), so mmc = nom for a, bd, din, dout and recess. Sheet also gives C = 8.00 +0.2/-0 (outer-leg inner-face span), not modelled here. Datasheet mass ~0.5 g/pcs -> 1.0 g/set. Geometric twin of the EPCOS 'EER 11 (ER 11/2.5/6 x2)' entry (same nominal footprint), but the vendors' effective parameters differ (Fx: Ae 11.9 / le 14.7 vs EPCOS Ae 12.4 / le 14.1) - keep each entry with its own vendor's numbers and A_L table. Source: Ferroxcube ER11/2.5/6 product specification, 2016.",
+   "notes": "Twin lapped ER halves (no I plate). Total winding window = 2 x window_recess = 3.0 nom / 3.0 mmc. Ferroxcube tolerances are single-sided in the favorable direction for every fit dimension (A/B/D3 +0/-tol, D2/F +tol/-0), so mmc = nom for a, bd, din, dout and recess. Sheet also gives C = 8.00 +0.2/-0 (outer-leg inner-face span), modelled since v7.6 as footprint.c. Datasheet mass ~0.5 g/pcs -> 1.0 g/set. Geometric twin of the EPCOS 'EER 11 (ER 11/2.5/6 x2)' entry (same nominal footprint), but the vendors' effective parameters differ (Fx: Ae 11.9 / le 14.7 vs EPCOS Ae 12.4 / le 14.1) - keep each entry with its own vendor's numbers and A_L table. Source: Ferroxcube ER11/2.5/6 product specification, 2016.",
    "assembly": {
     "type": "ER+ER",
     "gap_location": "center_post",
@@ -134,8 +187,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 14.19,
-    "outer_legs_area_mm2": 18.3,
-    "mating_area_source": "computed from the nominal footprint (pi/4*din^2; rectangle a x bd minus the clipped dout circle). Override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 16.12,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER11/2.5/6",
      "ER11/2.5/6"
@@ -161,6 +214,22 @@
      "nom": 11.0,
      "mmc": 11.0,
      "about": "overall core width (dim A); mmc = largest"
+    },
+    "c": {
+     "nom": 8.0,
+     "mmc": 8.0,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "8.00 +0.20/-0",
+     "basis": "datasheet",
+     "source": "Ferroxcube ER11/2.5/6 product specification, 2016 (dim C)"
+    },
+    "corner_radius": {
+     "outer": 0.4,
+     "tip": 0.4,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed on the sheet; assumed by size from the cores that list one (R0.5 at 13 mm, R0.8 at 18-23 mm, R1.0 at 25 mm)"
     }
    },
    "height": {
@@ -225,6 +294,22 @@
     "3C97": 330,
     "3F36": 340,
     "3F46": 330
+   },
+   "manufacturer": "Ferroxcube",
+   "datasheet": {
+    "document": "Ferroxcube ER11/2.5/6 product specification (2016)",
+    "dimensions_mm": {
+     "A (length)": "11.00 +0/-0.35",
+     "B (depth)": "6.00 +0/-0.20",
+     "C (leg opening)": "8.00 +0.20/-0",
+     "D2 (window diameter)": "8.70 +0.30/-0",
+     "D3 (centre post)": "4.25 +0/-0.25",
+     "E (half height)": "2.45 ±0.05",
+     "F (window recess)": "1.50 +0.15/-0"
+    },
+    "sources": [
+     "https://datasheet.sic-components.com/ER11_2.5_6.pdf"
+    ]
    }
   },
   {
@@ -240,8 +325,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 18.1,
-    "outer_legs_area_mm2": 23.05,
-    "mating_area_source": "computed from the nominal footprint (pi/4*din^2; rectangle a x bd minus the clipped dout circle). Override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 22.17,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER14.5/3/7",
      "ER14.5/3/7"
@@ -267,6 +352,22 @@
      "nom": 14.5,
      "mmc": 14.7,
      "about": "overall core width (dim A); mmc = largest"
+    },
+    "c": {
+     "nom": null,
+     "mmc": null,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": null,
+     "basis": "datasheet",
+     "source": "Ferroxcube ER14.5/3/7 product specification, 2016: dim C is the window diameter; no separate leg opening is dimensioned"
+    },
+    "corner_radius": {
+     "outer": 0.5,
+     "tip": 0.5,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed on the sheet; assumed by size from the cores that list one"
     }
    },
    "height": {
@@ -331,13 +432,28 @@
     "3C97": 330,
     "3F36": 340,
     "3F46": 330
+   },
+   "manufacturer": "Ferroxcube",
+   "datasheet": {
+    "document": "Ferroxcube ER14.5/3/7 product specification (2016)",
+    "dimensions_mm": {
+     "A (length)": "14.50 ±0.20",
+     "B (depth)": "6.80 +0/-0.20",
+     "C (window diameter)": "11.80 ±0.20",
+     "D3 (centre post)": "4.80 +0/-0.20",
+     "E (half height)": "2.95 ±0.05",
+     "F (window recess)": "1.55 +0.20/-0"
+    },
+    "sources": [
+     "https://datasheet.sic-components.com/ER14.5_3_7.pdf"
+    ]
    }
   },
   {
    "name": "ER18/3.2/10",
    "vendor": "Ferroxcube",
    "family": "ER planar",
-   "notes": "Twin lapped ER halves (no I plate). Total winding window = 2 x window_recess = 3.2 nom / 3.0 mmc. Geometric twin of the EPCOS 'EER 18 (ER 18/3/10 x2)' entry - identical nominal footprint, height and effective parameters (Ae 30.2, le 22.1, Ve 667) - EXCEPT window recess: Fx F = 1.60 +/-0.10 (mmc 1.50) vs EPCOS D = 1.55 (mmc 1.45), so the two are not stack-budget interchangeable at mmc. Sheet also gives C = 13.50 mm min, not modelled here. Datasheet mass ~1.6 g/pcs -> 3.2 g/set. Source: Ferroxcube ER18/3.2/10 product specification, 2016.",
+   "notes": "Twin lapped ER halves (no I plate). Total winding window = 2 x window_recess = 3.2 nom / 3.0 mmc. Geometric twin of the EPCOS 'EER 18 (ER 18/3/10 x2)' entry - identical nominal footprint, height and effective parameters (Ae 30.2, le 22.1, Ve 667) - EXCEPT window recess: Fx F = 1.60 +/-0.10 (mmc 1.50) vs EPCOS D = 1.55 (mmc 1.45), so the two are not stack-budget interchangeable at mmc. Sheet also gives C = 13.50 mm min, modelled since v7.6 as footprint.c. Datasheet mass ~1.6 g/pcs -> 3.2 g/set. Source: Ferroxcube ER18/3.2/10 product specification, 2016.",
    "assembly": {
     "type": "ER+ER",
     "gap_location": "center_post",
@@ -346,8 +462,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 30.19,
-    "outer_legs_area_mm2": 33.69,
-    "mating_area_source": "computed from the nominal footprint (pi/4*din^2; rectangle a x bd minus the clipped dout circle). Override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 31.45,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER18/3.2/10",
      "ER18/3.2/10"
@@ -373,6 +489,32 @@
      "nom": 18.0,
      "mmc": 18.35,
      "about": "overall core width (dim A); mmc = largest"
+    },
+    "c": {
+     "nom": 13.5,
+     "mmc": 13.5,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "13.5 min",
+     "basis": "datasheet",
+     "source": "Ferroxcube ER18/3.2/10 data sheet, 2008 Sep 01, Fig.1 (MFP028)"
+    },
+    "corner_radius": {
+     "outer": 0.8,
+     "tip": 0.8,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "R0.8 (8x)",
+     "basis": "datasheet",
+     "source": "Ferroxcube ER18/3.2/10 data sheet, 2008 Sep 01, Fig.1 (MFP028)"
+    },
+    "recommended_cutout": {
+     "overall_length_min": 18.55,
+     "slot_height_min": 10.1,
+     "window_diameter_max": 15.1,
+     "leg_opening_max": 13.3,
+     "centre_hole_min": 6.5,
+     "corner_radius_max": 0.6,
+     "spec": "R0.6 max (8x)",
+     "source": "Ferroxcube ER18/3.2/10 data sheet, 2008 Sep 01, Fig.2 (MFP030)"
     }
    },
    "height": {
@@ -437,6 +579,29 @@
     "3C97": 330,
     "3F36": 340,
     "3F46": 330
+   },
+   "manufacturer": "Ferroxcube",
+   "datasheet": {
+    "document": "Ferroxcube ER18/3.2/10, planar ER cores and accessories data sheet (2008 Sep 01)",
+    "dimensions_mm": {
+     "A (length)": "18.0 ±0.35",
+     "B (depth)": "9.7 ±0.2",
+     "C (leg opening)": "13.5 min",
+     "D2 (window diameter)": "15.6 ±0.3",
+     "D3 (centre post)": "6.2 ±0.15",
+     "E (half height)": "3.15 ±0.1",
+     "F (window recess)": "1.6 ±0.1",
+     "R (plan corners)": "0.8 (8x)"
+    },
+    "winding_data": {
+     "winding_area_mm2": 15.0,
+     "average_track_length_mm": 34.2,
+     "footprint_area_mm2": 225
+    },
+    "sources": [
+     "https://dtsheet.com/model/1621169",
+     "https://en.eeworld.com.cn/datasheet/view/3313314.html"
+    ]
    }
   },
   {
@@ -452,8 +617,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 19.63,
-    "outer_legs_area_mm2": 24.89,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 22.62,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "EQ 13/2.85/8.7",
      "EQ 13/2.85/8.7"
@@ -479,6 +644,22 @@
      "nom": 12.8,
      "mmc": 13.1,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 9.05,
+     "mmc": 8.75,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "9.05 ±0.3 (Ferroxcube EQ13); G 8.75 min (Fair-Rite EQ13/2.9/8.7)",
+     "basis": "same shape, other maker",
+     "source": "not in the TDK text tables; taken from the same IEC 62317-9 shape: Ferroxcube EQ13 data sheet 2008 Sep 01 (CBW561) and Fair-Rite EQ13/2.9/8.7 (G min)"
+    },
+    "corner_radius": {
+     "outer": 0.5,
+     "tip": 0.4,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "R0.5 on the mating plate PLT13/9/1 (Ferroxcube)",
+     "basis": "assumed",
+     "source": "not listed for the EQ half. Outer: the plate corner radius of the same shape (Ferroxcube PLT13/9/1, R0.5). Tip: assumed at about 45 % of the tip-flat length"
     }
    },
    "height": {
@@ -528,6 +709,25 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "12.80 ±0.30",
+     "B (half height)": "2.85 ±0.075",
+     "C (depth)": "8.70 ±0.25",
+     "D (window recess)": "1.75 ±0.125",
+     "E (window diameter)": "11.20 ±0.30",
+     "F (centre post)": "5.00 ±0.15",
+     "leg opening": "9.05 ±0.3 (Ferroxcube EQ13); G 8.75 min (Fair-Rite EQ13/2.9/8.7)"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://dtsheet.com/model/1620487",
+     "https://cdn.components.ru/media/PDF/6121431.pdf",
+     "https://fair-rite.com/print_product.php?pid=32822"
+    ]
    }
   },
   {
@@ -543,8 +743,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 19.63,
-    "outer_legs_area_mm2": 24.89,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 22.62,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "EQ 13/2.85/8.7",
      "I 13/1/8.7"
@@ -570,6 +770,22 @@
      "nom": 12.8,
      "mmc": 13.1,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 9.05,
+     "mmc": 8.75,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "9.05 ±0.3 (Ferroxcube EQ13); G 8.75 min (Fair-Rite EQ13/2.9/8.7)",
+     "basis": "same shape, other maker",
+     "source": "not in the TDK text tables; taken from the same IEC 62317-9 shape: Ferroxcube EQ13 data sheet 2008 Sep 01 (CBW561) and Fair-Rite EQ13/2.9/8.7 (G min)"
+    },
+    "corner_radius": {
+     "outer": 0.5,
+     "tip": 0.4,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "R0.5 on the mating plate PLT13/9/1 (Ferroxcube)",
+     "basis": "assumed",
+     "source": "not listed for the EQ half. Outer: the plate corner radius of the same shape (Ferroxcube PLT13/9/1, R0.5). Tip: assumed at about 45 % of the tip-flat length"
     }
    },
    "height": {
@@ -619,6 +835,30 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "12.80 ±0.30",
+     "B (half height)": "2.85 ±0.075",
+     "C (depth)": "8.70 ±0.25",
+     "D (window recess)": "1.75 ±0.125",
+     "E (window diameter)": "11.20 ±0.30",
+     "F (centre post)": "5.00 ±0.15",
+     "leg opening": "9.05 ±0.3 (Ferroxcube EQ13); G 8.75 min (Fair-Rite EQ13/2.9/8.7)"
+    },
+    "plate_dimensions_mm": {
+     "A (length)": "12.80 ±0.30",
+     "B (thickness)": "1.10 ±0.10",
+     "C (depth)": "8.70 ±0.25"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://dtsheet.com/model/1620487",
+     "https://cdn.components.ru/media/PDF/6121431.pdf",
+     "https://fair-rite.com/print_product.php?pid=32822"
+    ]
    }
   },
   {
@@ -634,8 +874,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 60.82,
-    "outer_legs_area_mm2": 56.44,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 54.77,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "EQ 20/6.3/14",
      "EQ 20/6.3/14"
@@ -661,6 +901,22 @@
      "nom": 20.0,
      "mmc": 20.35,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 12.86,
+     "mmc": 12.5,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "12.86 ±0.35 (Ferroxcube EQ20/R); G 12.50 min (Fair-Rite EQ20/6.4/14)",
+     "basis": "same shape, other maker",
+     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube EQ20/R product specification 2016 (dim C) and Fair-Rite EQ20/6.4/14 (G min). Cross-check: with this opening the two legs give 55 mm2, the listed A_min"
+    },
+    "corner_radius": {
+     "outer": 0.8,
+     "tip": 0.3,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed. Outer: assumed by size from the cores that list one. Tip: assumed at about 45 % of the tip-flat length (the flat is only 0.5 to 0.7 mm long on this shape)"
     }
    },
    "height": {
@@ -714,6 +970,24 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "20.00 ±0.35",
+     "B (half height)": "6.30 ±0.10",
+     "C (depth)": "14.00 ±0.30",
+     "D (window recess)": "4.10 ±0.15",
+     "E (window diameter)": "18.00 ±0.35",
+     "F (centre post)": "8.80 ±0.15",
+     "leg opening": "12.86 ±0.35 (Ferroxcube EQ20/R); G 12.50 min (Fair-Rite EQ20/6.4/14)"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://static6.arrow.com/aropdfconversion/492579a918036ae5cf0998bb67bbc07040d63827/417eq20_r_plt20_14_2_s.pdf",
+     "https://fair-rite.com/print_product.php?pid=32818"
+    ]
    }
   },
   {
@@ -729,8 +1003,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 60.82,
-    "outer_legs_area_mm2": 61.34,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 54.77,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "EQ 20/6.3/14",
      "I 20/2.3/14"
@@ -756,6 +1030,22 @@
      "nom": 20.35,
      "mmc": 20.7,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 12.86,
+     "mmc": 12.5,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "12.86 ±0.35 (Ferroxcube EQ20/R); G 12.50 min (Fair-Rite EQ20/6.4/14)",
+     "basis": "same shape, other maker",
+     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube EQ20/R product specification 2016 (dim C) and Fair-Rite EQ20/6.4/14 (G min). Cross-check: with this opening the two legs give 55 mm2, the listed A_min"
+    },
+    "corner_radius": {
+     "outer": 0.8,
+     "tip": 0.3,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed. Outer: assumed by size from the cores that list one. Tip: assumed at about 45 % of the tip-flat length (the flat is only 0.5 to 0.7 mm long on this shape)"
     }
    },
    "height": {
@@ -814,6 +1104,29 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "20.00 ±0.35",
+     "B (half height)": "6.30 ±0.10",
+     "C (depth)": "14.00 ±0.30",
+     "D (window recess)": "4.10 ±0.15",
+     "E (window diameter)": "18.00 ±0.35",
+     "F (centre post)": "8.80 ±0.15",
+     "leg opening": "12.86 ±0.35 (Ferroxcube EQ20/R); G 12.50 min (Fair-Rite EQ20/6.4/14)"
+    },
+    "plate_dimensions_mm": {
+     "A (length)": "20.35 ±0.35",
+     "B (thickness)": "2.30 ±0.05",
+     "C (depth)": "14.00 ±0.30"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://static6.arrow.com/aropdfconversion/492579a918036ae5cf0998bb67bbc07040d63827/417eq20_r_plt20_14_2_s.pdf",
+     "https://fair-rite.com/print_product.php?pid=32818"
+    ]
    }
   },
   {
@@ -829,8 +1142,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 95.03,
-    "outer_legs_area_mm2": 104.26,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 100.79,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "EQ 25/5.6/18",
      "EQ 25/5.6/18"
@@ -856,6 +1169,22 @@
      "nom": 25.0,
      "mmc": 25.4,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 15.2,
+     "mmc": 14.4,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "15.2 ±0.7 (Ferroxcube EQ25/LP); G 14.4 min (Fair-Rite EQ25/5.6/18)",
+     "basis": "same shape, other maker",
+     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube EQ25/LP data sheet 2008 Sep 01 (MFP004) and Fair-Rite EQ25/5.6/18 (G min, the smaller minimum is used)"
+    },
+    "corner_radius": {
+     "outer": 1.0,
+     "tip": 0.3,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "R1.0 on the mating plate PLT25/18/2 (Ferroxcube)",
+     "basis": "assumed",
+     "source": "not listed for the EQ half. Outer: the plate corner radius of the same shape (Ferroxcube PLT25/18/2, R1.0). Tip: assumed at about 45 % of the tip-flat length (0.7 to 1.0 mm)"
     }
    },
    "height": {
@@ -899,6 +1228,25 @@
      "A_L_nH": 2400,
      "tol_pct": 25
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "25.00 ±0.40",
+     "B (half height)": "5.60 ±0.05",
+     "C (depth)": "18.00 ±0.30",
+     "D (window recess)": "3.20 ±0.15",
+     "E (window diameter)": "22.00 ±0.40",
+     "F (centre post)": "11.00 ±0.20",
+     "leg opening": "15.2 ±0.7 (Ferroxcube EQ25/LP); G 14.4 min (Fair-Rite EQ25/5.6/18)"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://static.chipdip.ru/lib/355/DOC011355614.pdf",
+     "https://dtsheet.com/model/1620506",
+     "https://fair-rite.com/print_product.php?pid=32824"
+    ]
    }
   },
   {
@@ -914,8 +1262,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 95.03,
-    "outer_legs_area_mm2": 104.26,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 100.79,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "EQ 25/5.6/18",
      "I 25/2.3/18"
@@ -941,6 +1289,22 @@
      "nom": 25.0,
      "mmc": 25.4,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 15.2,
+     "mmc": 14.4,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "15.2 ±0.7 (Ferroxcube EQ25/LP); G 14.4 min (Fair-Rite EQ25/5.6/18)",
+     "basis": "same shape, other maker",
+     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube EQ25/LP data sheet 2008 Sep 01 (MFP004) and Fair-Rite EQ25/5.6/18 (G min, the smaller minimum is used)"
+    },
+    "corner_radius": {
+     "outer": 1.0,
+     "tip": 0.3,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "R1.0 on the mating plate PLT25/18/2 (Ferroxcube)",
+     "basis": "assumed",
+     "source": "not listed for the EQ half. Outer: the plate corner radius of the same shape (Ferroxcube PLT25/18/2, R1.0). Tip: assumed at about 45 % of the tip-flat length (0.7 to 1.0 mm)"
     }
    },
    "height": {
@@ -990,6 +1354,30 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "25.00 ±0.40",
+     "B (half height)": "5.60 ±0.05",
+     "C (depth)": "18.00 ±0.30",
+     "D (window recess)": "3.20 ±0.15",
+     "E (window diameter)": "22.00 ±0.40",
+     "F (centre post)": "11.00 ±0.20",
+     "leg opening": "15.2 ±0.7 (Ferroxcube EQ25/LP); G 14.4 min (Fair-Rite EQ25/5.6/18)"
+    },
+    "plate_dimensions_mm": {
+     "A (length)": "25.00 ±0.40",
+     "B (thickness)": "2.30 ±0.05",
+     "C (depth)": "18.00 ±0.30"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://static.chipdip.ru/lib/355/DOC011355614.pdf",
+     "https://dtsheet.com/model/1620506",
+     "https://fair-rite.com/print_product.php?pid=32824"
+    ]
    }
   },
   {
@@ -1005,8 +1393,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 95.03,
-    "outer_legs_area_mm2": 137.23,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 132.46,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "EQ 30/8/20",
      "EQ 30/8/20"
@@ -1032,6 +1420,22 @@
      "nom": 30.0,
      "mmc": 30.4,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 19.45,
+     "mmc": 19.05,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "19.45 ±0.4",
+     "basis": "datasheet",
+     "source": "EPCOS EQ 30/8 data sheet (B66506), September 2006, drawing FEK0446-F; identical on the Ferroxcube EQ30 data sheet (CBW562)"
+    },
+    "corner_radius": {
+     "outer": 1.0,
+     "tip": 0.5,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed. Outer: assumed by size from the cores that list one. Tip: assumed at about 45 % of the tip-flat length"
     }
    },
    "height": {
@@ -1085,6 +1489,24 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "30.00 ±0.40",
+     "B (half height)": "8.00 ±0.15",
+     "C (depth)": "20.00 ±0.30",
+     "D (window recess)": "5.30 ±0.20",
+     "E (window diameter)": "26.00 ±0.40",
+     "F (centre post)": "11.00 ±0.20",
+     "leg opening": "19.45 ±0.4"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://dtsheet.com/model/957309",
+     "https://datasheet.sic-components.com/eq30.pdf"
+    ]
    }
   },
   {
@@ -1100,8 +1522,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 95.03,
-    "outer_legs_area_mm2": 137.23,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 132.46,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "EQ 30/8/20",
      "I 30/2.7/20"
@@ -1127,6 +1549,22 @@
      "nom": 30.0,
      "mmc": 30.4,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 19.45,
+     "mmc": 19.05,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "19.45 ±0.4",
+     "basis": "datasheet",
+     "source": "EPCOS EQ 30/8 data sheet (B66506), September 2006, drawing FEK0446-F; identical on the Ferroxcube EQ30 data sheet (CBW562)"
+    },
+    "corner_radius": {
+     "outer": 1.0,
+     "tip": 0.5,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed. Outer: assumed by size from the cores that list one. Tip: assumed at about 45 % of the tip-flat length"
     }
    },
    "height": {
@@ -1185,6 +1623,29 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "30.00 ±0.40",
+     "B (half height)": "8.00 ±0.15",
+     "C (depth)": "20.00 ±0.30",
+     "D (window recess)": "5.30 ±0.20",
+     "E (window diameter)": "26.00 ±0.40",
+     "F (centre post)": "11.00 ±0.20",
+     "leg opening": "19.45 ±0.4"
+    },
+    "plate_dimensions_mm": {
+     "A (length)": "30.00 ±0.40",
+     "B (thickness)": "2.70 ±0.10",
+     "C (depth)": "20.00 ±0.30"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://dtsheet.com/model/957309",
+     "https://datasheet.sic-components.com/eq30.pdf"
+    ]
    }
   },
   {
@@ -1200,8 +1661,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 9.62,
-    "outer_legs_area_mm2": 13.0,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 11.08,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER 9.5/2.5/5",
      "ER 9.5/2.5/5"
@@ -1227,6 +1688,22 @@
      "nom": 9.5,
      "mmc": 9.5,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 7.1,
+     "mmc": 7.1,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "7.10 +0.20/-0 (Ferroxcube ER9.5/2.5/5)",
+     "basis": "same shape, other maker",
+     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube ER9.5/2.5/5 product specification 2016 (dim C)"
+    },
+    "corner_radius": {
+     "outer": 0.4,
+     "tip": 0.4,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed; assumed by size from the cores that list one"
     }
    },
    "height": {
@@ -1270,6 +1747,23 @@
      "A_L_nH": 480,
      "tol_pct": "+30/-20"
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "9.50 +0/-0.30",
+     "B (set height)": "5.00 +0/-0.20",
+     "C (depth)": "5.00 +0/-0.20",
+     "D (set window)": "3.20 +0.30/-0",
+     "E (window diameter)": "7.50 +0.25/-0",
+     "F (centre post)": "3.50 +0/-0.20",
+     "leg opening": "7.10 +0.20/-0 (Ferroxcube ER9.5/2.5/5)"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://datasheet.sic-components.com/ER9.5_2.5_5.pdf"
+    ]
    }
   },
   {
@@ -1285,8 +1779,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 14.19,
-    "outer_legs_area_mm2": 18.3,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 16.12,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER 11/2.5/6",
      "ER 11/2.5/6"
@@ -1312,6 +1806,22 @@
      "nom": 11.0,
      "mmc": 11.0,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 8.0,
+     "mmc": 8.0,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "8.00 +0.20/-0 (Ferroxcube ER11/2.5/6)",
+     "basis": "same shape, other maker",
+     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube ER11/2.5/6 product specification 2016 (dim C)"
+    },
+    "corner_radius": {
+     "outer": 0.4,
+     "tip": 0.4,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed; assumed by size from the cores that list one"
     }
    },
    "height": {
@@ -1355,6 +1865,23 @@
      "A_L_nH": 640,
      "tol_pct": "+30/-20"
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "11.00 +0/-0.35",
+     "B (set height)": "5.00 +0/-0.20",
+     "C (depth)": "6.00 +0/-0.20",
+     "D (set window)": "3.00 +0.30/-0",
+     "E (window diameter)": "8.70 +0.30/-0",
+     "F (centre post)": "4.25 +0/-0.20",
+     "leg opening": "8.00 +0.20/-0 (Ferroxcube ER11/2.5/6)"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://datasheet.sic-components.com/ER11_2.5_6.pdf"
+    ]
    }
   },
   {
@@ -1370,8 +1897,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 17.35,
-    "outer_legs_area_mm2": 22.57,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 21.7,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER 14.5/3/6.7",
      "ER 14.5/3/6.7"
@@ -1397,6 +1924,22 @@
      "nom": 14.5,
      "mmc": 14.7,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": null,
+     "mmc": null,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": null,
+     "basis": "same shape, other maker",
+     "source": "no leg opening is dimensioned for this shape (the Ferroxcube ER14.5/3/7 sheet gives only the window diameter); the window arc is taken to the leg edge"
+    },
+    "corner_radius": {
+     "outer": 0.5,
+     "tip": 0.5,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed; assumed by size from the cores that list one"
     }
    },
    "height": {
@@ -1440,6 +1983,22 @@
      "A_L_nH": 750,
      "tol_pct": "+30/-20"
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "14.50 ±0.20",
+     "B (set height)": "5.90 ±0.10",
+     "C (depth)": "6.70 ±0.10",
+     "D (set window)": "3.30 ±0.20",
+     "E (window diameter)": "11.80 ±0.20",
+     "F (centre post)": "4.70 ±0.10"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://datasheet.sic-components.com/ER14.5_3_7.pdf"
+    ]
    }
   },
   {
@@ -1455,8 +2014,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 30.19,
-    "outer_legs_area_mm2": 33.69,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 31.45,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER 18/3/10",
      "ER 18/3/10"
@@ -1482,6 +2041,22 @@
      "nom": 18.0,
      "mmc": 18.35,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 13.5,
+     "mmc": 13.5,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "13.5 min.",
+     "basis": "datasheet",
+     "source": "EPCOS ER 18/3/10 data sheet (B66480), September 2006, drawing FEK0461-N"
+    },
+    "corner_radius": {
+     "outer": 0.8,
+     "tip": 0.8,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "R0.8 (8x) (Ferroxcube ER18/3.2/10)",
+     "basis": "same shape, other maker",
+     "source": "not on the TDK sheet; taken from the same shape, Ferroxcube ER18/3.2/10 data sheet (MFP028)"
     }
    },
    "height": {
@@ -1534,6 +2109,23 @@
      "A_L_nH": 1200,
      "tol_pct": 25
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "18.00 ±0.35",
+     "B (half height)": "3.15 ±0.10",
+     "C (depth)": "9.70 ±0.20",
+     "D (window recess)": "1.55 ±0.10",
+     "E (window diameter)": "15.60 ±0.30",
+     "F (centre post)": "6.20 ±0.15",
+     "leg opening": "13.5 min."
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://datasheetspdf.com/pdf/740704/EPCOS/B66480/1"
+    ]
    }
   },
   {
@@ -1549,8 +2141,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 50.27,
-    "outer_legs_area_mm2": 54.7,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 51.73,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER 23/5/13",
      "ER 23/5/13"
@@ -1576,6 +2168,22 @@
      "nom": 23.2,
      "mmc": 23.65,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 17.5,
+     "mmc": 17.5,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "17.5 min.",
+     "basis": "datasheet",
+     "source": "EPCOS ER 23/5/13 data sheet (B66482), September 2006, drawing FEK0462-W"
+    },
+    "corner_radius": {
+     "outer": 0.8,
+     "tip": 0.8,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "R0.8 (8x) (Ferroxcube ER23/3.6/13)",
+     "basis": "same shape, other maker",
+     "source": "not on the TDK sheet; taken from the same plan shape, Ferroxcube ER23/3.6/13 data sheet"
     }
    },
    "height": {
@@ -1628,6 +2236,23 @@
      "A_L_nH": 1400,
      "tol_pct": 25
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "23.20 ±0.45",
+     "B (half height)": "5.10 ±0.10",
+     "C (depth)": "12.50 ±0.25",
+     "D (window recess)": "3.10 ±0.10",
+     "E (window diameter)": "20.20 ±0.40",
+     "F (centre post)": "8.00 ±0.20",
+     "leg opening": "17.5 min."
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://datasheetspdf.com/pdf/740708/EPCOS/B66482P/1"
+    ]
    }
   },
   {
@@ -1643,8 +2268,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 50.27,
-    "outer_legs_area_mm2": 54.7,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 51.73,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER 23/5/13",
      "I 23/2/13"
@@ -1670,6 +2295,22 @@
      "nom": 23.2,
      "mmc": 23.65,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 17.5,
+     "mmc": 17.5,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "17.5 min.",
+     "basis": "datasheet",
+     "source": "EPCOS ER 23/5/13 data sheet (B66482), September 2006, drawing FEK0462-W"
+    },
+    "corner_radius": {
+     "outer": 0.8,
+     "tip": 0.8,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "R0.8 (8x) (Ferroxcube ER23/3.6/13)",
+     "basis": "same shape, other maker",
+     "source": "not on the TDK sheet; taken from the same plan shape, Ferroxcube ER23/3.6/13 data sheet"
     }
    },
    "height": {
@@ -1728,6 +2369,28 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "23.20 ±0.45",
+     "B (half height)": "5.10 ±0.10",
+     "C (depth)": "12.50 ±0.25",
+     "D (window recess)": "3.10 ±0.10",
+     "E (window diameter)": "20.20 ±0.40",
+     "F (centre post)": "8.00 ±0.20",
+     "leg opening": "17.5 min."
+    },
+    "plate_dimensions_mm": {
+     "A (length)": "23.20 ±0.45",
+     "B (thickness)": "2.10 ±0.10",
+     "C (depth)": "12.50 ±0.25"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://datasheetspdf.com/pdf/740708/EPCOS/B66482P/1"
+    ]
    }
   },
   {
@@ -1743,8 +2406,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 69.4,
-    "outer_legs_area_mm2": 75.85,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 70.57,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER 25/6/15",
      "ER 25/6/15"
@@ -1770,6 +2433,22 @@
      "nom": 25.0,
      "mmc": 25.5,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 18.3,
+     "mmc": 18.3,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "18.3 min.",
+     "basis": "datasheet",
+     "source": "EPCOS ER 25/6/15 data sheet (B66484), September 2006, drawing FEK0464-D"
+    },
+    "corner_radius": {
+     "outer": 1.0,
+     "tip": 1.0,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "4-R1.0 (Hitachi / Proterial drawing HM03106S of ER25/6/15)",
+     "basis": "same shape, other maker",
+     "source": "not on the TDK sheet; taken from another maker's drawing of the same shape (Hitachi Ferrite Electronics HM03106S, 4-R1.0)"
     }
    },
    "height": {
@@ -1823,6 +2502,24 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "25.00 ±0.50",
+     "B (half height)": "5.50 ±0.10",
+     "C (depth)": "14.80 ±0.30",
+     "D (window recess)": "3.10 ±0.10",
+     "E (window diameter)": "21.70 ±0.40",
+     "F (centre post)": "9.40 ±0.20",
+     "leg opening": "18.3 min."
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://dtsheet.com/model/957286",
+     "https://www.mouser.com/datasheet/2/957/eir_25_8_14_8-2065613.pdf"
+    ]
    }
   },
   {
@@ -1838,8 +2535,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 69.4,
-    "outer_legs_area_mm2": 75.85,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 70.57,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER 25/6/15",
      "I 25/3/15"
@@ -1865,6 +2562,22 @@
      "nom": 25.0,
      "mmc": 25.5,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 18.3,
+     "mmc": 18.3,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": "18.3 min.",
+     "basis": "datasheet",
+     "source": "EPCOS ER 25/6/15 data sheet (B66484), September 2006, drawing FEK0464-D"
+    },
+    "corner_radius": {
+     "outer": 1.0,
+     "tip": 1.0,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": "4-R1.0 (Hitachi / Proterial drawing HM03106S of ER25/6/15)",
+     "basis": "same shape, other maker",
+     "source": "not on the TDK sheet; taken from another maker's drawing of the same shape (Hitachi Ferrite Electronics HM03106S, 4-R1.0)"
     }
    },
    "height": {
@@ -1923,6 +2636,29 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "25.00 ±0.50",
+     "B (half height)": "5.50 ±0.10",
+     "C (depth)": "14.80 ±0.30",
+     "D (window recess)": "3.10 ±0.10",
+     "E (window diameter)": "21.70 ±0.40",
+     "F (centre post)": "9.40 ±0.20",
+     "leg opening": "18.3 min."
+    },
+    "plate_dimensions_mm": {
+     "A (length)": "25.00 ±0.50",
+     "B (thickness)": "2.50 ±0.10",
+     "C (depth)": "14.80 ±0.30"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
+     "https://dtsheet.com/model/957286",
+     "https://www.mouser.com/datasheet/2/957/eir_25_8_14_8-2065613.pdf"
+    ]
    }
   },
   {
@@ -1938,8 +2674,8 @@
      "outer_legs"
     ],
     "center_post_area_mm2": 98.52,
-    "outer_legs_area_mm2": 105.1,
-    "mating_area_source": "computed from the nominal footprint (pi/4*F^2; rectangle A x C minus the clipped E circle). EQ/ER outlines are not exact rectangles - override with datasheet or measured lapped-face areas if available.",
+    "outer_legs_area_mm2": 100.79,
+    "mating_area_source": "center post: pi/4 x post diameter^2. Outer legs: area of the nominal plan outline of both legs, including the leg-tip flats (footprint.c) and the corner radii (v7.6; earlier versions took the window arc to the leg edge with sharp corners). Override with measured lapped-face areas if available.",
     "pieces": [
      "ER 32/5/21",
      "ER 32/5/21"
@@ -1965,6 +2701,22 @@
      "nom": 32.0,
      "mmc": 32.6,
      "about": "overall width (dim A, worst piece); mmc = largest"
+    },
+    "c": {
+     "nom": 23.2,
+     "mmc": 23.2,
+     "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
+     "spec": null,
+     "basis": "assumed",
+     "source": "NOT FOUND in any text table or drawing text that could be read. Assumed: the opening that gives the two outer legs 1.04 x the centre-post area, the ratio found on ER 23 and ER 25. Upper bound from the sheet: 24.4 mm, because A_min (98.5 mm2) equals the centre-post area. VERIFY ON THE SUPPLIER DRAWING before releasing a board for this core"
+    },
+    "corner_radius": {
+     "outer": 1.0,
+     "tip": 1.0,
+     "about": "plan-view corner radii of one half: outer = the four outside corners, tip = the four corners where a leg-tip flat (or the window arc) meets a long side",
+     "spec": null,
+     "basis": "assumed",
+     "source": "not listed; assumed by size from the cores that list one"
     }
    },
    "height": {
@@ -2018,6 +2770,21 @@
      "tol_pct": 25,
      "preliminary": true
     }
+   },
+   "manufacturer": "TDK",
+   "datasheet": {
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "dimensions_mm": {
+     "A (length)": "32.00 ±0.60",
+     "B (half height)": "5.10 ±0.10",
+     "C (depth)": "21.00 ±0.40",
+     "D (window recess)": "2.70 ±0.10",
+     "E (window diameter)": "29.70 ±0.50",
+     "F (centre post)": "11.20 ±0.20"
+    },
+    "sources": [
+     "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf"
+    ]
    }
   },
   {
@@ -2056,6 +2823,18 @@
     "a": {
      "nom": null,
      "mmc": null
+    },
+    "c": {
+     "nom": null,
+     "mmc": null,
+     "basis": null,
+     "source": null
+    },
+    "corner_radius": {
+     "outer": null,
+     "tip": null,
+     "basis": null,
+     "source": null
     }
    },
    "height": {
@@ -2078,7 +2857,13 @@
     "V_e_mm3": null,
     "source": null
    },
-   "materials": {}
+   "materials": {},
+   "manufacturer": null,
+   "datasheet": {
+    "document": null,
+    "dimensions_mm": {},
+    "sources": []
+   }
   }
  ]
 }

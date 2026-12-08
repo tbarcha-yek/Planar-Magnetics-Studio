@@ -1,4 +1,13 @@
-"""Native analysis windows and export forms for Planar Magnetics Studio."""
+"""Native analysis windows and export forms for Planar Magnetics Studio.
+
+v7.6.0  The via check has no Slot detail tab (the cut-out corner is no longer
+        a fit problem with the real core outline). AnalysisWindow takes
+        `views`, a switch above the chart; DC resistance uses it for
+        Current density / Potential.
+v7.5.0  Presentation layout: a verdict badge and KPI tiles above each result,
+        charts from planar_magnetics_visuals, and a figure canvas that always
+        covers its widget (no stale row of pixels after a resize).
+"""
 
 import math
 import tkinter as tk
@@ -7,13 +16,18 @@ from tkinter import font as tkfont, ttk
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
-INK = "#162D36"
-MUTED = "#48616B"
-TEAL = "#12675F"
-PALE = "#EAF3F1"
-LINE = "#D3E0DE"
-PAPER = "#FFFFFF"
-ERROR = "#983B27"
+import planar_magnetics_visuals as visuals
+
+_P = visuals.LIGHT
+INK = _P["ink"]
+MUTED = _P["muted"]
+NAVY = _P["navy"]
+PALE = _P["panel"]
+LINE = _P["rule"]
+PAPER = _P["bg"]
+ERROR = _P["bad"]
+TONES = {"ok": _P["ok"], "warn": _P["warn"], "bad": _P["bad"], "navy": _P["navy"],
+         "ink": _P["ink"], "muted": _P["muted"]}
 
 
 class StudioFigureCanvas(FigureCanvasTkAgg):
@@ -21,7 +35,23 @@ class StudioFigureCanvas(FigureCanvasTkAgg):
 
     def __init__(self, figure, master):
         super().__init__(figure, master=master)
+        self.get_tk_widget().configure(background=_hex(figure.get_facecolor()))
         self.get_tk_widget().bind("<Map>", self._fit_on_map, add="+")
+
+    def resize(self, event):
+        # width / dpi * dpi can land one ulp below an integer (431 px ->
+        # 430.99999999999994), so Agg renders one row short of the Tk image
+        # and the uncovered row keeps pixels from the previous frame. Nudge
+        # the size up, and start every new size from a blank image.
+        widget = self.get_tk_widget()
+        widget.configure(background=_hex(self.figure.get_facecolor()))
+        super().resize(event)
+        dpi = self.figure.dpi
+        self.figure.set_size_inches((event.width + 1e-6) / dpi,
+                                    (event.height + 1e-6) / dpi, forward=False)
+        photo = getattr(self, "_tkphoto", None)
+        if photo is not None:
+            photo.blank()
 
     def _fit_on_map(self, event):
         # TkAgg can update the figure DPI on Map after the last Configure.
@@ -35,6 +65,21 @@ class StudioFigureCanvas(FigureCanvasTkAgg):
             self.resize(event)
 
 
+def _hex(color):
+    from matplotlib.colors import to_hex
+    return to_hex(color)
+
+
+def _toolbar(canvas, parent):
+    """Matplotlib navigation toolbar on the panel colour instead of system grey."""
+    bar = NavigationToolbar2Tk(canvas, parent, pack_toolbar=False)
+    bar.configure(background=PALE)
+    for item in bar.winfo_children():
+        if isinstance(item, (tk.Label, tk.Button, tk.Checkbutton, tk.Frame)):
+            item.configure(background=PALE)
+    return bar
+
+
 def _face(widget, size, bold=False):
     family = tkfont.nametofont("TkDefaultFont", root=widget).actual("family")
     return (family, size, "bold" if bold else "normal")
@@ -45,8 +90,15 @@ def _label(parent, text, size=10, color=INK, bg=PAPER, bold=False, **options):
                     foreground=color, background=bg, anchor="w", **options)
 
 
-def _place(window, parent, width, height):
-    """Size to the available desktop and center relative to the design."""
+def _place(window, parent, width, height, measured_height=False):
+    """Size to the available desktop and center relative to the design.
+    The requested size is in 96-dpi pixels and grows with display scaling,
+    like the main window, so tiles and charts keep their proportions. A
+    height measured from the widgets is already in device pixels."""
+    ratio = parent.winfo_fpixels("1i") / 96
+    if ratio >= 1.05:
+        width = round(width * ratio)
+        height = round(height if measured_height else height * ratio)
     sw, sh = parent.winfo_screenwidth(), parent.winfo_screenheight()
     width, height = min(width, sw - 24), min(height, sh - 86)
     x = max(0, min(sw - width - 12, parent.winfo_rootx() +
@@ -99,9 +151,9 @@ def ask_export(parent, title, fields, note=None):
     win.title(title)
     win.transient(parent)
     win.configure(bg=PAPER)
-    head = tk.Frame(win, bg=INK, padx=18, pady=13)
+    head = tk.Frame(win, bg=NAVY, padx=18, pady=13)
     head.pack(fill="x")
-    _label(head, title, 16, PAPER, INK, True).pack(anchor="w")
+    _label(head, title, 16, PAPER, NAVY, True).pack(anchor="w")
     actions = tk.Frame(win, bg=PAPER, padx=16, pady=10)
     actions.pack(side="bottom", fill="x")
     error = _label(actions, "", 9, ERROR, wraplength=470, justify="left")
@@ -129,7 +181,8 @@ def ask_export(parent, title, fields, note=None):
         def update_drive(_event=None):
             voltage = entries["drive"].get() == "voltage"
             for key, active in (("V_in", voltage), ("I_load", voltage), ("I_pri", not voltage)):
-                entries[key].configure(state="normal" if active else "disabled")
+                if key in entries:
+                    entries[key].configure(state="normal" if active else "disabled")
         entries["drive"].bind("<<ComboboxSelected>>", update_drive)
         update_drive()
 
@@ -149,6 +202,8 @@ def ask_export(parent, title, fields, note=None):
                 v = int(values[key]) if key == "dec" else float(values[key])
                 if not math.isfinite(v):
                     raise ValueError("Enter a finite number")
+                if key == "dec" and not 1 <= v <= 8:
+                    raise ValueError("Use a whole number from 1 to 8")
                 if key == "temp" and not -75 <= v <= 250:
                     raise ValueError("Use a temperature from −75 to 250 °C")
                 if key in ("margin", "sigma") and v < 0:
@@ -176,7 +231,7 @@ def ask_export(parent, title, fields, note=None):
     win.bind("<Escape>", lambda _: win.destroy())
     win.update_idletasks()
     needed = body.winfo_reqheight() + head.winfo_reqheight() + actions.winfo_reqheight() + 20
-    _place(win, parent, 548, max(230, needed))
+    _place(win, parent, 548, max(230, needed), measured_height=True)
     win.minsize(min(415, win.winfo_screenwidth() - 24),
                 min(225, win.winfo_screenheight() - 86))
     win.wait_visibility()
@@ -203,12 +258,41 @@ def _report_data(kind, result):
     if kind == "via":
         clear = r["worst_clear_mm"]
         edge, target = r["pcb_edge_clearance_mm"], r["pcb_edge_target_mm"]
-        edge_status = "  Below target" if edge + .001 < target else ""
-        metrics = [("Copper layers", str(r["layers"])),
-                   ("Foreign pad to winding", "No foreign pad" if clear is None else f"{clear:.3f} mm"),
-                   (f"Leg-slot setback · target {target:.3f} mm", f"{edge:.3f} mm{edge_status}")]
-        table("Via construction", ("Barrels per site", "Minimum setback winding", "Turn"),
-              [(r["barrels_per_site"], *r["pcb_edge_at"])])
+        fit, fit_target = r["core_fit_clearance_mm"], r["core_fit_target_mm"]
+        copper_ok = r["pcb_edge_ok"]
+        copper_status = "Meets target" if copper_ok else "Below target"
+        fit_status = "Meets target" if r["core_fit_ok"] else "Below target"
+        metrics = [("Foreign pad to winding", "No foreign pad" if clear is None else f"{clear:.3f} mm"),
+                   ("Copper to cut-out", f"{edge:.3f} mm"),
+                   ("MMC core to cut-out", f"{fit:.4f} mm")]
+        name, turn = r["pcb_edge_at"]
+        via_winding, site, barrel = r["via_slot_at"]
+        via_gap = r["via_slot_clearance_mm"]
+        layers = ", ".join(f"L{i}" for i in r["minimum_layers"])
+        opening = r.get("leg_opening_mm")
+        table("Clearance to the outer-leg cut-outs",
+              ("Geometry", "Actual (mm)", "Target (mm)", "Status", "Minimum location"),
+              [("Winding copper", f"{edge:.4f}", f"{target:.4f}", copper_status,
+                f"{name}, turn {turn} ({layers})"),
+               ("MMC core", f"{fit:.4f}", f"{fit_target:.4f}", fit_status,
+                r["core_fit_at"]),
+               ("Via land", f"{via_gap:.4f}", f"{target:.4f}",
+                "Meets target" if via_gap + 1e-9 >= target else "Below target",
+                f"{via_winding}, site {site}, barrel {barrel}")])
+        table("Outer-leg cut-outs", ("Dimension", "Value"), [
+            ("Height (mm)", f"{r['slot_height_mm']:.4f}"),
+            ("Leg opening (mm)", "not listed for this core" if opening is None
+             else f"{opening:.4f}"),
+            ("Corner radius (mm)", f"{r['slot_radius_mm']:.4f}"),
+            ("Corner radius from", r.get("slot_radius_basis", "entered"))])
+        table("Closest points in board coordinates", ("Point", "X (mm)", "Y (mm)"),
+              ((label, f"{r[key][0]:.5f}", f"{r[key][1]:.5f}") for label, key in (
+                  ("Winding copper", "pcb_edge_copper_xy"),
+                  ("Cut-out edge opposite copper", "pcb_edge_slot_xy"),
+                  ("MMC core", "core_fit_core_xy"),
+                  ("Cut-out edge opposite core", "core_fit_slot_xy"))))
+        table("Via construction", ("Populated copper layers", "Barrels per site"),
+              [(r["layers"], r["barrels_per_site"])])
     elif kind == "dcr":
         metrics = [("Single-turn resistance", f"{r['R_turn'] * 1000:.4f} mΩ"),
                    ("Copper temperature", f"{r['temp_C']:g} °C")]
@@ -262,20 +346,25 @@ def _report_data(kind, result):
                   ((a, b, _number(x, 2, 1e9)) for (a, b), x in r["leakage_pairs_H"].items()))
     else:  # operating point
         B, B_ok = r["B_utilization"], r["B_ok"]
+        comparison = "Zero-start estimate" if r["flux_basis"] == "assumed_zero" else "On-pulse peak / reference"
+        state = ("Start flux needed" if r["flux_basis"] == "unknown" else "Reference unavailable")
         metrics = [("Flux swing ΔB", f"{r['dB_mT']:.1f} mT"),
-                   ("Flux utilization", "Unavailable" if B is None or B_ok is None
-                    else f"{100 * B:.1f}%   {'Pass' if B_ok else 'Fail'}"),
-                   ("Total loss", "Unavailable" if r["P_total_W"] is None
+                   (comparison, state if B_ok is None else f"{100 * B:.1f}%   {'Pass' if B_ok else 'Fail'}"),
+                   ("AC copper + core estimate", "Unavailable" if r["P_total_W"] is None
                     else f"{r['P_total_W']:.3f} W")]
-        table("Copper loss and current density",
+        table("Fundamental copper loss and RMS transport-current density",
               ("Winding", "RMS (A)", "1D AC (mΩ)", "Loss (W)", "J avg (A/mm²)", "J pk (A/mm²)", "J check"),
               ((n, _number(w["I_rms"]), _number(w["R_ac_ohm"], 4, 1e3), _number(w["P_cu_W"], 4),
                 _number(w["J_avg_A_mm2"], 2), _number(w["J_pk_A_mm2"], 2),
                 "Pass" if w["J_ok"] else "Fail") for n, w in r["windings"].items()))
         table("Magnetic and loss quantities", ("Quantity", "Result", "Unit"), [
             ("Magnetizing inductance", _number(r["L_m_H"], 3, 1e6), "µH"),
-            ("Magnetizing ripple", _number(r["dI_mag_A"], 4), "A"),
-            ("Core flux limit", _number(r["B_limit_mT"], 1), "mT"),
+            ("On-pulse magnetizing current change", _number(r["dI_mag_A"], 4), "A"),
+            ("Initial flux" + (" (assumed zero)" if r["flux_basis"] == "assumed_zero" else ""),
+             _number(r["B_start_mT"], 2), "mT"),
+            ("End of on-pulse flux", _number(r["B_end_mT"], 2), "mT"),
+            ("Maximum |B| during on-pulse", _number(r["B_peak_mT"], 2), "mT"),
+            ("Material flux reference", _number(r["B_limit_mT"], 1), "mT"),
             ("Peak current-density limit", _number(r["J_limit_A_mm2"], 2), "A/mm²"),
             ("Copper loss", _number(r["P_cu_W"], 4), "W"),
             ("Core loss", _number(r["core_loss"]["P_W"], 4), "W")])
@@ -297,65 +386,168 @@ def _chart_only(fig, kind):
         for axis in fig.axes:   # also update the coupling plot's twin y-axis
             axis.set_subplotspec(slot)
     if kind == "via":
-        fig.subplots_adjust(left=.07, right=.96, bottom=.08, top=.92, wspace=.32, hspace=.55)
+        def fit_map(compact):
+            for axis, full_title in map_titles:
+                axis.set_title(axis.get_label() if compact else full_title,
+                               fontsize=7.5 if compact else 9, pad=2 if compact else 5)
+                axis.tick_params(left=not compact, bottom=not compact,
+                                 labelleft=not compact, labelbottom=not compact)
+            if compact:
+                fig.subplots_adjust(left=.02, right=.98, bottom=.02, top=.87,
+                                    wspace=.12, hspace=.46)
+            else:
+                fig.subplots_adjust(left=.07, right=.96, bottom=.08, top=.92,
+                                    wspace=.32, hspace=.55)
+        map_titles = [(axis, axis.get_title()) for axis in fig.axes if axis.get_visible()]
+        grid = map_titles[0][0].get_subplotspec().get_gridspec()
+        fit_map(False)
+
+        def resize_map(event):
+            fit_map(event.width / grid.ncols < 120 or event.height / grid.nrows < 140)
+        fig.canvas.mpl_connect("resize_event", resize_map)
     if kind == "dcr":
         notes.extend(ax.get_title() for ax in fig.axes if ax.get_title())
-    for axis in fig.axes:
-        axis.title.set_color(INK)
-        for edge in axis.spines.values():
-            edge.set_color("#8BA0A5")
+    visuals.polish_legacy(fig)
     return "\n\n".join(notes)
 
 
-class AnalysisWindow(tk.Toplevel):
-    """A modeless viewer whose callbacks are bound to one confirmed design."""
+class Tile(tk.Canvas):
+    """One KPI: small caption, large value, one line of context, optional
+    PASS/FAIL badge and a winding-colour accent. Drawn on a canvas so the
+    panel has rounded corners and the value shrinks to fit a narrow window."""
 
-    def __init__(self, parent, kind, title, context, fields, render):
+    def __init__(self, parent, spec, background=PAPER):
+        self._owner = parent
+        self._family = tkfont.nametofont("TkDefaultFont", root=parent).actual("family")
+        self._fonts = {}
+        height = (self._font(8, True).metrics("linespace") + self._font(17, True).metrics(
+            "linespace") + self._font(9).metrics("linespace") + 30)
+        super().__init__(parent, highlightthickness=0, background=background, width=1,
+                         height=height)
+        self.spec = spec
+        self.bind("<Configure>", self._draw)
+
+    def _font(self, size, bold=False):
+        key = (size, bold)
+        if key not in self._fonts:
+            self._fonts[key] = tkfont.Font(root=self._owner, family=self._family, size=size,
+                                           weight="bold" if bold else "normal")
+        return self._fonts[key]
+
+    def _panel(self, x1, y1, x2, y2, r, **options):
+        points = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+                  x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+        return self.create_polygon(points, smooth=True, **options)
+
+    def _draw(self, _event=None):
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 30 or h < 30:
+            return
+        spec = self.spec
+        self._panel(1, 1, w - 2, h - 2, 9, fill=PALE, outline=LINE)
+        left = 15
+        if spec.get("accent"):
+            self.create_rectangle(1, 9, 5, h - 10, fill=spec["accent"], outline="")
+        caption = self._font(8, True)
+        room = w - left - 12
+        if spec.get("badge"):
+            text, tone = spec["badge"]
+            bw = caption.measure(text) + 14
+            self._panel(w - 12 - bw, 9, w - 12, 9 + caption.metrics("linespace") + 5, 5,
+                        fill=TONES[tone], outline="")
+            self.create_text(w - 12 - bw / 2, 9 + (caption.metrics("linespace") + 5) / 2,
+                             text=text, font=caption, fill="white")
+            room -= bw + 8
+        self.create_text(left, 11, anchor="nw", font=caption, fill=MUTED,
+                         text=self._fit(spec["label"].upper(), caption, room))
+        y = 11 + caption.metrics("linespace") + 5
+        for size in (17, 15, 13, 11, 10):
+            value = self._font(size, True)
+            if value.measure(spec["value"]) <= w - left - 10:
+                break
+        big = self._font(17, True).metrics("linespace")
+        self.create_text(left, y + big / 2, anchor="w", text=spec["value"], font=value,
+                         fill=TONES.get(spec.get("tone"), INK))
+        note = self._font(9)
+        self.create_text(left, y + big + 4, anchor="nw", font=note, fill=MUTED,
+                         text=self._fit(spec.get("sub") or "", note, w - left - 10))
+
+    @staticmethod
+    def _fit(text, font, room):
+        if font.measure(text) <= room:
+            return text
+        while len(text) > 1 and font.measure(text + "…") > room:
+            text = text[:-1]
+        return text.rstrip(" ·") + "…"
+
+
+def tile_row(parent, tiles, background=PAPER):
+    for child in parent.winfo_children():
+        child.destroy()
+    for column in range(parent.grid_size()[0]):
+        parent.columnconfigure(column, weight=0, uniform="")
+    for column, spec in enumerate(tiles):
+        parent.columnconfigure(column, weight=1, uniform="tiles")
+        Tile(parent, spec, background).grid(row=0, column=column, sticky="ew",
+                                            padx=(0 if column == 0 else 5,
+                                                  0 if column == len(tiles) - 1 else 5))
+
+
+class AnalysisWindow(tk.Toplevel):
+    """A modeless viewer whose callbacks are bound to one confirmed design.
+
+    render(fig, values) draws the toolkit's report figure and returns the
+    result dictionary: it stays the single source of the Results tables and
+    of the report text. present(fig, result, values, report_fig), when given,
+    draws the chart that is shown; summarize(result, values) supplies the
+    KPI tiles and the verdict badge. views, a sequence of (key, label), puts
+    a switch above the chart; present then also receives view=key, and the
+    switch redraws from the stored result without solving again.
+    """
+
+    def __init__(self, parent, kind, title, context, fields, render,
+                 present=None, summarize=None, views=None):
         super().__init__(parent)
         self.title(title)
         self.configure(bg=PAPER)
         self.kind, self.fields, self.render = kind, fields, render
+        self.present, self.summarize = present, summarize
+        self.views = tuple(views or ())
+        self.view = tk.StringVar(value=self.views[0][0] if self.views else "")
+        self._shown = None                  # (result, values, report figure)
         self.context = context
         self.entries = {}
         self.result = None
         self.canvas = self.toolbar = None
         self.report_text = ""
-        self._columns = 0
         self._running = False
-        _place(self, parent, 1120, 756)
+        _place(self, parent, 1120, 790)
         self.minsize(min(510, self.winfo_screenwidth() - 24),
                      min(420, self.winfo_screenheight() - 86))
-        header = tk.Frame(self, bg=INK, padx=18, pady=10)
+        header = tk.Frame(self, bg=PAPER, padx=18, pady=10)
         header.pack(fill="x")
-        _label(header, title, 17, PAPER, INK, True).pack(anchor="w")
-        design = _label(header, context, 10, "#C8E0DC", INK, justify="left")
+        heading = tk.Frame(header, bg=PAPER)
+        heading.pack(fill="x")
+        _label(heading, title, 17, NAVY, PAPER, True).pack(side="left")
+        self.badge = tk.Label(heading, font=_face(self, 9, True), foreground="white",
+                              background=PAPER, padx=10, pady=4)
+        self.badge.pack(side="right")
+        design = _label(header, context, 10, MUTED, PAPER, justify="left")
         design.pack(anchor="w", pady=(1, 0))
         header.bind("<Configure>", lambda e: design.configure(wraplength=max(e.width - 40, 180)))
+        tk.Frame(self, bg=LINE, height=1).pack(fill="x")
         self.status = tk.StringVar()
         if fields:
-            controls = tk.Frame(self, bg=PAPER, padx=12, pady=7)
-            controls.pack(fill="x")
-            controls.columnconfigure(0, weight=1)
-            self.inputs = tk.Frame(controls, bg=PAPER, width=1, height=1)
-            self.inputs.grid(row=0, column=0, sticky="ew" if len(fields) > 2 else "w")
-            self.field_cells = []
-            for key, caption, default in fields:
-                cell = tk.Frame(self.inputs, bg=PAPER)
-                _label(cell, caption, 9, MUTED).pack(anchor="w")
-                var = tk.StringVar(value=str(default))
-                entry = ttk.Entry(cell, width=8 if len(fields) > 2 else 16, textvariable=var)
-                entry.pack(fill="x")
+            for key, _, default in fields:
+                var = tk.StringVar(value="" if default is None else str(default))
                 var.trace_add("write", lambda *_: self.status.set(
                     "Inputs changed. Select Recompute to update the displayed result."))
-                self.field_cells.append(cell)
                 self.entries[key] = var
-            self._layout_inputs(750)
-            self.inputs.bind("<Configure>", lambda e: self._layout_inputs(e.width))
-            self.recompute = ttk.Button(controls, text="Recompute", style="Accent.TButton",
-                                        command=self.compute)
-            self.recompute.grid(row=0, column=1, padx=(10, 2), sticky="e")
+            self.controls, self.recompute = self._input_form(self)
+            self.controls.pack(fill="x")
             self.bind("<Return>", lambda _: self.compute())
-        self.metric_bar = tk.Frame(self, bg=PALE, padx=12, pady=6)
+        self.metric_bar = tk.Frame(self, bg=PAPER, padx=12, pady=4)
         self.metric_bar.pack(fill="x")
         footer = tk.Frame(self, bg=PAPER, padx=12, pady=5)
         footer.pack(side="bottom", fill="x")
@@ -368,12 +560,40 @@ class AnalysisWindow(tk.Toplevel):
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, padx=12, pady=(7, 2))
         self.plot_page = tk.Frame(self.tabs, bg=PAPER)
-        self.tabs.add(self.plot_page, text="   Plots   ")
+        self.tabs.add(self.plot_page, text={"via": "   Layer map   ", "op": "   Overview   "}.get(
+            kind, "   Plots   "))
+        self.plot_host = self.plot_page
+        if self.views:
+            # A two-state switch inside the Plots tab: no extra tab.
+            bar = tk.Frame(self.plot_page, bg=PAPER, padx=10, pady=5)
+            bar.pack(side="top", fill="x")
+            _label(bar, "Show", 9, MUTED).pack(side="left", padx=(0, 6))
+            style = ttk.Style(self)
+            style.configure("View.Toolbutton", padding=(12, 4), font=_face(self, 9, True),
+                            background="#F1F4F9", foreground=NAVY)
+            style.map("View.Toolbutton",
+                      background=[("selected", NAVY), ("active", "#E3EBF6")],
+                      foreground=[("selected", "white")])
+            self.view_buttons = {}
+            for key, caption in self.views:
+                button = ttk.Radiobutton(bar, text=caption, value=key, variable=self.view,
+                                         style="View.Toolbutton", command=self.show_view)
+                button.pack(side="left", padx=(0, 2))
+                self.view_buttons[key] = button
+            self.plot_host = tk.Frame(self.plot_page, bg=PAPER)
+            self.plot_host.pack(side="top", fill="both", expand=True)
         self.data_page = tk.Frame(self.tabs, bg=PAPER)
         self.tabs.add(self.data_page, text="   Results   ")
         self.note_page = tk.Frame(self.tabs, bg=PAPER)
         self.tabs.add(self.note_page, text="   Report text   ")
-        self.data = _scroll_body(self.data_page)
+        result_body = _scroll_body(self.data_page)
+        self.compact_metrics = tk.Frame(result_body, bg=PALE, padx=12, pady=6)
+        self.data = tk.Frame(result_body, bg=PAPER)
+        self.data.pack(fill="x")
+        if fields:
+            self.input_page = tk.Frame(self.tabs, bg=PAPER)
+            compact_controls, self.compact_recompute = self._input_form(_scroll_body(self.input_page))
+            compact_controls.pack(fill="x")
         notes_scroll = ttk.Scrollbar(self.note_page)
         notes_scroll.pack(side="right", fill="y")
         self.notes = tk.Text(self.note_page, wrap="word", font="TkFixedFont", bg=PAPER,
@@ -382,28 +602,83 @@ class AnalysisWindow(tk.Toplevel):
         self.notes.pack(fill="both", expand=True)
         self.notes.configure(state="disabled")
         notes_scroll.configure(command=self.notes.yview)
-        if kind in ("coupling", "op"):
+        if present is None and kind in ("coupling", "op"):
             self.tabs.select(self.data_page)
+        self._compact = False
+        self._compact_height = max(520, min(700, self.winfo_pixels("5.5i")))
+        self.bind("<Configure>", self._fit_controls, add="+")
         self.status.set("Computing…")
-        self.after_idle(self.compute)
+        initial_render = self.after_idle(self.compute)
+        # A window can be closed before Tk dispatches its first idle callback.
+        def cancel_initial_render(event):
+            if event.widget is self:
+                self.after_cancel(initial_render)
+        self.bind("<Destroy>", cancel_initial_render, add="+")
 
-    def _layout_inputs(self, width):
-        cols = max(1, min(6, len(self.fields), width // 124))
-        if self._columns == cols:
+    def _fit_controls(self, event):
+        """Give short windows a dedicated inputs tab and scrollable result metrics."""
+        if event.widget is not self or event.height <= 1:
             return
-        for i in range(max(cols, self._columns)):
-            self.inputs.columnconfigure(i, weight=int(i < cols), uniform="fields" if i < cols else "")
-        self._columns = cols
-        for i, cell in enumerate(self.field_cells):
-            cell.grid(row=i // cols, column=i % cols, sticky="ew", padx=4, pady=2)
+        compact = event.height < self._compact_height
+        if compact == self._compact:
+            return
+        self._compact = compact
+        self.metric_bar.pack_forget()
+        if self.fields:
+            self.controls.pack_forget()
+        if compact:
+            self.compact_metrics.pack(before=self.data, fill="x")
+            if self.fields:
+                self.tabs.add(self.input_page, text="   Inputs   ")
+        else:
+            if self.fields:
+                if self.tabs.select() == str(self.input_page):
+                    self.tabs.select(self.plot_page)
+                self.tabs.hide(self.input_page)
+                self.controls.pack(before=self.tabs, fill="x")
+            self.compact_metrics.pack_forget()
+            self.metric_bar.pack(before=self.tabs, fill="x")
+
+    def _input_form(self, parent):
+        controls = tk.Frame(parent, bg=PAPER, padx=12, pady=7)
+        controls.columnconfigure(0, weight=1)
+        inputs = tk.Frame(controls, bg=PAPER)
+        inputs.grid(row=0, column=0, sticky="ew" if len(self.fields) > 2 else "w")
+        cells = []
+        for key, caption, _ in self.fields:
+            cell = tk.Frame(inputs, bg=PAPER)
+            _label(cell, caption, 9, MUTED).pack(anchor="w")
+            ttk.Entry(cell, width=8 if len(self.fields) > 2 else 16,
+                      textvariable=self.entries[key]).pack(fill="x")
+            cells.append(cell)
+        columns = 0
+        def layout(width):
+            nonlocal columns
+            count = max(1, min(6, len(cells), width // 124))
+            if columns == count:
+                return
+            for i in range(max(count, columns)):
+                inputs.columnconfigure(i, weight=int(i < count), uniform="fields" if i < count else "")
+            columns = count
+            for i, cell in enumerate(cells):
+                cell.grid(row=i // count, column=i % count, sticky="ew", padx=4, pady=2)
+        layout(750)
+        inputs.bind("<Configure>", lambda event: layout(event.width))
+        recompute = ttk.Button(controls, text="Recompute", style="Accent.TButton", command=self.compute)
+        recompute.grid(row=0, column=1, padx=(10, 2), sticky="e")
+        return controls, recompute
 
     def compute(self):
         if self._running:
             return
         values = {}
-        for key, caption, _ in self.fields:
+        for key, caption, default in self.fields:
+            raw = self.entries[key].get().strip()
+            if default is None and not raw:
+                values[key] = None
+                continue
             try:
-                value = float(self.entries[key].get())
+                value = float(raw)
                 if not math.isfinite(value):
                     raise ValueError
             except ValueError:
@@ -426,10 +701,34 @@ class AnalysisWindow(tk.Toplevel):
                          if w.get("circulating_risk")]
                 if risks:
                     notes += "\n\n" + "\n".join(risks)
-            self._install(fig, metrics, tables, notes, values)
+            summary = self.summarize(result, values) if self.summarize else None
+            self._shown = (result, values, fig)
+            if self.present is not None:
+                fig = self._presented(result, values, fig)
+            self._install(fig, metrics, tables, notes, values, summary)
+            if self.kind == "via":
+                for metric, ok in ((1, result["pcb_edge_ok"]),
+                                   (2, result["core_fit_ok"])):
+                    if not ok:
+                        for labels in self.metric_values:
+                            labels[metric].configure(foreground=ERROR)
             self.result = result
             if self.kind == "via":
-                self.status.set("Solid rings bond to this layer. Dotted pads pass through.")
+                name, turn = result["pcb_edge_at"]
+                edge = result["pcb_edge_clearance_mm"]
+                target = result["pcb_edge_target_mm"]
+                warnings = []
+                if not result["pcb_edge_ok"]:
+                    warnings.append(f"{name} turn {turn} falls below the copper setback target "
+                                    f"({edge:.3f} / {target:.3f} mm).")
+                if not result["core_fit_ok"]:
+                    warnings.append("MMC core clearance falls below its target.")
+                self.status.set(" ".join(warnings) if warnings else
+                                "Solid via lands bond to the layer. Dotted lands pass through. "
+                                "The diamond marks minimum copper setback.")
+                self.status_label.configure(foreground=ERROR if warnings else MUTED)
+            elif self.kind == "op":
+                self.status.set(result["flux_note"] + " Copper loss uses simultaneous fundamental RMS currents.")
             else:
                 self.status.set("Results updated." if self.fields else "")
         except (ValueError, RuntimeError, ArithmeticError, ImportError) as exc:
@@ -438,24 +737,66 @@ class AnalysisWindow(tk.Toplevel):
             self.configure(cursor="")
             self._running = False
 
+    def _presented(self, result, values, report):
+        """The chart that is shown, for the selected view when there is a switch."""
+        shown = Figure(figsize=(10.9, 4.0), dpi=100, facecolor=PAPER)
+        if self.views:
+            self.present(shown, result, values, report, view=self.view.get())
+        else:
+            self.present(shown, result, values, report)
+        return shown
+
+    def show_view(self):
+        """Redraw the Plots tab for the selected view from the stored solve."""
+        if self._shown is None or self.present is None or self._running:
+            return
+        try:
+            fig = self._presented(*self._shown)
+        except (ValueError, RuntimeError, ArithmeticError) as exc:
+            self._error(str(exc))
+            return
+        self._mount(fig)
+
+    def _mount(self, fig):
+        for child in self.plot_host.winfo_children():
+            child.destroy()
+        self.canvas = StudioFigureCanvas(fig, master=self.plot_host)
+        self.toolbar = _toolbar(self.canvas, self.plot_host)
+        self.toolbar.pack(side="bottom", fill="x")
+        self.canvas.get_tk_widget().pack(fill="both", expand=True)
+        self.canvas.draw_idle()
+
     def _error(self, message):
         self.status_label.configure(foreground=ERROR)
         retained = " Displaying the previous result." if self.result is not None else ""
         self.status.set(message + retained)
 
-    def _install(self, fig, metrics, tables, notes, values):
-        for box in (self.plot_page, self.metric_bar, self.data):
+    def _install(self, fig, metrics, tables, notes, values, summary=None):
+        for box in (self.metric_bar, self.compact_metrics, self.data):
             for child in box.winfo_children():
                 child.destroy()
-        for col, (caption, val) in enumerate(metrics):
-            self.metric_bar.columnconfigure(col, weight=1, uniform="metrics")
-            cell = tk.Frame(self.metric_bar, bg=PALE)
-            cell.grid(row=0, column=col, sticky="w", padx=5)
-            _label(cell, caption, 9, MUTED, PALE).pack(anchor="w")
-            color = ERROR if val.endswith(("Fail", "Below target")) else TEAL
-            _label(cell, val, 15, color, PALE, True).pack(anchor="w")
+        badge = summary.get("badge") if summary else None
+        self.badge.configure(text=badge[0] if badge else "",
+                             background=TONES[badge[1]] if badge else PAPER)
+        self.metric_values = []
+        if summary:
+            tile_row(self.metric_bar, summary["tiles"])
+        for bar in (self.compact_metrics,) if summary else (self.metric_bar, self.compact_metrics):
+            labels = []
+            for col, (caption, val) in enumerate(metrics):
+                bar.columnconfigure(col, weight=1, uniform="metrics")
+                cell = tk.Frame(bar, bg=PALE)
+                cell.grid(row=0, column=col, sticky="w", padx=5)
+                _label(cell, caption, 9, MUTED, PALE).pack(anchor="w")
+                color = ERROR if val.endswith(("Fail", "Below target")) else NAVY
+                value_label = _label(cell, val, 15, color, PALE, True)
+                value_label.pack(anchor="w")
+                labels.append(value_label)
+            self.metric_values.append(labels)
 
-        text = [self.title(), self.context, "", *(f"{cap}\t{values[key]:g}" for key, cap, _ in self.fields),
+        inputs = [f"{cap}\t{values[key]:g}" if values[key] is not None else f"{cap}\tUnspecified"
+                  for key, cap, _ in self.fields]
+        text = [self.title(), self.context, "", *inputs,
                 "", *(f"{label}\t{value}" for label, value in metrics)]
         for title, columns, rows in tables:
             _label(self.data, title, 11, INK, bold=True).pack(anchor="w", padx=12, pady=(12, 4))
@@ -464,7 +805,7 @@ class AnalysisWindow(tk.Toplevel):
             identifiers = tuple(str(i) for i in range(len(columns)))
             tree = ttk.Treeview(frame, columns=identifiers, show="headings", selectmode="browse",
                                 height=max(1, len(rows)))
-            tree.tag_configure("alternate", background="#F1F6F5")
+            tree.tag_configure("alternate", background=PALE)
             for j, (ident, caption) in enumerate(zip(identifiers, columns)):
                 align = "w" if j == 0 else "center"
                 width = max(65, len(caption) * 8 + 15)
@@ -492,11 +833,7 @@ class AnalysisWindow(tk.Toplevel):
         self.notes.delete("1.0", "end")
         self.notes.insert("1.0", notes.strip())
         self.notes.configure(state="disabled")
-        self.canvas = StudioFigureCanvas(fig, master=self.plot_page)
-        self.toolbar = NavigationToolbar2Tk(self.canvas, self.plot_page, pack_toolbar=False)
-        self.toolbar.pack(side="bottom", fill="x")
-        self.canvas.get_tk_widget().pack(fill="both", expand=True)
-        self.canvas.draw_idle()
+        self._mount(fig)
         self.copy_button.configure(state="normal")
 
     def copy(self):

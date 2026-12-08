@@ -169,11 +169,20 @@ class EngineeringRegressionTests(unittest.TestCase):
             self.assertEqual(board.count("(drill 0.430)"), (2 + 1 + 1 + 1) * 4)
 
     def test_rotated_copper_cannot_cross_routed_slot(self):
-        plan = pm.WindingPlan("transformer", [pm.Winding("P1", "primary", 6, axis_deg=270),
-                                              pm.Winding("S1", "secondary", 1)])
-        stack = pm.Stackup(["P1"] * 6 + ["S1"])
-        with self.assertRaises(ValueError):
-            pm.assemble_stack3d(self.d, plan, stack)
+        # v7.6: the board beside each leg tip (inside the leg opening) is
+        # real, so six turns about a centred axis now land on board. Eight
+        # do not, and neither does a five-turn chain turned towards a leg.
+        def assemble(turns, axis):
+            plan = pm.WindingPlan("transformer", [
+                pm.Winding("P1", "primary", turns, axis_deg=axis),
+                pm.Winding("S1", "secondary", 1)])
+            return pm.assemble_stack3d(self.d, plan, pm.Stackup(["P1"] * turns + ["S1"]))
+        _, _, meta = assemble(6, 270)
+        self.assertTrue(meta["pcb_edge_ok"])
+        self.assertGreater(meta["via_slot_clearance_mm"], 0)
+        for turns, axis in ((8, 270), (5, 300)):
+            with self.subTest(turns=turns, axis=axis), self.assertRaises(ValueError):
+                assemble(turns, axis)
 
     def test_malformed_settings_are_diagnostics(self):
         minimal = {"app": "planar_magnetics_studio", "settings_version": 1,

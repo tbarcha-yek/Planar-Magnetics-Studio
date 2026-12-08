@@ -12,6 +12,39 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.6.0 Real core outline. The core and the board cut-out are drawn from
+        every dimension the datasheets list (leg opening, corner radii),
+        so a routed cut-out corner no longer needs extra slot height: the
+        Slots tab and the via-check Slot detail tab are gone, and the
+        cut-out corner radius is one optional field (blank = automatic).
+        Core tab: a Manufacturer list filters the core list. Margins tab:
+        one Global margin (default, 0.15 mm) drives every board cut-out
+        margin, the new leg-opening margin included; untick it to set them
+        one by one. A Conformal coating tick (default on) sits with the
+        slit / copper spacing: 0.3 mm coated, 0.6 mm uncoated.
+        DC resistance: a Current density / Potential switch on the Plots
+        tab. Design review: the exploded view shows the primary side in
+        front and the secondary side behind. Settings files are version
+        3; files from every earlier version still load.
+  v7.5.0 Presentation visuals. No engine calculation changed.
+        Design review shows the stack as an exploded assembly between the
+        core halves (lit copper, layer call-outs, light or dark stage); the
+        scene is built from the same placements and via chains as before.
+        Each analysis window opens with a verdict badge and KPI tiles;
+        Operating point shows margin-to-limit bars and the loss split, DC
+        resistance the current flow on the copper, AC resistance the MMF
+        with an aligned per-layer strip, Capacitance and Inductance their
+        own charts. Results tables, report text and Copy results are
+        unchanged. Workspace palette moved to navy #1F3864 / #DEEBF7.
+        Fixes: Design review no longer fails on matplotlib 3.11 ("Axis
+        limits cannot be NaN or Inf"); plots no longer keep a stale row
+        of pixels along one edge at some window sizes.
+  v7.4.2 Dropdown values remain readable during focus changes, including
+        the initial board placement. Notebook tabs use a solid focus cue.
+  v7.4.1 Circular coil mark for the workspace and window icons. Operating-point
+        analysis accepts signed start flux and reports volt-second swing separately.
+  v7.4.0 Finished PCB slot corners, fit-preserving slot height, and separate
+        winding and ferrite clearance results.
   v7.3.0 Revised workspace and analysis windows; see the accompanying audit.
   v7.2.0 "Winding sense" (chirality) selector on the winding screen:
         CW - clockwise, the platform standard and the behavior of every
@@ -99,7 +132,7 @@ Run:  python planar_magnetics_studio.py
 ================================================================================
 """
 
-__version__ = "7.3.0"
+__version__ = "7.6.0"
 
 import json
 import math
@@ -112,13 +145,14 @@ from tkinter import ttk, messagebox, filedialog
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
 
+import planar_magnetics_visuals as visuals
 from planar_magnetics_dialogs import AnalysisWindow, StudioFigureCanvas, ask_export
 
-from planar_magnetics_toolkit import (CoreDims, Margins, Winding,
+from planar_magnetics_toolkit import (CoreDims, Margins, Winding, validate_center_gap,
                                         WindingPlan, Stackup, CU_WEIGHTS_UM,
                                         winding_colors, derive, build_outline,
                                         render_axes, render_stack_axes,
-                                        assemble_stack3d, render_stack3d_axes,
+                                        assemble_stack3d,
                                         render_layer_check_fig, via_pitch_deg,
                                         max_layers_fit, stack_height_mm,
                                         render_dcr_fig, render_acr_fig,
@@ -136,7 +170,9 @@ from planar_magnetics_toolkit import (CoreDims, Margins, Winding,
                                         load_material_library,
                                         material_models_for, mat_adapter,
                                         core_from_json, resolve_A_L_nH,
-                                        BLANK_LAYER)
+                                        BLANK_LAYER, turn_dcr_fdm,
+                                        turn_dcr_analytic, ac_resistance,
+                                        ROUTED_CORNER_MIN_MM)
 
 # v6.8: the core and material libraries live in JSON files next to the
 # scripts (planar_magnetics_cores.json / planar_magnetics_materials.json)
@@ -176,14 +212,61 @@ if not CORE_LIBRARY:
     MATERIAL_LIBRARY_JSON = {}
     CORE_LIBRARY = _FALLBACK_CORE_LIBRARY
 
+def _core_maker(name):
+    """Manufacturer a core is listed under: catalog 'manufacturer', else 'vendor'."""
+    entry = CORE_JSON_LIBRARY.get(name) or {}
+    return (entry.get("manufacturer") or entry.get("vendor")
+            or CORE_LIBRARY[name].manufacturer or "Other")
+
+
+def _core_makers():
+    makers = []
+    for name in CORE_LIBRARY:
+        if _core_maker(name) not in makers:
+            makers.append(_core_maker(name))
+    return makers
+
+
+def _cores_of(maker):
+    return [name for name in CORE_LIBRARY if _core_maker(name) == maker]
+
+
+def _core_outline_note(name):
+    """One line on where the plan-view leg detail of a core comes from."""
+    core = CORE_LIBRARY[name]
+    footprint = (CORE_JSON_LIBRARY.get(name) or {}).get("footprint", {})
+    opening = (footprint.get("c") or {}).get("basis") or "built in"
+    radii = (footprint.get("corner_radius") or {}).get("basis") or "built in"
+    if core.geometry_basis == "not in the catalog":
+        return "Outline: no leg detail in the catalog, sharp legs.", True
+    parts = ["no leg opening listed" if core.c is None
+             else f"leg opening {core.c:g} mm ({opening})",
+             (f"corners R{core.r_outer:g}" if core.r_outer == core.r_tip
+              else f"corners R{core.r_outer:g} / R{core.r_tip:g}") + f" ({radii})"]
+    check = core.geometry_basis == "assumed"
+    return ("Outline: " + ", ".join(parts) + "."
+            + (" Check assumed values on the supplier drawing." if check else "")), check
+
+
+GLOBAL_CUTOUT_MARGIN = 0.15      # mm, diametral; the default for every pcb2core_* value
+COATED_SPACING = 0.3             # mm: IPC-2221 Table 6-1 column A5, 31-50 V
+UNCOATED_SPACING = 0.6           # mm: column B2 (uncoated external), 31-50 V
+CUTOUT_FIELDS = ("pcb2core_din", "pcb2core_dout", "pcb2core_a", "pcb2core_bd",
+                 "pcb2core_c")
+# Smallest inside-corner radius a board router normally leaves (a 0.5 mm
+# cutter). The automatic cut-out radius only drops below it for a core whose
+# own corners are sharper; the Margins tab flags that case.
+MIN_ROUTED_RADIUS = ROUTED_CORNER_MIN_MM   # mm
+
 MARGIN_FIELDS = [
-    ("pcb2core_bd",   "pcb2core_bd  [dia]  (leg-slot height)", 0.15),
-    ("pcb2core_din",  "pcb2core_din [dia]  (pole hole)",       0.15),
-    ("pcb2core_dout", "pcb2core_dout [dia] (window)",          0.15),
-    ("pcb2core_a",    "pcb2core_a   [dia]  (overall cutout)",  0.15),
+    ("pcb2core_din",  "pcb2core_din [dia]  (pole hole)",       GLOBAL_CUTOUT_MARGIN),
+    ("pcb2core_dout", "pcb2core_dout [dia] (window)",          GLOBAL_CUTOUT_MARGIN),
+    ("pcb2core_a",    "pcb2core_a   [dia]  (overall cutout)",  GLOBAL_CUTOUT_MARGIN),
+    ("pcb2core_bd",   "pcb2core_bd  [dia]  (leg-slot height)", GLOBAL_CUTOUT_MARGIN),
+    ("pcb2core_c",    "pcb2core_c   [dia]  (leg opening)",     GLOBAL_CUTOUT_MARGIN),
     ("cu2pcb_in",     "cu2pcb_in    [rad]",                    0.3),
     ("cu2pcb_out",    "cu2pcb_out   [rad]",                    0.3),
-    ("cu2cu",         "cu2cu (slit width)",                    0.6),
+    ("cu2cu",         "cu2cu (slit width)",                    COATED_SPACING),
     ("via_area_dia",  "via_area_dia",                          2.3),
     ("via_drill_mm",  "via drill (mm, per barrel)",            0.5),
     ("via_plating_um","via plating wall (um)",                 35.0),
@@ -193,6 +276,7 @@ MARGIN_FIELDS = [
 OPTIONAL_FIELDS = [
     ("r_fillet_outer", "r_fillet_outer (blank = via/2)"),
     ("r_round_inner",  "r_round_inner  (blank = via/2)"),
+    ("slot_radius_mm", "cut-out corner radius (blank = automatic)"),
 ]
 
 # One-line explanation per margin, shown beside each entry on Screen 1.
@@ -200,17 +284,23 @@ OPTIONAL_FIELDS = [
 # at MMC ([dia] = diametral/total values); cu2pcb_* set the COPPER back
 # from the finished board edges ([rad] = radial, per side).
 MARGIN_HELP = {
-    "pcb2core_bd":
-        "Board cutout for the outer-leg slots: grows the core's slot "
-        "height bd by this much, so the board never touches the legs.",
     "pcb2core_din":
         "Center hole: grows the core pole diameter din by this much, "
         "so the board clears the pole.",
     "pcb2core_dout":
         "Board tongue: STOPS SHORT of the winding-window wall dout by "
-        "this much (subtracted, unlike the two above).",
+        "this much (subtracted).",
     "pcb2core_a":
         "Overall cutout: grows the core's total width a by this much.",
+    "pcb2core_bd":
+        "Outer-leg slot height: grows the core depth by this much.",
+    "pcb2core_c":
+        "Leg opening: the board neck beside each leg tip STOPS SHORT of "
+        "the core's leg opening (dim C) by this much.",
+    "slot_radius_mm":
+        "Radius of the eight cut-out corners. Blank = automatic: the "
+        "datasheet's cut-out radius, or the core corner radius less 0.2 mm "
+        "(not below 0.25 mm where the core allows).",
     "cu2pcb_in":
         "Copper setback from the inner board edge; directly sets "
         "r_in_win (inner copper radius).",
@@ -251,7 +341,7 @@ DEFAULT_DIEL = "5"          # in DEFAULT_DIEL_UNIT
 DEFAULT_DIEL_UNIT = "mil"   # 5 mil = 0.127 mm polyimide
 
 
-SETTINGS_VERSION = 1
+SETTINGS_VERSION = 3
 
 
 def _number(value, label, minimum=None, maximum=None):
@@ -271,13 +361,72 @@ def _number(value, label, minimum=None, maximum=None):
     return result
 
 
-def _margins_from_fields(fields):
-    """Use the same physical input checks for typed and saved designs."""
+# Keys a design file may carry beside the Margins fields. The two
+# pcb2core_* keys record the Global-margin control; slot_height_mode is the
+# v7.4-v7.5 fit mode, accepted from old files and no longer used.
+_MARGIN_UI_KEYS = {"pcb2core_global", "pcb2core_use_global", "conformal_coated"}
+_LEGACY_MARGIN_KEYS = {"slot_height_mode"}
+
+
+def _margin_fields_upgraded(fields, settings_version=None):
+    """Margin fields of any settings version in the current (version 3) form.
+
+    Versions 0-2 predate the leg-opening margin, the coating tick and the
+    Global margin: the leg opening takes the window margin, coated means the
+    spacing is below the uncoated 0.6 mm, and Global is on when the saved
+    cut-out margins were all equal. A version 2 corner radius is kept as the
+    entered radius; versions 0-1 had sharp cut-out corners on a sharp core
+    model, which is now the automatic radius on the real core outline.
+    """
+    out = dict(fields)
+    if settings_version in (0, 1, 2):
+        for name in _LEGACY_MARGIN_KEYS:
+            out.pop(name, None)
+        if settings_version in (0, 1):
+            if {"slot_radius_mm", "slot_height_mode"}.intersection(fields):
+                raise ValueError("Finished-slot settings require settings_version 2.")
+            out["slot_radius_mm"] = None
+        else:
+            radius = fields.get("slot_radius_mm")
+            if type(radius) not in (int, float):
+                raise ValueError("slot_radius_mm must be a JSON number in millimeters.")
+            if fields.get("slot_height_mode") not in ("as_entered", "maintain_fit"):
+                raise ValueError("slot_height_mode must be as_entered or maintain_fit.")
+        if _MARGIN_UI_KEYS.intersection(fields) or "pcb2core_c" in fields:
+            raise ValueError("Global-margin, coating and leg-opening settings "
+                             "require settings_version 3.")
+        out["pcb2core_c"] = fields.get("pcb2core_dout")
+        legacy = [fields.get(k) for k in CUTOUT_FIELDS if k != "pcb2core_c"]
+        try:
+            same = len({float(v) for v in legacy}) == 1
+            spacing = float(fields.get("cu2cu"))
+        except (TypeError, ValueError):
+            same, spacing = False, UNCOATED_SPACING
+        out["pcb2core_use_global"] = same
+        out["pcb2core_global"] = legacy[0] if same else GLOBAL_CUTOUT_MARGIN
+        out["conformal_coated"] = spacing < UNCOATED_SPACING - 1e-9
+    return out
+
+
+def _margins_from_fields(fields, settings_version=None):
+    """Parse GUI entries or a saved design of any settings version."""
+    fields = _margin_fields_upgraded(fields, settings_version)
     optional = {name for name, _ in OPTIONAL_FIELDS}
     required = {name for name, _, _ in MARGIN_FIELDS}
-    unknown = set(fields) - required - optional
+    unknown = set(fields) - required - optional - _MARGIN_UI_KEYS
     if unknown:
         raise ValueError(f"Unknown margin field: {', '.join(sorted(unknown))}")
+    use_global = fields.get("pcb2core_use_global", False)
+    if type(use_global) is not bool:
+        raise ValueError("pcb2core_use_global must be true or false")
+    coated = fields.get("conformal_coated", True)
+    if type(coated) is not bool:
+        raise ValueError("conformal_coated must be true or false")
+    if use_global:
+        shared = _number(fields.get("pcb2core_global"), "Global cut-out margin (mm)", 0)
+        fields = dict(fields, **{name: shared for name in CUTOUT_FIELDS})
+    elif fields.get("pcb2core_global") not in (None, ""):
+        _number(fields["pcb2core_global"], "Global cut-out margin (mm)", 0)
     values = {}
     for name in sorted(required | optional):
         raw = fields.get(name)
@@ -292,7 +441,7 @@ def _margins_from_fields(fields):
     if not n.is_integer() or not 1 <= n <= 4:
         raise ValueError("vias_per_site must be an integer from 1 to 4")
     values["vias_per_site"] = int(n)
-    return Margins(**values)
+    return Margins(conformal_coated=coated, **values)
 
 
 def _stack_globals(cu, value, unit, material, er, loss_tangent):
@@ -333,6 +482,21 @@ def _pcb_placement(mode, height, n_layers, cu, diel, core, margins, derived):
     return bottom
 
 
+def _layer_turn_number(text):
+    """Return an editable layer's decimal turn number, or None while invalid."""
+    digits = text.strip()
+    if not digits.isdecimal():
+        return None
+    try:
+        return int(digits)
+    except ValueError:  # Text pasted into the spinbox can exceed the integer conversion limit.
+        return None
+
+
+def _default_layer_assignment(plan):
+    return [w.name for w in plan.windings for _ in range(w.turns * w.parallel)]
+
+
 def validate_settings(data: dict) -> list:
     """Preflight a design against the same model and MMC limits as the wizard."""
     if not isinstance(data, dict) or data.get("app") != "planar_magnetics_studio":
@@ -357,14 +521,14 @@ def validate_settings(data: dict) -> list:
                   else CORE_MATERIALS.get(name, {}))
         if not isinstance(coil.get("material"), str) or coil["material"] not in models:
             raise ValueError(f"Unknown material {coil.get('material')!r} for {name}")
-        _number(coil.get("gap_mm", 0), "Center-post gap (mm)", 0)
+        validate_center_gap(CORE_LIBRARY[name], _number(coil.get("gap_mm", 0), "Center-post gap (mm)", 0))
         _number(coil.get("adhesive_um", 0), "Adhesive bondline (µm)", 0, 200)
         for key in ("show_core", "show_pcb", "annotate"):
             if key in coil and type(coil[key]) is not bool:
                 raise ValueError(f"{key} must be true or false")
         if not isinstance(coil.get("margins"), dict):
             raise ValueError("margins must be a JSON object")
-        margins = _margins_from_fields(coil["margins"])
+        margins = _margins_from_fields(coil["margins"], settings_version=version)
         core = CORE_LIBRARY[name]
         derived = derive(core, margins)
     except (ValueError, AssertionError, ArithmeticError) as exc:
@@ -394,6 +558,9 @@ def validate_settings(data: dict) -> list:
             names = [w.name for w in candidate.of_role(role)]
             if set(names) != {f"{prefix}{i+1}" for i in range(len(names))}:
                 raise ValueError(f"{role} names must be consecutive from {prefix}1")
+        # The winding editor restores entries by name into the P1/P2, S1/S2
+        # rows. Validate the same ordering if a JSON file lists them differently.
+        candidate.windings.sort(key=lambda w: (w.role == "secondary", w.name))
         plan = candidate
     except ValueError as exc:
         errors.append(f"Winding: {exc}")
@@ -425,6 +592,8 @@ def validate_settings(data: dict) -> list:
             if derived is not None:
                 _pcb_placement(pp.get("mode"), pp.get("height_mm"),
                                n, cu, diel, core, margins, derived)
+                if layers is None:
+                    layers = _default_layer_assignment(plan)
             if layers is not None:
                 stk = Stackup(layers, cu, diel, er=er, tan_d=td, layer_turns=turns)
                 stk.validate(plan)
@@ -433,6 +602,44 @@ def validate_settings(data: dict) -> list:
     except (ValueError, TypeError, ArithmeticError, AssertionError) as exc:
         errors.append(f"Stack: {exc}")
     return errors
+
+
+def _coil_logo(size):
+    """Draw a circular, plated single-turn winding with two exposed via pads."""
+    from PIL import Image, ImageDraw
+
+    # Work in fractional diagram coordinates, oversampling for smooth edges
+    # at the small sizes requested by desktop window managers.
+    scale = max(4, math.ceil(size / 64))
+    edge = 128 * scale
+    def box(*xy):
+        return tuple(round(v * scale) for v in xy)
+    image = Image.new("RGBA", (edge, edge))
+    for offset, color in ((9, "#2E5597"), (5, "#9DC3E6"), (0, "#D98B53")):
+        layer = Image.new("RGBA", (edge, edge))
+        pen = ImageDraw.Draw(layer)
+        pen.ellipse(box(10, 10 + offset, 118, 118 + offset), fill=color)
+        pen.ellipse(box(31, 31 + offset, 97, 97 + offset), fill=(0, 0, 0, 0))
+        pen.rectangle(box(60, 0, 68, 67 + offset), fill=(0, 0, 0, 0))
+        for x in (51, 77):
+            pen.ellipse(box(x - 8, 2 + offset, x + 8, 18 + offset), fill=color)
+            pen.rectangle(box(x - 8, 10 + offset, x + 8, 26 + offset), fill=color)
+            pen.ellipse(box(x - 8, 18 + offset, x + 8, 34 + offset), fill=color)
+        image.alpha_composite(layer)
+    # Both pads are through-drilled, so their centers remain transparent.
+    pen = ImageDraw.Draw(image)
+    for x in (51, 77):
+        pen.ellipse(box(x - 3.5, 7, x + 3.5, 14), fill=(0, 0, 0, 0))
+    return image.resize((size, size), getattr(Image, "Resampling", Image).LANCZOS)
+
+
+def _coil_photo(master, size):
+    from base64 import b64encode
+    from io import BytesIO
+
+    buffer = BytesIO()
+    _coil_logo(size).save(buffer, format="PNG")
+    return tk.PhotoImage(master=master, data=b64encode(buffer.getvalue()))
 
 
 class _StagePage(ttk.Frame):
@@ -512,22 +719,22 @@ class CoilApp(tk.Tk):
     # ==================================================================
     def _build_header(self):
         self._stage_labels = []
-        header = tk.Frame(self, bg="#18323A", padx=16, pady=10)
+        header = tk.Frame(self, bg="#1F3864", padx=16, pady=10)
         header.pack(side="top", fill="x")
-        mark = tk.Canvas(header, width=32, height=29, bg="#18323A",
-                         highlightthickness=0)
+        logo_size = max(24, round(31 * self._ui_scale))
+        self._header_logo = _coil_photo(self, logo_size)
+        mark = tk.Label(header, image=self._header_logo, background="#1F3864",
+                        borderwidth=0, highlightthickness=0)
         mark.pack(side="left", padx=(0, 9))
-        for off, color in ((8, "#64A99B"), (4, "#A1CBBC"), (0, "#F3C48F")):
-            mark.create_line(2, 11 + off, 15, 4 + off, 29, 11 + off,
-                             15, 18 + off, 2, 11 + off, fill=color,
-                             width=2, joinstyle="round")
-        tk.Label(header, text="Planar Magnetics Studio", bg="#18323A",
+        self._window_icons = [_coil_photo(self, size) for size in (64, 32, 16)]
+        self.iconphoto(True, *self._window_icons)
+        tk.Label(header, text="Planar Magnetics Studio", bg="#1F3864",
                  fg="#FFFFFF", font=(self._ui_family, 14, "bold")).pack(side="left")
-        stages = tk.Frame(header, bg="#18323A")
+        stages = tk.Frame(header, bg="#1F3864")
         stages.pack(side="right")
         for i, name in enumerate(("Coil", "Windings", "Stackup", "Review")):
             if i:
-                tk.Label(stages, text="›", bg="#18323A", fg="#89A8AC",
+                tk.Label(stages, text="›", bg="#1F3864", fg="#8FA8D0",
                          padx=4).pack(side="left")
             label = tk.Label(stages, text=name, padx=7, pady=3,
                              font=(self._ui_family, 10))
@@ -536,8 +743,8 @@ class CoilApp(tk.Tk):
 
     def _show_stage(self, active):
         for i, label in enumerate(self._stage_labels):
-            label.configure(bg="#D4ECE6" if active == i else "#18323A",
-                            fg="#173E3A" if active == i else "#D0DFDF")
+            label.configure(bg="#DEEBF7" if active == i else "#1F3864",
+                            fg="#1F3864" if active == i else "#D3DEEF")
 
     def _configure_theme(self):
         from tkinter import font as tkfont
@@ -551,37 +758,72 @@ class CoilApp(tk.Tk):
                                tkfont.nametofont("TkDefaultFont").actual("family"))
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
             tkfont.nametofont(name).configure(family=self._ui_family, size=10)
-        ink, mute, teal, line = "#162D36", "#48616B", "#12675F", "#C9D6D7"
+        ink, mute, teal, line = "#18202B", "#5F6B7B", "#1F3864", "#C9D3E0"
         style.configure(".", background="white", foreground=ink,
                         font="TkDefaultFont", bordercolor=line,
-                        lightcolor=line, darkcolor=line, troughcolor="#EEF3F3",
+                        lightcolor=line, darkcolor=line, troughcolor="#EEF2F7",
                         selectbackground=teal, selectforeground="white")
-        style.configure("TButton", padding=(10, 5), background="#F1F6F5")
-        style.map("TButton", background=[("pressed", "#D0E6E1"),
-                                         ("active", "#E0EEEB")])
+        style.configure("TButton", padding=(10, 5), background="#F1F4F9")
+        style.map("TButton", background=[("pressed", "#D2DEEF"),
+                                         ("active", "#E3EBF6")])
         style.configure("Accent.TButton", foreground="white", background=teal,
                         bordercolor=teal, lightcolor=teal, darkcolor=teal)
-        style.map("Accent.TButton", background=[("disabled", "#729991"),
-                                                ("pressed", "#0A423D"),
-                                                ("active", "#0E554F")])
+        style.map("Accent.TButton", background=[("disabled", "#8A9BBB"),
+                                                ("pressed", "#14264A"),
+                                                ("active", "#2A4A82")])
         style.configure("Title.TLabel", font=(self._ui_family, 16, "bold"))
         style.configure("Section.TLabel", font=(self._ui_family, 11, "bold"))
         style.configure("Muted.TLabel", foreground=mute)
         style.configure("Note.TLabel", foreground=mute, font=(self._ui_family, 9))
         style.configure("TLabelframe", bordercolor=line)
         style.configure("TLabelframe.Label", font=(self._ui_family, 10, "bold"))
-        for name in ("TEntry", "TCombobox", "TSpinbox"):
+        for name in ("TEntry", "TSpinbox"):
             style.configure(name, padding=3, fieldbackground="white")
-            style.map(name, fieldbackground=[("disabled", "#EDF1F1"),
-                                              ("readonly", "#F7FAFA")])
+            # A locked entry (a cut-out margin under Global margin) keeps a
+            # readable value: clam's default disabled text is too faint.
+            style.map(name, fieldbackground=[("disabled", "#EDF0F4"),
+                                              ("readonly", "#F7F9FC")],
+                      foreground=[("disabled", "#525E6E")])
+        # Clam pairs readonly focus with white text on a dark field. Set both
+        # colors together so closing the list never hides the retained value.
+        style.configure("TCombobox", padding=3, foreground=ink, fieldbackground="white",
+                        arrowcolor=ink, background="#F1F4F9", bordercolor=line,
+                        selectforeground="white", selectbackground=teal)
+        style.map("TCombobox",
+                  foreground=[("disabled", "#525E6E"), ("!disabled", ink)],
+                  fieldbackground=[("disabled", "#EDF0F4"), ("readonly", "focus", "#EEF4FB"),
+                                   ("readonly", "#F7F9FC"), ("!disabled", "white")],
+                  selectforeground=[("disabled", "#525E6E"), ("readonly", ink),
+                                    ("!disabled", "white")],
+                  selectbackground=[("disabled", "#EDF0F4"), ("readonly", "#DEEBF7"),
+                                    ("!disabled", teal)],
+                  background=[("disabled", "#EDF0F4"), ("pressed", "#CFDCEE"),
+                              ("active", "#E0E9F5")],
+                  arrowcolor=[("disabled", "#525E6E"), ("!disabled", ink)],
+                  bordercolor=[("disabled", line), ("focus", teal), ("active", "#7388A8")])
         style.configure("TNotebook", borderwidth=0, tabmargins=(0, 0, 0, 0))
+        # Color the selected tab when the notebook has focus, leaving the
+        # native tab traversal and arrow-key bindings in place.
+        tab_label = ("Notebook.label", {"sticky": ""})
+        tab_padding = ("Notebook.padding", {"sticky": "nswe", "children": [tab_label]})
+        style.layout("TNotebook.Tab", [
+            ("Notebook.tab", {"sticky": "nswe", "children": [tab_padding]})])
         style.configure("TNotebook.Tab", padding=(10, 5))
-        style.map("TNotebook.Tab", background=[("selected", "#DDEFEA")],
-                  foreground=[("selected", "#124C45")])
+        style.map("TNotebook.Tab",
+                  background=[("selected", "focus", "#C6DAF0"),
+                              ("selected", "#DEEBF7")],
+                  bordercolor=[("selected", "focus", teal)],
+                  foreground=[("selected", "#1F3864")])
         style.configure("Vertical.TScrollbar", arrowsize=12, width=12)
         style.configure("TCheckbutton", background="white")
-        style.map("TCheckbutton", background=[("active", "#E6F1EF")])
-        self.option_add("*TCombobox*Listbox.font", "TkTextFont")
+        style.map("TCheckbutton", background=[("active", "#E8EEF6")])
+        style.configure("TRadiobutton", background="white")
+        style.map("TRadiobutton", background=[("active", "#E8EEF6")])
+        style.configure("Treeview.Heading", font=(self._ui_family, 9, "bold"))
+        for option, value in (("font", "TkTextFont"), ("foreground", ink),
+                              ("background", "white"), ("selectForeground", "white"),
+                              ("selectBackground", teal)):
+            self.option_add(f"*TCombobox*Listbox.{option}", value)
 
     def _scroll_panel(self, parent):
         """Scroll only this panel, including when focus moves below the fold."""
@@ -655,18 +897,7 @@ class CoilApp(tk.Tk):
         ttk.Label(side, text=title, style="Title.TLabel").grid(
             row=0, column=0, padx=14, pady=(12, 8), sticky="w")
         if clearance is not None:
-            achieved, target, (winding, turn) = clearance
-            below = achieved + 0.001 < target  # 1 µm polygon sampling allowance
-            ink = "#833A1B" if below else "#255C53"
-            bg = "#FFF1E7" if below else "#EAF4F0"
-            box = tk.Frame(side, bg=bg, padx=8, pady=5)
-            box.grid(row=1, column=0, padx=(12, 8), pady=(0, 7), sticky="ew")
-            status = "Slot clearance below target" if below else "Slot-edge clearance"
-            tk.Label(box, text=status, font=(self._ui_family, 10, "bold"),
-                     fg=ink, bg=bg).pack(anchor="w")
-            tk.Label(box, text=f"{achieved:.3f} mm  /  {target:.3f} mm target"
-                               f"\nClosest winding: {winding}, turn {turn}",
-                     justify="left", fg=ink, bg=bg).pack(anchor="w")
+            self._slot_summary(side, clearance)
         tabs = ttk.Notebook(side)
         tabs.grid(row=2, column=0, padx=(12, 8), sticky="nsew")
         figfrm = ttk.Frame(page, padding=(9, 8, 8, 2))
@@ -674,6 +905,42 @@ class CoilApp(tk.Tk):
         edge = ttk.Separator(page, orient="vertical")
         edge.grid(row=0, column=0, sticky="nse")
         return tabs, figfrm
+
+    def _slot_summary(self, side, meta):
+        """Keep fit, copper spacing, and their independent targets visible in review."""
+        copper = meta["pcb_edge_clearance_mm"]
+        copper_target = meta["pcb_edge_target_mm"]
+        copper_low = not meta["pcb_edge_ok"]
+        core_low = not meta["core_fit_ok"]
+        panel = ttk.Frame(side, padding=(4, 0))
+        panel.grid(row=1, column=0, padx=(10, 8), pady=(0, 7), sticky="ew")
+        panel.columnconfigure(0, weight=1)
+        title = (f"Leg cut-out  {meta['slot_height_mm']:.3f} mm"
+                 f"   ·   R{meta['slot_radius_mm']:.2f}")
+        ttk.Label(panel, text=title, style="Section.TLabel").grid(
+            row=0, column=0, columnspan=3, sticky="w", pady=(0, 5))
+        for col, h in enumerate(("Clearance (mm)", "Minimum", "Target")):
+            ttk.Label(panel, text=h, style="Note.TLabel").grid(
+                row=1, column=col, sticky="w" if col == 0 else "e", padx=(0, 4))
+        rows = (("Copper to cut-out", copper, copper_target, copper_low),
+                ("Core to cut-out", meta["core_fit_clearance_mm"],
+                 meta["core_fit_target_mm"], core_low))
+        for row, (label, achieved, target, low) in enumerate(rows, 2):
+            for col, value in enumerate((label, f"{achieved:.4f}", f"{target:.4f}")):
+                ttk.Label(panel, text=value, foreground="#C62828" if low else "#18202B").grid(
+                    row=row, column=col, sticky="w" if col == 0 else "e", padx=(0, 4))
+        winding, turn = meta["pcb_edge_at"]
+        loc = (f"Copper minimum at {winding}, turn {turn}. "
+               f"MMC core minimum at the {meta['core_fit_at']}.")
+        ttk.Label(panel, text=loc, style="Note.TLabel", wraplength=round(263 * self._ui_scale),
+                  justify="left").grid(row=4, column=0, columnspan=3, sticky="w", pady=(3, 0))
+        low_results = [label for label, _, _, low in rows if low]
+        if low_results:
+            tk.Label(panel, text="Below target: " + ", ".join(low_results),
+                     foreground="#C62828", background="#FDECEA",
+                     padx=5, pady=2, anchor="w", justify="left",
+                     wraplength=round(245 * self._ui_scale)).grid(
+                         row=5, column=0, columnspan=3, sticky="ew", pady=(4, 0))
 
     def _tab_content(self, notebook, text):
         tab = ttk.Frame(notebook)
@@ -691,31 +958,45 @@ class CoilApp(tk.Tk):
         for index, (label, cmd) in enumerate(reversed(right)):
             style = "Accent.TButton" if index == 0 else "TButton"
             ttk.Button(bar, text=label, command=cmd, style=style).pack(side="right", padx=(8, 0))
+        return bar
 
     def _plot_widget(self, figure, frame):
         canvas = StudioFigureCanvas(figure, master=frame)
         toolbar = NavigationToolbar2Tk(canvas, frame, pack_toolbar=False)
         # Reserve the toolbar before the canvas, including at laptop heights.
         toolbar.pack(side="bottom", fill="x")
-        toolbar.configure(background="#F0F5F4")
+        toolbar.configure(background="#F3F6FA")
         for item in toolbar.winfo_children():
             if isinstance(item, (tk.Label, tk.Button, tk.Checkbutton)):
-                item.configure(background="#F0F5F4")
+                item.configure(background="#F3F6FA")
         canvas.get_tk_widget().pack(fill="both", expand=True)
         return canvas
 
     def _build_coil_page(self, page):
         tabs, figfrm = self._side_layout(page, "Coil geometry")
+        self._coil_tabs = tabs
         core = self._tab_content(tabs, "Core")
         margins = self._tab_content(tabs, "Margins")
         result = self._tab_content(tabs, "Dimensions")
-        self.core_var = tk.StringVar(value=next(iter(CORE_LIBRARY)))
+        note_width = round(293 * self._ui_scale)
+        first = next(iter(CORE_LIBRARY))
+        self.maker_var = tk.StringVar(value=_core_maker(first))
+        self.core_var = tk.StringVar(value=first)
         self.mat_var = tk.StringVar()
+        ttk.Label(core, text="Manufacturer", style="Section.TLabel").pack(anchor="w")
+        self.maker_cb = ttk.Combobox(core, textvariable=self.maker_var, state="readonly",
+                                     values=_core_makers())
+        self.maker_cb.pack(fill="x", pady=(4, 10))
+        self.maker_cb.bind("<<ComboboxSelected>>", self._on_maker_change)
         ttk.Label(core, text="Core set", style="Section.TLabel").pack(anchor="w")
         cb = ttk.Combobox(core, textvariable=self.core_var, state="readonly",
-                          values=list(CORE_LIBRARY))
-        cb.pack(fill="x", pady=(4, 12))
+                          values=_cores_of(self.maker_var.get()))
+        cb.pack(fill="x", pady=(4, 4))
         cb.bind("<<ComboboxSelected>>", self._on_core_change)
+        self.core_cb = cb
+        self.core_note = ttk.Label(core, style="Note.TLabel", wraplength=note_width,
+                                   justify="left")
+        self.core_note.pack(anchor="w", pady=(0, 10))
         ttk.Label(core, text="Material model").pack(anchor="w")
         self.mat_cb = ttk.Combobox(core, textvariable=self.mat_var, state="readonly")
         self.mat_cb.pack(fill="x", pady=(4, 12))
@@ -752,47 +1033,92 @@ class CoilApp(tk.Tk):
         self.assembly_readout.pack(anchor="w", pady=(4, 3))
 
         labels = {
-            "pcb2core_bd": "Outer-leg slot height", "pcb2core_din": "Center hole",
-            "pcb2core_dout": "Winding window", "pcb2core_a": "Overall cutout",
+            "pcb2core_din": "Center hole", "pcb2core_dout": "Winding window",
+            "pcb2core_a": "Overall cutout", "pcb2core_bd": "Outer-leg slot height",
+            "pcb2core_c": "Leg opening", "slot_radius_mm": "Corner radius (blank = auto)",
             "cu2pcb_in": "Inner board edge", "cu2pcb_out": "Outer board edge",
-            "cu2cu": "Slit / copper spacing", "via_area_dia": "Landing diameter",
-            "via_drill_mm": "Drill tool diameter", "via_plating_um": "Barrel plating (µm)",
+            "cu2cu": "Slit / copper spacing", "via_area_dia": "Landing diameter (mm)",
+            "via_drill_mm": "Drill tool diameter (mm)", "via_plating_um": "Barrel plating (µm)",
             "vias_per_site": "Barrels per site", "cu2core_z": "Top / bottom core clearance",
             "r_fillet_outer": "Outer fillet radius", "r_round_inner": "Inner corner radius"}
-        groups = {"pcb2core_bd": "Board cutout · diametral mm",
-                  "cu2pcb_in": "Copper setbacks · radial mm",
-                  "via_area_dia": "Vias", "cu2core_z": "Clearance and radii · mm"}
+        defaults = {name: value for name, _, value in MARGIN_FIELDS}
+        layout = (("Board cutout · diametral mm", "@global", *CUTOUT_FIELDS,
+                   "slot_radius_mm", "@fit"),
+                  ("Copper setbacks · radial mm", "cu2pcb_in", "cu2pcb_out"),
+                  ("Copper spacing · mm", "cu2cu", "@coating"),
+                  ("Vias", "via_area_dia", "via_drill_mm", "via_plating_um", "vias_per_site"),
+                  ("Clearance and radii · mm", "cu2core_z", "r_fillet_outer", "r_round_inner"))
         margins.columnconfigure(0, weight=1)
+        note_wrap = round(288 * self._ui_scale)   # follows display scaling
         self.entries = {}
+        self._cutout_notes = []
+        self.global_on = tk.BooleanVar(value=True)
+        self.global_var = tk.StringVar(value=str(GLOBAL_CUTOUT_MARGIN))
+        self.coated = tk.BooleanVar(value=True)
         row = 0
-        for attr, default in ([(a, v) for a, _, v in MARGIN_FIELDS] +
-                              [(a, None) for a, _ in OPTIONAL_FIELDS]):
-            if attr in groups:
-                ttk.Label(margins, text=groups[attr], style="Section.TLabel").grid(
-                    row=row, column=0, columnspan=2, sticky="w", pady=(8, 5))
+        for group, *items in layout:
+            ttk.Label(margins, text=group, style="Section.TLabel").grid(
+                row=row, column=0, columnspan=2, sticky="w", pady=(8, 5))
+            row += 1
+            for attr in items:
+                if attr == "@global":
+                    ttk.Checkbutton(margins, text="Global margin", variable=self.global_on,
+                                    command=self._sync_global).grid(row=row, column=0, sticky="w")
+                    self.global_entry = ttk.Entry(margins, width=8, textvariable=self.global_var)
+                    self.global_entry.grid(row=row, column=1, sticky="e", pady=2)
+                    row += 1
+                    ttk.Label(margins, style="Note.TLabel", wraplength=note_wrap, justify="left",
+                              text="One margin for every board cut-out dimension below. "
+                                   "Untick to set them one by one.").grid(
+                                       row=row, column=0, columnspan=2, sticky="w", pady=(0, 5))
+                    row += 1
+                    continue
+                if attr == "@fit":
+                    self.fit_status = ttk.Label(margins, justify="left", wraplength=note_wrap)
+                    self.fit_status.grid(row=row, column=0, columnspan=2, sticky="w",
+                                         pady=(1, 3))
+                    row += 1
+                    continue
+                if attr == "@coating":
+                    ttk.Checkbutton(margins, text="Conformal coating", variable=self.coated,
+                                    command=self._on_coating_toggle).grid(
+                                        row=row, column=0, columnspan=2, sticky="w")
+                    row += 1
+                    ttk.Label(margins, style="Note.TLabel", wraplength=note_wrap, justify="left",
+                              text="Coated boards may use %g mm at 31-50 V (IPC-2221 A5). "
+                                   "Without coating the spacing is %g mm (B2); unticking "
+                                   "raises a smaller value to it."
+                                   % (COATED_SPACING, UNCOATED_SPACING)).grid(
+                                       row=row, column=0, columnspan=2, sticky="w", pady=(0, 4))
+                    row += 1
+                    continue
+                ttk.Label(margins, text=labels[attr]).grid(row=row, column=0, sticky="w")
+                e = ttk.Entry(margins, width=8)
+                if defaults.get(attr) is not None:
+                    e.insert(0, str(defaults[attr]))
+                e.grid(row=row, column=1, sticky="e", pady=2)
+                self.entries[attr] = e
                 row += 1
-            title = labels[attr]
-            if attr in ("via_area_dia", "via_drill_mm"):
-                title += " (mm)"
-            ttk.Label(margins, text=title).grid(row=row, column=0, sticky="w")
-            e = ttk.Entry(margins, width=8)
-            if default is not None:
-                e.insert(0, str(default))
-            e.grid(row=row, column=1, sticky="e", pady=2)
-            self.entries[attr] = e
-            row += 1
-            ttk.Label(margins, text=MARGIN_HELP[attr], style="Note.TLabel",
-                      wraplength=288, justify="left").grid(
-                          row=row, column=0, columnspan=2, sticky="w", pady=(0, 4))
-            row += 1
+                note = ttk.Label(margins, text=MARGIN_HELP[attr], style="Note.TLabel",
+                                 wraplength=note_wrap, justify="left")
+                note.grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 4))
+                if attr in CUTOUT_FIELDS:
+                    self._cutout_notes.append(note)
+                if attr == "slot_radius_mm":
+                    self.radius_note = note
+                row += 1
         result.columnconfigure(0, weight=1)
         self.dimension_labels = {}
         row = 0
         for title, fields in (
-            ("Board cutout (mm)", (("Leg-slot height", "bd_pcb"),
-                                   ("Center-hole diameter", "din_pcb"),
+            ("Board cutout (mm)", (("Center-hole diameter", "din_pcb"),
                                    ("Window diameter", "dout_pcb"),
-                                   ("Overall width", "a_pcb"))),
+                                   ("Overall width", "a_pcb"),
+                                   ("Leg-slot height", "bd_pcb"),
+                                   ("Leg opening", "c_pcb"),
+                                   ("Corner radius", "slot_radius_mm"))),
+            ("Core fit at MMC (mm)", (("Minimum core to cut-out", "core_fit_clearance_mm"),
+                                      ("Target", "core_fit_target_mm"))),
             ("Winding (mm)", (("Inner radius", "r_in_win"), ("Outer radius", "r_out_win"),
                               ("Track width", "track"))),
             ("Tabs (mm)", (("Inner x  (±)", "half_slit"), ("Outer x  (±)", "x_tab"),
@@ -810,12 +1136,75 @@ class CoilApp(tk.Tk):
         self.fig = Figure(figsize=(7, 7), dpi=100, tight_layout=True)
         self.ax = self.fig.add_subplot(111)
         self.canvas = self._plot_widget(self.fig, figfrm)
+        tabs.bind("<<NotebookTabChanged>>", self._refresh_coil_figure)
+        self.maker_cb.bind("<<ComboboxSelected>>", self._flag_edit, add="+")
+        cb.bind("<<ComboboxSelected>>", self._flag_edit, add="+")
+        for key in (*CUTOUT_FIELDS, "slot_radius_mm"):
+            self.entries[key].bind("<KeyRelease>", self._flag_edit, add="+")
+        self.global_var.trace_add("write", self._sync_global)
+        self._sync_global()
         self._action_bar(page, [("Load settings…", self.load_settings_file)],
                          [("Draw coil", self.on_draw), ("Continue →", self.on_continue)])
 
+    def _flag_edit(self, *_):
+        self.fit_status.configure(text="Inputs changed. Draw coil to update.",
+                                  foreground="#B26A00")
+
+    @staticmethod
+    def _set_entry(entry, text):
+        """Replace an entry's text, including while it is disabled."""
+        state = str(entry.cget("state"))
+        entry.configure(state="normal")
+        entry.delete(0, "end")
+        entry.insert(0, text)
+        entry.configure(state=state)
+
+    def _sync_global(self, *_):
+        """Global margin on: the five cut-out margins show the global value and
+        are locked. Off: they keep their values and become editable."""
+        shared = self.global_on.get()
+        for name in CUTOUT_FIELDS:
+            entry = self.entries[name]
+            if shared:
+                entry.configure(state="normal")
+                self._set_entry(entry, self.global_var.get().strip())
+            entry.configure(state="disabled" if shared else "normal")
+        self.global_entry.configure(state="normal" if shared else "disabled")
+        for note in self._cutout_notes:      # per-dimension help only when editable
+            if shared:
+                note.grid_remove()
+            else:
+                note.grid()
+        if hasattr(self, "fit_status"):
+            self._flag_edit()
+
+    def _on_coating_toggle(self):
+        """Uncoated boards need the larger spacing; re-coating returns to the
+        coated value only if the field still holds the uncoated one."""
+        entry = self.entries["cu2cu"]
+        try:
+            value = float(entry.get())
+        except ValueError:
+            return
+        if not self.coated.get() and value < UNCOATED_SPACING - 1e-9:
+            self._set_entry(entry, "%g" % UNCOATED_SPACING)
+        elif self.coated.get() and abs(value - UNCOATED_SPACING) < 1e-9:
+            self._set_entry(entry, "%g" % COATED_SPACING)
+
     def _read_margins(self) -> Margins:
-        return _margins_from_fields({name: entry.get().strip()
-                                     for name, entry in self.entries.items()})
+        fields = {name: entry.get().strip() for name, entry in self.entries.items()}
+        fields["pcb2core_use_global"] = bool(self.global_on.get())
+        fields["pcb2core_global"] = self.global_var.get().strip()
+        fields["conformal_coated"] = bool(self.coated.get())
+        return _margins_from_fields(fields)
+
+    def _on_maker_change(self, _event=None):
+        """Offer only the selected manufacturer's cores (v7.6)."""
+        names = _cores_of(self.maker_var.get())
+        self.core_cb.configure(values=names)
+        if self.core_var.get() not in names:
+            self.core_var.set(names[0])
+        self._on_core_change()
 
     def _on_core_change(self, _event=None):
         """Populate the material dropdown with the MODELS available for
@@ -835,6 +1224,8 @@ class CoilApp(tk.Tk):
         self.mat_cb.configure(values=mats)
         if self.mat_var.get() not in mats:
             self.mat_var.set(mats[0])
+        text, check = _core_outline_note(cname)
+        self.core_note.configure(text=text, foreground="#B26A00" if check else "#5F6B7B")
 
     def _current_mat(self) -> dict:
         name, model = self.core_var.get(), self.mat_var.get()
@@ -855,6 +1246,7 @@ class CoilApp(tk.Tk):
         core = CORE_LIBRARY[self.core_var.get()]
         margins = self._read_margins()
         gap, adhesive = self._read_gap(), self._read_adh()
+        validate_center_gap(core, gap)
         derived = derive(core, margins)
         outline = build_outline(derived)
         self._current_mat()
@@ -862,21 +1254,47 @@ class CoilApp(tk.Tk):
         self.core_material = self.mat_var.get()
         return core, margins, derived, outline
 
+    def _refresh_coil_figure(self, _event=None):
+        if self.coil_state is None:
+            return
+        core, _, d, outline = self.coil_state
+        self.ax.clear()
+        render_axes(self.ax, d, outline,
+                    core=core if self.show_core.get() else None,
+                    annotate=self.annotate.get(), show_pcb=self.show_pcb.get())
+        visuals.polish_legacy(self.fig)
+        self.canvas.draw()
+
     def on_draw(self):
         try:
             core, m, d, outline = self._compute()
         except (ValueError, ArithmeticError, AssertionError) as exc:
+            self.fit_status.configure(text="Input rejected. The drawing shows the last valid geometry.",
+                                      foreground="#C62828")
             messagebox.showerror("Invalid parameters", str(exc)); return
         self.coil_state = (core, m, d, outline)
-        self.ax.clear()
-        render_axes(self.ax, d, outline,
-                    core=core if self.show_core.get() else None,
-                    annotate=self.annotate.get(),
-                    show_pcb=self.show_pcb.get())
-        self.canvas.draw()
+        self._refresh_coil_figure()
+        self.fit_status.configure(
+            text=(f"Core fits: {d.core_fit_clearance_mm:.3f} mm minimum at the {d.core_fit_at}."
+                  if d.core_fit_ok else
+                  f"Core-to-cut-out clearance {d.core_fit_clearance_mm:.3f} mm is below the "
+                  f"{d.core_fit_target_mm:.3f} mm target (at the {d.core_fit_at})."),
+            foreground="#1E8E3E" if d.core_fit_ok else "#C62828")
+        auto = m.slot_radius_mm is None
+        small = auto and d.slot_radius_mm < MIN_ROUTED_RADIUS
+        self.radius_note.configure(
+            text=(f"Automatic: {d.slot_radius_mm:.2f} mm ({d.slot_radius_basis}). "
+                  if auto else "")
+                 + (f"That is tighter than a routed inside corner (about "
+                    f"{MIN_ROUTED_RADIUS:g} mm or more). Enter the radius your "
+                    "fabricator holds and read the core fit below. "
+                    if small else "")
+                 + MARGIN_HELP["slot_radius_mm"],
+            foreground="#B26A00" if small else "#5F6B7B")
         for name, label in self.dimension_labels.items():
             value = d.r_out_win - d.r_in_win if name == "track" else getattr(d, name)
-            label.configure(text=f"{value:.3f}")
+            decimals = 4 if name.startswith("core_fit_") else 3
+            label.configure(text="—" if value is None else f"{value:.{decimals}f}")
         material = self._current_mat()
         modeled = resolve_A_L_nH(material, core, self.gap_mm, self.t_adh_um)
         detail = f"Assembly model    {modeled:,.0f} nH/turn²"
@@ -884,12 +1302,11 @@ class CoilApp(tk.Tk):
         if catalog and material.get("A_L0_source") != "estimated":
             detail += f"\nCatalog ungapped    {catalog:,.0f} nH/turn²"
         self.assembly_readout.configure(text=detail)
+        return True
 
     def on_continue(self):
-        try:
-            self.coil_state = self._compute()
-        except (ValueError, ArithmeticError, AssertionError) as exc:
-            messagebox.showerror("Invalid parameters", str(exc)); return
+        if not self.on_draw():
+            return
         self._update_winding_header()
         self._update_total()
         self.page_wind.tkraise()
@@ -898,9 +1315,16 @@ class CoilApp(tk.Tk):
     # SETTINGS SAVE / LOAD
     # ==================================================================
     def _settings_to_dict(self) -> dict:
-        """Snapshot the current design in the v1 settings format."""
+        """Snapshot the entered margins, the Global-margin state and the coating tick."""
         parsed = self._read_margins()
         margins = {name: getattr(parsed, name) for name in self.entries}
+        try:
+            shared = _number(self.global_var.get().strip(), "Global cut-out margin (mm)", 0)
+        except ValueError:
+            shared = GLOBAL_CUTOUT_MARGIN
+        margins.update(pcb2core_use_global=bool(self.global_on.get()),
+                       pcb2core_global=shared,
+                       conformal_coated=parsed.conformal_coated)
         ws = []
         for prefix in ("P", "S"):
             for lbl, ent, par in self.turn_entries[prefix]:
@@ -908,12 +1332,15 @@ class CoilApp(tk.Tk):
                            "turns": int(ent.get()),
                            "parallel": int(par.get())})
         layers = layer_turns = None
-        if getattr(self, "layer_rows", None):
+        if self._pending_layers is not None:
+            layers = list(self._pending_layers)
+            if self._pending_layer_turns is not None:
+                layer_turns = list(self._pending_layer_turns)
+        elif self._built_plan_sig is not None and getattr(self, "layer_rows", None):
             layers = [wcb.get() for wcb, _, _, _ in self.layer_rows]
             layer_turns = []
             for wcb, tsb, _, _ in self.layer_rows:
-                v = tsb.get().strip()
-                layer_turns.append(int(v) if v.isdecimal() else None)
+                layer_turns.append(_layer_turn_number(tsb.get()))
         return {
             "app": "planar_magnetics_studio",
             "settings_version": SETTINGS_VERSION,
@@ -965,6 +1392,8 @@ class CoilApp(tk.Tk):
         """Populate every widget from a VALIDATED settings dict."""
         coil, wind, stk = data["coil"], data["winding"], data["stack"]
         # Screen 1
+        self.maker_var.set(_core_maker(coil["core"]))
+        self.core_cb.configure(values=_cores_of(self.maker_var.get()))
         self.core_var.set(coil["core"])
         self._on_core_change()
         self.mat_var.set(coil["material"])
@@ -972,16 +1401,17 @@ class CoilApp(tk.Tk):
         self.gap_entry.insert(0, str(coil.get("gap_mm", "0")))
         self.adh_entry.delete(0, "end")
         self.adh_entry.insert(0, str(coil.get("adhesive_um", "0")))
-        for a, _, _ in MARGIN_FIELDS:
-            self.entries[a].delete(0, "end")
-            value = coil["margins"].get(a)
-            if value is not None:
-                self.entries[a].insert(0, str(value))
-        for a, _ in OPTIONAL_FIELDS:
-            self.entries[a].delete(0, "end")
-            v = coil["margins"].get(a)
-            if v not in (None, ""):
-                self.entries[a].insert(0, str(v))
+        # Files from versions 0-2 are brought to the current margin set first.
+        saved = _margin_fields_upgraded(coil["margins"], data.get("settings_version", 0))
+        self.global_on.set(False)            # unlock the cut-out entries while filling
+        self._sync_global()
+        for a in self.entries:
+            value = saved.get(a)
+            self._set_entry(self.entries[a], "" if value in (None, "") else str(value))
+        self.coated.set(bool(saved.get("conformal_coated", True)))
+        self.global_var.set(str(saved.get("pcb2core_global", GLOBAL_CUTOUT_MARGIN)))
+        self.global_on.set(bool(saved.get("pcb2core_use_global", False)))
+        self._sync_global()
         self.show_core.set(coil.get("show_core", True))
         self.show_pcb.set(coil.get("show_pcb", True))
         self.annotate.set(coil.get("annotate", True))
@@ -1226,10 +1656,12 @@ class CoilApp(tk.Tk):
 
     def _update_winding_header(self):
         _, _, d, _ = self.coil_state
-        self.wind_header.configure(
-            text=f"Core: {self.core_var.get()}   |   coil r_in={d.r_in_win:.3f}"
-                 f"  r_out={d.r_out_win:.3f}  track="
-                 f"{d.r_out_win - d.r_in_win:.3f} mm")
+        text = (f"{self.core_var.get()}    ·    Inner radius {d.r_in_win:.3f} mm    ·    "
+                f"Outer radius {d.r_out_win:.3f} mm    ·    Track {d.r_out_win - d.r_in_win:.3f} mm")
+        if not d.core_fit_ok:
+            text += (f"\nCore-to-cut-out clearance {d.core_fit_clearance_mm:.4f} mm "
+                     f"is below the {d.core_fit_target_mm:.4f} mm target.")
+        self.wind_header.configure(text=text, foreground="" if d.core_fit_ok else "#C62828")
 
     @staticmethod
     def _count_from(spinbox) -> int:
@@ -1304,19 +1736,19 @@ class CoilApp(tk.Tk):
                 pass
         if total is None or mx is None or h is None:
             self.total_label.configure(
-                text="Total copper layers = ?", foreground="black")
+                text="Total copper layers = ?", foreground="#18202B")
             return
         _, _, d, _ = self.coil_state
         ok = total <= mx
         self.total_label.configure(
             text=f"Total copper layers = {total}   |   max that fit = {mx}"
                  f"   (stack {h:.3f} / budget {d.max_stack_mm:.3f} mm)",
-            foreground="#207520" if ok else "#c00000")
+            foreground="#1E8E3E" if ok else "#C62828")
 
     def _on_kind_change(self, _event=None):
         sec_on = self.kind_var.get() == "Transformer"
         self.sb_n_sec.configure(state="normal" if sec_on else "disabled")
-        self.lbl_n_sec.configure(foreground="black" if sec_on else "#999")
+        self.lbl_n_sec.configure(foreground="#18202B" if sec_on else "#9AA4B2")
         self._rebuild_turn_fields()
 
     def _read_plan(self) -> WindingPlan:
@@ -1471,8 +1903,7 @@ class CoilApp(tk.Tk):
         # default assignment: sequential; each winding occupies
         # turns * parallel layers (the v5 fix - w.turns alone crashed
         # with an IndexError the moment any parallel count exceeded 1)
-        default_seq = [w.name for w in plan.windings
-                       for _ in range(w.turns * w.parallel)]
+        default_seq = _default_layer_assignment(plan)
         default_trn = None
         # a validated settings load supplies the whole assignment
         # (v7.0: may include blanks and an explicit turn list)
@@ -1548,8 +1979,8 @@ class CoilApp(tk.Tk):
                 _tsb.configure(state="disabled")
             else:
                 _tsb.configure(state="normal", to=turns_of[nm])
-                cur = _tsb.get()
-                if not (cur.isdigit() and 1 <= int(cur) <= turns_of[nm]):
+                cur = _layer_turn_number(_tsb.get())
+                if cur is None or not 1 <= cur <= turns_of[nm]:
                     _tsb.set(1)
             self._on_stack_change()
         wcb.bind("<<ComboboxSelected>>", _on_winding)
@@ -1590,8 +2021,7 @@ class CoilApp(tk.Tk):
             if wcb.get() == BLANK_LAYER:
                 lt.append(None)
             else:
-                v = tsb.get()
-                lt.append(int(v) if v.strip().isdecimal() else 0)
+                lt.append(_layer_turn_number(tsb.get()) or 0)
         cu, diel, er, td = self._read_stack_globals()
         return Stackup(lw, cu, diel, er=er, tan_d=td,
                        diel_name=self.dielmat_cb.get(), layer_turns=lt)
@@ -1623,18 +2053,17 @@ class CoilApp(tk.Tk):
                 continue
             counts[nm] += 1
             sw.configure(bg=colors[nm])
-            v = tsb.get().strip()
-            if not (v.isdecimal() and 1 <= int(v) <= turns_of[nm]):
-                gl.configure(text="turn ?", foreground="#c00000")
+            t = _layer_turn_number(tsb.get())
+            if t is None or not 1 <= t <= turns_of[nm]:
+                gl.configure(text="turn ?", foreground="#C62828")
                 continue
-            t = int(v)
             b = seen_wt.get((nm, t), 0) + 1
             seen_wt[(nm, t)] = b
             p = par[nm]
             over = b > p
             gl.configure(
                 text=(f"turn {t}, par {b}/{p}" if p > 1 else f"turn {t}"),
-                foreground="#c00000" if over else "")
+                foreground="#C62828" if over else "")
         for w in plan.windings:
             need = w.turns * w.parallel
             full = all(seen_wt.get((w.name, t), 0) == w.parallel
@@ -1645,7 +2074,7 @@ class CoilApp(tk.Tk):
                      + (f"  ({w.turns}T x {w.parallel}p)"
                         if w.parallel > 1 else "")
                      + ("" if full else "  turns incomplete"),
-                foreground="#207520" if ok else "#c00000")
+                foreground="#1E8E3E" if ok else "#C62828")
         # redraw preview (tolerate momentarily-invalid dielectric text)
         try:
             stk = self._read_stackup()
@@ -1660,6 +2089,7 @@ class CoilApp(tk.Tk):
                                transform=self.stack_ax.transAxes, ha="center",
                                va="center", wrap=True)
             self.stack_ax.set_axis_off()
+        visuals.polish_legacy(self.stack_fig)
         self.stack_canvas.draw()
 
     def _resolve_pcb_placement(self, stk):
@@ -1699,10 +2129,8 @@ class CoilApp(tk.Tk):
         _, _, d, _ = self.coil_state
         plan, stk = self.winding_plan, self.stackup
         _, _, meta = assemble_stack3d(d, plan, stk)
-        clearance = (meta["pcb_edge_clearance_mm"], meta["pcb_edge_target_mm"],
-                     meta["pcb_edge_at"])
-        tabs, figfrm = self._side_layout(page, "Design review", width=303,
-                                         clearance=clearance)
+        tabs, figfrm = self._side_layout(page, "Design review", width=315,
+                                         clearance=meta)
         analysis = self._tab_content(tabs, "Analysis")
         exports = self._tab_content(tabs, "Export")
         ttk.Label(analysis, text=self.core_var.get(), style="Section.TLabel",
@@ -1728,6 +2156,7 @@ class CoilApp(tk.Tk):
             details += f"\nAxis fit   {note}"
         ttk.Label(analysis, text=details, style="Note.TLabel", justify="left",
                   wraplength=244).pack(anchor="w", pady=(4, 0))
+
         for label, actions in (("PCB artwork", (("KiCad board", self.export_kicad_file),
                                        ("KiCad test board", self.export_kicad_test_file),
                                        ("DXF drawing", self.export_dxf_file))),
@@ -1737,42 +2166,61 @@ class CoilApp(tk.Tk):
             ttk.Label(exports, text=label, style="Section.TLabel").pack(anchor="w", pady=(4, 6))
             for txt, cmd in actions:
                 ttk.Button(exports, text=txt, command=cmd).pack(fill="x", pady=2)
-        self.fig3d = Figure(figsize=(8, 7), dpi=100, tight_layout={"pad": 1.9})
-        self.ax3d = self.fig3d.add_subplot(111, projection="3d")
+        if not hasattr(self, "dark_stage"):
+            self.dark_stage = tk.BooleanVar(value=False)
+        self.fig3d = Figure(figsize=(9, 6.4), dpi=100)
         self.canvas3d = self._plot_widget(self.fig3d, figfrm)
-        render_stack3d_axes(self.ax3d, d, plan, stk, z_exag=15)
+        self._draw_assembly()
+        bar = self._action_bar(page, [("← Back", self.page_stack.tkraise)],
+                               [("Save settings…", self.save_settings_file)])
+        ttk.Checkbutton(bar, text="Dark stage", variable=self.dark_stage,
+                        command=self._draw_assembly).pack(side="left", padx=(10, 0))
+
+    def _draw_assembly(self):
+        """Exploded assembly of the confirmed design, on the light or dark stage."""
+        core, _, d, _ = self.coil_state
+        plan, stk = self.winding_plan, self.stackup
+        shown = getattr(self.fig3d, "_pm_assembly", None)
+        view = (shown["axes"].azim, shown["axes"].elev) if shown else visuals.ASSEMBLY_VIEW
+        spec = "  ·  ".join(f"{w.name} {w.turns} T" +
+                             (f" × {w.parallel} parallel" if w.parallel > 1 else "")
+                             for w in plan.windings)
+        count = len(stk.layer_windings)
+        palette = visuals.DARK if self.dark_stage.get() else visuals.LIGHT
+        visuals.figure_assembly(
+            self.fig3d, d, plan, stk, core, winding_colors(plan), palette,
+            title=f"{plan.kind.title()}  ·  {self.core_var.get()}",
+            subtitle=f"{spec}  ·  {count} layer{'' if count == 1 else 's'}", view=view)
+        self.ax3d = self.fig3d._pm_assembly["axes"]
+        self.canvas3d.get_tk_widget().configure(background=palette["stage"])
         self.canvas3d.draw()
-        self._action_bar(page, [("← Back", self.page_stack.tkraise)],
-                         [("Save settings…", self.save_settings_file)])
 
     def _param_dialog(self, title: str, fields: list, note: str = None):
         return ask_export(self, title, fields, note)
 
     def export_eddy_file(self):
-        drives = (["current"] if len(self.winding_plan.of_role("primary")) > 1
-                  else ["voltage", "current"])
-        prm = self._param_dialog(
-            "Maxwell Eddy Current export - parameters",
-            [("f", "Solve frequency (kHz)", "%g" % self.default_f_khz,
-              None),
-             ("temp", "Solution temperature (C)",
-              "%g" % self.default_temp_C, None),
-             ("drive", "Excitation", drives[0], drives),
-             ("V_in", "Primary voltage (V pk, voltage drive)", "20.0",
-              None),
-             ("I_load", "Secondary load current (A pk)", "5.0", None),
-             ("I_pri", "Current per primary (A pk, current drive)", "1.0",
-              None),
-             ("s0", "Sweep start (kHz)", "50", None),
-             ("s1", "Sweep stop (kHz)", "950", None),
-             ("ds", "Sweep step (kHz)", "100", None)],
-            note="Voltage drive: primary at fixed V with a resistive "
-                 "load - both currents solved, magnetizing mismatch "
-                 "appears by itself (operating-point loss). Current "
-                 "drive: specified current per primary with equal secondary currents for "
-                 "per-winding R_ac extraction. gap %.3f mm, adhesive "
-                 "%g um and PCB placement come from the earlier "
-                 "screens." % (self.gap_mm, self.t_adh_um))
+        primaries = self.winding_plan.of_role("primary")
+        secondaries = self.winding_plan.of_role("secondary")
+        drives = ["current"] if len(primaries) > 1 else ["voltage", "current"]
+        fields = [("f", "Solve frequency (kHz)", "%g" % self.default_f_khz, None),
+                  ("temp", "Solution temperature (°C)", "%g" % self.default_temp_C, None),
+                  ("drive", "Excitation", drives[0], drives)]
+        if "voltage" in drives:
+            fields.append(("V_in", "Primary voltage (V peak)", "20.0", None))
+            if secondaries:
+                fields.append(("I_load", "Load current per secondary (A peak)", "5.0", None))
+        fields.extend([("I_pri", "Current per primary (A peak)", "1.0", None),
+                       ("s0", "Sweep start (kHz)", "50", None),
+                       ("s1", "Sweep stop (kHz)", "950", None),
+                       ("ds", "Sweep step (kHz)", "100", None)])
+        note = ("Voltage drive solves current with a resistive load on each secondary. "
+                "Current drive imposes balanced ampere-turns."
+                if secondaries and "voltage" in drives else
+                "Current drive applies the same peak current to each primary."
+                if len(primaries) > 1 else
+                "Choose the sinusoidal voltage or current applied to this winding.")
+        prm = self._param_dialog("Maxwell Eddy Current export - parameters", fields,
+                                 note=f"{note} Gap {self.gap_mm:.3f} mm, bondline {self.t_adh_um:g} µm.")
         if not prm:
             return
         try:
@@ -1780,8 +2228,8 @@ class CoilApp(tk.Tk):
             tC = float(prm["temp"])
             if not -75 <= tC <= 250:
                 raise ValueError("solution temperature out of range")
-            V_in = float(prm["V_in"])
-            I_load = float(prm["I_load"])
+            V_in = float(prm.get("V_in", 20.0))
+            I_load = float(prm.get("I_load", 5.0))
             I_pri = float(prm["I_pri"])
             s0, s1, ds = (float(prm["s0"]), float(prm["s1"]),
                           float(prm["ds"]))
@@ -1863,15 +2311,16 @@ class CoilApp(tk.Tk):
                               pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
         except (ValueError, OSError) as exc:
             messagebox.showerror("Q3D export failed", str(exc)); return
+        report = "\nThis export has no companion matrix reference."
+        if len(self.winding_plan.windings) >= 2 and self._current_mat() is not None:
+            report = "\nAnalytic reference: " + os.path.splitext(path)[0] + "_expected_matrices.txt"
         messagebox.showinfo(
             "Q3D script exported",
-            "Wrote %s\n\nIn AEDT: Tools -> Run Script, then Analyze.\n"
-            "Q3D validates: DC R, AC R(f), the C matrix, leakage "
-            "(short-circuit L from a mu_r=1 run), and - per Ansys support "
-            "- the cored L matrix and k (linear mu only). The script "
-            "contains a 5-minute A/B recipe to verify permeability "
-            "handling on your install. No saturation or core loss in "
-            "Q3D - use the Operating Point tool for those." % path)
+            f"Wrote {path}{report}\n\nRun the script in AEDT using Tools → Run Script. "
+            "Review the identified nets and terminals, then solve the RL and capacitance setup. "
+            "The generated ferrite material uses relative permittivity 1. Enter measured "
+            "dielectric properties in AEDT for a winding-to-core capacitance study.",
+            parent=self)
 
     def export_allegro_file(self):
         path = filedialog.asksaveasfilename(
@@ -1987,24 +2436,47 @@ class CoilApp(tk.Tk):
             "It builds the windings, vias, dielectric, core, simulation region, "
             "current sources and inductance matrix. Review the setup, then Analyze." % path)
 
-    def _analysis_window(self, kind, title, fields, render):
+    def _analysis_window(self, kind, title, fields, render, present=None,
+                         summarize=None, views=None):
         spec = " / ".join(f"{w.name} {w.turns}T × {w.parallel}p"
                           for w in self.winding_plan.windings)
         context = (f"{self.core_var.get()}   ·   {self.core_material}"
                    f"   ·   {self.stackup.cu_weight}   ·   {spec}")
-        return AnalysisWindow(self, kind, title, context, fields, render)
+        return AnalysisWindow(self, kind, title, context, fields, render,
+                              present=present, summarize=summarize, views=views)
+
+    @staticmethod
+    def _report_curves(report, axis_index):
+        """Sweep curves already computed for the toolkit's report figure."""
+        axes = report.axes
+        if axis_index >= len(axes):
+            return []
+        return [(line.get_xdata(), line.get_ydata()) for line in axes[axis_index].lines
+                if len(line.get_xdata()) > 5]
 
     def show_dcr(self):
         _, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
+        colors = winding_colors(plan)
+
+        def present(fig, result, p, _report, view="current"):
+            # the unit sheet solution is cached by the toolkit: no second solve
+            _, fields = turn_dcr_fdm(d, stack.cu_weight, p["t"], return_fields=True)
+            visuals.figure_dcr(fig, fields, result, d, plan, colors, stack.cu_weight,
+                               turn_dcr_analytic(d, stack.cu_weight, p["t"]), view=view)
+
         return self._analysis_window(
             "dcr", "DC resistance",
             [("t", "Copper temp (°C)", f"{self.default_temp_C:g}")],
-            lambda fig, p: render_dcr_fig(fig, d, plan, stack, temp_C=p["t"]))
+            lambda fig, p: render_dcr_fig(fig, d, plan, stack, temp_C=p["t"]),
+            present, lambda result, p: visuals.summarize_dcr(
+                result, plan, colors, turn_dcr_analytic(d, stack.cu_weight, p["t"])),
+            views=(("current", "Current density"), ("potential", "Potential")))
 
     def show_acr(self):
         core, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
+        colors = winding_colors(plan)
         fields = [("f", "Frequency (kHz)", f"{self.default_f_khz:g}"),
                   ("t", "Copper temp (°C)", f"{self.default_temp_C:g}")]
 
@@ -2014,11 +2486,27 @@ class CoilApp(tk.Tk):
             return render_acr_fig(fig, d, plan, stack, f_hz=p["f"] * 1e3,
                                   temp_C=p["t"], core=core)
 
-        return self._analysis_window("acr", "AC resistance", fields, render)
+        def present(fig, result, p, report):
+            curves = self._report_curves(report, 1)
+            if len(curves) == len(plan.windings):
+                freqs = curves[0][0]
+                sweep = {w.name: c[1] for w, c in zip(plan.windings, curves)}
+            else:
+                freqs = [10 ** (4 + 3 * k / 59) for k in range(60)]
+                solved = [ac_resistance(d, plan, stack, f, p["t"], core=core,
+                                        R_turn_dc=result["R_turn_dc"]) for f in freqs]
+                sweep = {w.name: [r["windings"][w.name]["Fr_eff"] for r in solved]
+                         for w in plan.windings}
+            visuals.figure_acr(fig, result, (freqs, sweep), plan, stack, colors)
+
+        return self._analysis_window(
+            "acr", "AC resistance", fields, render, present,
+            lambda result, p: visuals.summarize_acr(result, plan, colors, stack.cu_weight))
 
     def show_caps(self):
         _, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
+        colors = winding_colors(plan)
 
         def render(fig, p):
             if p["f"] <= 0:
@@ -2029,11 +2517,14 @@ class CoilApp(tk.Tk):
 
         return self._analysis_window(
             "cap", "Winding capacitance",
-            [("f", "Loss analysis (kHz)", f"{self.default_f_khz:g}")], render)
+            [("f", "Loss analysis (kHz)", f"{self.default_f_khz:g}")], render,
+            lambda fig, result, p, _report: visuals.figure_cap(fig, result, plan, stack, colors),
+            lambda result, p: visuals.summarize_cap(result, plan, colors))
 
     def show_coupling(self):
         core, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
+        colors = winding_colors(plan)
         grade, mat = self.core_material, self._current_mat()
         gap, bond = self.gap_mm, self.t_adh_um
 
@@ -2043,11 +2534,20 @@ class CoilApp(tk.Tk):
             result["catalog_A_L0_nH"] = mat.get("A_L0_nH")
             return result
 
-        return self._analysis_window("coupling", "Inductance and coupling", [], render)
+        def present(fig, result, _p, report):
+            inductance = self._report_curves(report, 0)
+            coupling = self._report_curves(report, 1)
+            visuals.figure_coupling(fig, result, inductance[0] if inductance else None,
+                                    coupling[0] if coupling else None, gap, colors)
+
+        return self._analysis_window(
+            "coupling", "Inductance and coupling", [], render, present,
+            lambda result, _p: visuals.summarize_coupling(result, plan, colors))
 
     def show_op(self):
         core, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
+        colors = winding_colors(plan)
         grade, mat = self.core_material, self._current_mat()
         gap, bond = self.gap_mm, self.t_adh_um
         on_time = min(1.286, 500 / self.default_f_khz)
@@ -2056,30 +2556,35 @@ class CoilApp(tk.Tk):
                   ("f", "Switching (kHz)", f"{self.default_f_khz:g}"),
                   ("t", "Temperature (°C)", f"{self.default_temp_C:g}"),
                   ("j", "J limit (A/mm²)", "30"),
-                  ("factor", "3D AC factor", "1.0")]
+                  ("factor", "3D AC factor", "1.0"),
+                  ("b_start", "Start flux (mT)", None)]
         fields += [(w.name, f"{w.name} RMS (A)", "1.0") for w in plan.windings]
 
         def render(fig, p):
             if min(p[k] for k in ("v", "on", "f", "j", "factor")) <= 0:
                 raise ValueError("On voltage, on time, frequency, J limit and 3D AC factor must be positive.")
-            if p["on"] * p["f"] > 1000:
-                raise ValueError("On time exceeds the switching period.")
+            if p["on"] * p["f"] >= 1000:
+                raise ValueError("On time must leave a positive off interval.")
             currents = {w.name: p[w.name] for w in plan.windings}
             if min(currents.values()) < 0:
                 raise ValueError("Each RMS current must be zero or positive.")
             return render_op_fig(fig, d, plan, stack, core, grade, mat, p["v"],
                                  p["on"] * 1e-6, p["f"] * 1e3, currents,
                                  temp_C=p["t"], gap_mm=gap, J_limit_A_mm2=p["j"],
-                                 acr_3d_factor=p["factor"], t_adh_um=bond)
+                                 acr_3d_factor=p["factor"], t_adh_um=bond, B_start_mT=p["b_start"])
 
-        return self._analysis_window("op", "Operating point", fields, render)
+        return self._analysis_window(
+            "op", "Operating point", fields, render,
+            lambda fig, result, p, _report: visuals.figure_op(fig, result, plan, colors),
+            lambda result, p: visuals.summarize_op(result, plan, colors))
 
     def show_via_check(self):
         _, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
         return self._analysis_window(
             "via", "Layer-by-layer via check", [],
-            lambda fig, _: render_layer_check_fig(fig, d, plan, stack))
+            lambda fig, _: render_layer_check_fig(fig, d, plan, stack),
+            summarize=lambda result, _p: visuals.summarize_via(result))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,56 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.3.0  (__version__ below)
+TOOLKIT VERSION v7.6.0  (__version__ below)
+  v7.6.0 REAL CORE OUTLINE. The cores catalog now carries every plan-view
+        dimension the datasheets list: the leg opening between the outer-leg
+        tips (footprint.c - "C min" on ER sheets, "G min" on EQ sheets) and
+        the corner radii (footprint.corner_radius), plus the makers'
+        recommended PCB cut-out where one is printed and a `datasheet` block
+        with every dimension as printed and its source. Values that could
+        not be found are flagged "assumed" in the catalog.
+        GEOMETRY. CoreDims gains c_nom / c_mmc / r_outer / r_tip /
+        cutout_radius_rec. The ferrite leg is drawn with its tip cut back
+        to a flat at c/2 and with radiused corners (core_leg_frame,
+        core_outline_mmc) instead of a sharp leg whose arc ran to the long
+        side. The board cut-out follows it: Margins.pcb2core_c sets the
+        board neck inside the leg opening, and the eight right-angle
+        corners take one radius, Margins.slot_radius_mm - None (default)
+        = automatic: the datasheet's cut-out radius, else the core radius
+        minus 0.2 mm, held at 0.25 mm (a 0.5 mm router bit) where the
+        ferrite radius allows it (cutout_corner_radius). Frame keys slot_x_neck /
+        slot_radius_tip / slot_junction_r extend the shared line/arc
+        primitives; every export inherits the new contour.
+        FIT CHECK. _core_fit samples the real MMC ferrite outline against
+        the cut-out. A radiused ferrite corner inside a radiused cut-out
+        corner is more open than the faces for any cut-out radius up to
+        r_core + clearance, so the v7.4 "maintain fit" slot growth is no
+        longer needed: Margins.slot_height_mode, Derived.
+        slot_height_requested_mm and render_slot_axes() are REMOVED, and
+        render_layer_check_fig no longer returns slot_detail.
+        RESULTS THAT MOVE: the board-bearing arc of the via ring grows
+        (ER23 with a 0.3 mm slit: 41.3-138.7 deg; v7.5 gave 48.0-132.0
+        with an R0.5 corner in "maintain fit"), the cut-out height is the
+        entered one (12.90 mm, was 14.30), and outer_legs_area_mm2 is the
+        real outline's area (ER23: 51.73 mm2, was 54.70), which changes
+        A_L only through the adhesive term. Margins.cu2cu defaults to
+        0.3 mm with the new Margins.conformal_coated = True (0.6 uncoated).
+        The 3D AC-factor reference geometry is pinned at its v7.5 slit, so
+        acr_3d_factor_at() is unchanged. No other calculation changed.
+        MAXWELL / Q3D / EDDY. Outer legs and plates are swept polyline
+        profiles of the nominal outline (same idiom as the cut-out tools)
+        instead of boxes with the window cylinder subtracted.
+  v7.5.0 Desktop presentation visuals (planar_magnetics_visuals.py and the
+        Studio). NO ENGINE CALCULATION CHANGED: every result dictionary and
+        every export is identical to v7.4.2. The only code edit in this file
+        is in render_stack3d_axes(), which now adds its collections with
+        autolim=False so it no longer raises "Axis limits cannot be NaN or
+        Inf" on matplotlib 3.11 (limits were already set explicitly).
+  v7.4.2 Desktop update for dropdown readability and notebook tab focus.
+  v7.4.1 Operating-point reports distinguish volt-second swing from the
+        on-pulse peak. A signed starting flux anchors the latter for gapped
+        transformers and inductors. Updated desktop identification and guides.
+  v7.4.0 Finished radii on outer-leg PCB slots with independent copper and
+        maximum-material core fit checks. CAD outputs use the routed profile.
   v7.3.0 Audited engineering and export calculations, catalog and settings
       validation, and a revised four-stage desktop UI. The CLI shares the
       same default design margins as the desktop app.
@@ -473,12 +523,13 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.3.0"
+__version__ = "7.6.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
 import argparse
 import re
+import sys
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -526,7 +577,8 @@ class CoreDims:
     plate_h_min: float = None
     # mating face areas for the gap/adhesive reluctance chain
     center_post_area_mm2: float = 50.27
-    outer_legs_area_mm2: float = 54.70
+    outer_legs_area_mm2: float = 51.73   # v7.6: area of the real leg outline
+                                         # (54.70 while the legs were sharp)
     # explicit MMC overrides (set by the JSON loader; None -> derive
     # from nom +/- tol exactly as before, keeping legacy behavior)
     bd_mmc: float = None
@@ -534,7 +586,30 @@ class CoreDims:
     dout_mmc: float = None
     a_mmc: float = None
     window_mmc: float = None
+    # ---- v7.6 plan-view leg detail, from the datasheet drawing ----
+    # c: opening between the two outer-leg tips ("C min" on ER sheets,
+    # "G min" on EQ sheets). The legs do not follow the window arc out to
+    # the long sides: each tip is cut back to a flat at x = c/2. None = no
+    # flat is dimensioned and the arc runs to the leg edge. A "min" spec
+    # has no separate nominal, so c_nom = c_mmc = that minimum.
+    # r_outer / r_tip: radii of the four outside corners and of the four
+    # leg-tip corners of one half (ER23: R0.8, 8x).
+    # cutout_radius_rec: the maker's recommended PCB cut-out corner radius
+    # (ER23: R0.6 max), None when the sheet gives no cut-out drawing.
+    c_nom: float = 17.5
+    c_mmc: float = None
+    r_outer: float = 0.8
+    r_tip: float = 0.8
+    cutout_radius_rec: float = 0.6
+    geometry_basis: str = "datasheet"   # "datasheet" | "same shape, other maker" | "assumed"
+    manufacturer: str = "Ferroxcube"
 
+    @property
+    def c(self):
+        """Leg opening at MMC (smallest opening = most ferrite), or None."""
+        if self.c_nom is None:
+            return None
+        return self.c_mmc if self.c_mmc is not None else self.c_nom                # 17.5
     @property
     def bd(self) -> float:
         return self.bd_mmc if self.bd_mmc is not None else \
@@ -591,15 +666,21 @@ class Margins:
     pcb2core_din:  float = 0.15   # center-pole hole clearance
     pcb2core_dout: float = 0.15   # PCB stays inside winding window by this much
     pcb2core_a:    float = 0.15   # overall cutout clearance
+    pcb2core_c:    float = 0.15   # v7.6: board neck stays inside the leg
+                                  # opening (dim C) by this much; unused when
+                                  # the core lists no leg opening
     # Copper to PCB edge, radial (v7.1: 0.3, above the 0.25 mm
     # IPC-2221 working minimum to routed edges):
     cu2pcb_in:     float = 0.3    # copper to inner PCB edge
     cu2pcb_out:    float = 0.3    # copper to outer PCB edge
     # Copper to copper (slit width), and via termination:
-    cu2cu:         float = 0.6   # v7.1.1: IPC-2221 Table 6-1 uncoated
-                                  # external, 31-50 V band (35 V bus) - no
-                                  # conformal-coat dependency. Costs 0.08
-                                  # mohm on the ER23 choke vs 0.3.
+    cu2cu:         float = 0.3    # v7.6: 0.3 with conformal coating
+                                  # (IPC-2221 Table 6-1 column A5, 31-50 V
+                                  # band). Uncoated external copper (B2)
+                                  # needs 0.6 in that band: the desktop app
+                                  # switches the value with the checkbox.
+    conformal_coated: bool = True # records which column cu2cu was set from;
+                                  # no calculation reads it
     via_area_dia:  float = 2.3    # v6.1: fits the 4-via "+"
     # Real plated vias (v6). Each via SITE holds `vias_per_site` drilled
     # barrels of `via_drill_mm` with `via_plating_um` copper wall,
@@ -617,6 +698,13 @@ class Margins:
     # Optional overrides; None -> via_area_dia / 2
     r_fillet_outer: float = None  # concave fillet at outer-circle junctions
     r_round_inner:  float = None  # convex round at inner-circle junctions
+    # v7.6: corner radius of the board cut-out for the outer legs (all
+    # eight right-angle corners). None = automatic: the maker's
+    # recommended cut-out radius when the sheet lists one, otherwise the
+    # smaller core corner radius minus 0.2 mm (the rule behind the
+    # Ferroxcube R0.8 core / R0.6 cut-out pairs), not below 0.25 mm unless
+    # the ferrite radius is smaller still. See cutout_corner_radius().
+    slot_radius_mm: float = None
 
 
 # ------------------------------------------------------------------------------
@@ -632,10 +720,36 @@ class Derived:
     max_stack_mm: float
     via_drill_mm: float = 0.5; via_plating_um: float = 35.0
     vias_per_site: int = 4
+    slot_radius_mm: float = 0.0       # cut-out corner radius in use
+    slot_radius_basis: str = "entered"
+    c_pcb: float = None               # board neck inside the leg opening; None = no leg-tip flat
+    # MMC ferrite leg in plan: half width, half depth, window radius,
+    # half leg opening (or None), outer corner radius, leg-tip corner radius
+    core_leg_mmc_mm: tuple = None
+    core_fit_clearance_mm: float = None
+    core_fit_target_mm: float = None
+    core_fit_at: str = None
+    core_fit_core_xy: tuple = None
+    core_fit_slot_xy: tuple = None
+
+    @property
+    def core_fit_ok(self):
+        if self.core_fit_clearance_mm is None:
+            return None
+        return self.core_fit_clearance_mm + 1e-8 >= self.core_fit_target_mm
+
 
 
 def derive(core: CoreDims, m: Margins) -> Derived:
+    if m.slot_radius_mm is not None and (
+            not isinstance(m.slot_radius_mm, (int, float, np.integer, np.floating))
+            or isinstance(m.slot_radius_mm, (bool, np.bool_))):
+        raise ValueError("Cut-out corner radius must be finite and nonnegative.")
     for name, value in vars(m).items():
+        if name == "conformal_coated":
+            if not isinstance(value, (bool, np.bool_)):
+                raise ValueError("conformal_coated must be true or false")
+            continue
         if value is not None and (not np.isfinite(value) or value < 0):
             raise ValueError(f"{name} must be finite and nonnegative")
     if m.via_area_dia <= 0 or m.cu2cu <= 0:
@@ -650,16 +764,29 @@ def derive(core: CoreDims, m: Margins) -> Derived:
                         ("window height", core.window_total_min)):
         if not np.isfinite(value) or value <= 0:
             raise ValueError(f"{name} must be finite and positive")
-    if core.bd + m.pcb2core_bd >= core.dout - m.pcb2core_dout:
-        raise ValueError("outer-leg slot height must be smaller than the PCB window diameter")
-    bd_pcb   = core.bd   + m.pcb2core_bd     # 12.95
+    for name, value in (("outer corner radius", core.r_outer),
+                        ("leg-tip corner radius", core.r_tip)):
+        if value is None or not np.isfinite(value) or value < 0:
+            raise ValueError(f"core {name} must be finite and nonnegative")
+    if core.c is not None and not (np.isfinite(core.c) and 0 < core.c < core.dout):
+        raise ValueError("core leg opening must be positive and smaller than the window diameter")
+    bd_pcb   = core.bd   + m.pcb2core_bd     # 12.90
     din_pcb  = core.din  + m.pcb2core_din    # 8.35
-    dout_pcb = core.dout - m.pcb2core_dout   # 19.6
-    a_pcb    = core.a    + m.pcb2core_a      # 23.85
+    dout_pcb = core.dout - m.pcb2core_dout   # 19.65
+    a_pcb    = core.a    + m.pcb2core_a      # 23.80
+    c_pcb    = None if core.c is None else core.c - m.pcb2core_c   # 17.35
+    if c_pcb is not None and c_pcb <= 0:
+        raise ValueError("leg-opening margin leaves no board between the outer-leg cut-outs")
 
-    r_in  = din_pcb / 2 + m.cu2pcb_in        # 4.55
-    r_out = dout_pcb / 2 - m.cu2pcb_out      # 9.3
-    r_bd  = bd_pcb / 2                       # 6.475 = leg-slot half-height (ref)
+    r_in  = din_pcb / 2 + m.cu2pcb_in        # 4.475
+    r_out = dout_pcb / 2 - m.cu2pcb_out      # 9.525
+    radius, basis = cutout_corner_radius(core, m)
+    frame = {"slot_hy": bd_pcb / 2, "slot_x_out": a_pcb / 2,
+             "tongue_r": dout_pcb / 2, "slot_radius_mm": radius}
+    if c_pcb is not None:
+        frame["slot_x_neck"] = c_pcb / 2
+    fit, target, at, core_xy, slot_xy = _core_fit(core, m, frame)
+    r_bd  = bd_pcb / 2                       # 6.45 = leg-slot half-height (ref)
 
     d = Derived(
         bd_pcb=bd_pcb, din_pcb=din_pcb, dout_pcb=dout_pcb, a_pcb=a_pcb,
@@ -669,7 +796,14 @@ def derive(core: CoreDims, m: Margins) -> Derived:
         y_tab_top=r_out + m.cu2cu + m.via_area_dia,
         r_cap=m.via_area_dia / 2,
         via_drill_mm=m.via_drill_mm, via_plating_um=m.via_plating_um,
-        vias_per_site=m.vias_per_site,
+        vias_per_site=m.vias_per_site, slot_radius_mm=radius,
+        slot_radius_basis=basis, c_pcb=c_pcb,
+        core_leg_mmc_mm=(core.a / 2, core.bd / 2, core.dout / 2,
+                         None if core.c is None else core.c / 2,
+                         core.r_outer, core.r_tip),
+        core_fit_clearance_mm=fit,
+        core_fit_target_mm=target, core_fit_at=at, core_fit_core_xy=core_xy,
+        core_fit_slot_xy=slot_xy,
         r_fo=m.r_fillet_outer if m.r_fillet_outer is not None else m.via_area_dia / 2,
         r_ri=m.r_round_inner  if m.r_round_inner  is not None else m.via_area_dia / 2,
         # dual-half sandwich: min window height x2, minus top+bottom margins
@@ -792,38 +926,48 @@ def build_outline(d: Derived) -> np.ndarray:
 # 3b. CORE OUTLINE AT MAXIMUM MATERIAL CONDITION (plan view)
 # ------------------------------------------------------------------------------
 
-def core_outline_mmc(core: CoreDims, r_corner: float = 0.8):
+def core_leg_frame(core: CoreDims, mmc: bool = True) -> dict:
+    """Plan-view frame of one outer leg, in the keys the routed cut-out uses.
+
+    The ferrite leg and the board cut-out around it are the same family of
+    shape (window arc, leg-tip flat, long sides, outside face, radiused
+    corners), so one set of line/arc primitives serves both: see
+    _route_primitives(). mmc=True gives the largest ferrite (widest and
+    deepest leg, smallest window and leg opening); mmc=False the nominal part
+    used for drawings, mating areas and field-solver exports.
+    """
+    if mmc:
+        hx, hy, Rw, c = core.a / 2, core.bd / 2, core.dout / 2, core.c
+    else:
+        hx, hy, Rw, c = core.a_nom / 2, core.bd_nom / 2, core.dout_nom / 2, core.c_nom
+    frame = {"slot_x_out": hx, "slot_hy": hy, "tongue_r": Rw,
+             "slot_radius_mm": core.r_outer, "slot_radius_tip": core.r_tip}
+    if c is not None:
+        frame["slot_x_neck"] = c / 2
+    return frame
+
+
+def core_outline_mmc(core: CoreDims, r_corner: float = None, mmc: bool = True):
     """Plan-view core outline at MMC: largest solid, smallest window.
 
     MMC values (ER23/3.6/13): pole dia = din_nom + tol = 8.2
                               window dia = dout_nom - tol = 19.8
                               depth      = bd_nom + tol   = 12.75
                               width      = a_nom + tol    = 23.65
-    Each outer leg = rectangle strip bounded inside by the window-circle arc,
-    clipped at y = +/- depth/2, with R0.8 outer corners (arc-end corner radii
-    of the real core are omitted -- cosmetic only).
+                              leg opening = C min         = 17.5
+    v7.6: each outer leg is drawn from every listed dimension - the window
+    arc, the leg-tip flat at half the leg opening, and the datasheet corner
+    radii - instead of the earlier sharp-cornered leg whose arc ran to the
+    long side. r_corner, when given, overrides both radii (0 = sharp).
+    mmc=False returns the nominal part.
     Returns (list_of_leg_polygons, pole_radius, half_depth, half_width).
     """
-    Rw   = core.dout / 2                    # 9.9  window radius (MMC)
-    hy   = core.bd / 2                      # 6.375 half depth (MMC)
-    hx   = core.a / 2                       # 11.825 half width (MMC)
-    r_p  = core.din / 2                     # 4.1  pole radius (MMC)
-    xw   = np.sqrt(Rw**2 - hy**2)           # 7.574 arc/edge intersection
-
-    def leg(sgn):
-        # Build the RIGHT leg explicitly, then mirror for the left.
-        pts = [(xw, hy)]                                   # arc/top-edge junction
-        pts += _arc(hx - r_corner,  hy - r_corner, r_corner,  np.pi/2, 0, n=24)
-        pts += _arc(hx - r_corner, -hy + r_corner, r_corner,  0, -np.pi/2, n=24)
-        pts.append((xw, -hy))                              # bottom-edge/arc junction
-        a = np.arctan2(hy, xw)                             # ~40 deg
-        pts += _arc(0, 0, Rw, -a, a, n=180)                # inner face through (Rw, 0)
-        pts = np.array(pts)
-        if sgn < 0:
-            pts = pts * np.array([-1.0, 1.0])              # mirror about x = 0
-        return pts
-
-    return [leg(+1), leg(-1)], r_p, hy, hx
+    frame = core_leg_frame(core, mmc)
+    if r_corner is not None:
+        frame["slot_radius_mm"] = frame["slot_radius_tip"] = r_corner
+    legs = [_slot_outline(frame, sgn, max_sagitta_mm=0.002) for sgn in (+1, -1)]
+    r_p = (core.din if mmc else core.din_nom) / 2      # 4.1  pole radius (MMC)
+    return legs, r_p, frame["slot_hy"], frame["slot_x_out"]
 
 
 # ------------------------------------------------------------------------------
@@ -868,7 +1012,7 @@ def render_axes(ax, d: Derived, outline: np.ndarray,
                 ':', color='k', lw=0.8, alpha=0.6, zorder=3)
 
     if core is not None:
-        legs, r_pole, hy, hx = core_outline_mmc(core)
+        legs, r_pole, hy, hx = core_outline_mmc(core, r_corner=0)
         for leg in legs:
             ax.fill(leg[:, 0], leg[:, 1], facecolor="0.55", alpha=0.40,
                     edgecolor="0.25", hatch="///", lw=1.0, zorder=4)
@@ -937,12 +1081,18 @@ def render_axes(ax, d: Derived, outline: np.ndarray,
                         xytext=(-0.98 * lim, 0.12 * lim), **ang)
             if core is not None:
                 # diametral clearances, quoted as the Margins rules are
-                pcb2core_bd = d.bd_pcb - core.bd
                 pcb2core_din = d.din_pcb - core.din
-                ax.annotate(f"pcb2core_bd = {pcb2core_bd:.2f} diam",
-                            xy=(0.92 * d.a_pcb / 2, d.bd_pcb / 2),
+                top_edge = so[np.isclose(so[:, 1], g["slot_hy"], atol=1e-7), 0]
+                ax.annotate(f"Cut-out H {d.bd_pcb:.3f} · R{d.slot_radius_mm:.2f}",
+                            xy=(abs(top_edge.mean()), d.bd_pcb / 2),
                             xytext=(0.93 * lim, 0.29 * lim), ha="right",
                             **ang)
+                if d.c_pcb is not None and _slot_shape(g)["kind"] == "flat":
+                    # v7.6: the board neck beside each leg tip (dim C side)
+                    shape = _slot_shape(g)
+                    ax.annotate(f"Leg opening {d.c_pcb:.3f}",
+                                xy=(-d.c_pcb / 2, -(shape["yj"] + shape["yc"]) / 2),
+                                xytext=(-0.98 * lim, -0.52 * lim), **ang)
                 ax.annotate(f"pcb2core_din = {pcb2core_din:.2f} diam",
                             xy=(d.din_pcb / 2 * 0.66,
                                 d.din_pcb / 2 * 0.75),
@@ -967,9 +1117,10 @@ def render_axes(ax, d: Derived, outline: np.ndarray,
 
 
 def draw(d: Derived, outline: np.ndarray, path_png: str,
-         core: CoreDims = None, annotate: bool = True) -> None:
+         core: CoreDims = None, annotate: bool = True,
+         show_pcb: bool = False) -> None:
     fig, ax = plt.subplots(figsize=(9, 10))
-    render_axes(ax, d, outline, core=core, annotate=annotate)
+    render_axes(ax, d, outline, core=core, annotate=annotate, show_pcb=show_pcb)
     fig.tight_layout()
     fig.savefig(path_png, dpi=180)
     plt.close(fig)
@@ -984,18 +1135,19 @@ VIA_ENTRY_FACTOR = 1.9   # see winding_dcr; FEA A/B 2026-07-30
 
 def via_current_check(d, plan, stack, I_rms: dict,
                       dT_C: float = 10.0) -> dict:
-    """Per-winding via current-rating check, the number a parts
-    reviewer computes: I per barrel vs the ISOLATED-via chart rating
-    I = 0.048 * dT^0.44 * A[mil^2]^0.725 (IPC-2221 external-trace
-    coefficient, the common via-calculator convention). The chart
-    assumes a lone barrel between thin traces; barrels bonded to a
-    planar winding stack run ~mK above the surrounding copper, so the
-    chart is very conservative here - but it is what reviews use.
+    """Per-barrel screening estimate with equal sharing at each site.
+
+    Applies the common external-trace chart coefficient to the plated
+    cross section. Actual barrel temperature depends on the connected
+    copper, board construction, airflow and the complete thermal path.
     """
     if d.via_drill_mm is None:
         raise ValueError("via barrel rating requires a plated drill and wall thickness")
     if not np.isfinite(dT_C) or dT_C <= 0:
         raise ValueError("via temperature rise must be finite and positive")
+    unknown = set(I_rms) - {w.name for w in plan.windings}
+    if unknown:
+        raise ValueError("Via currents supplied for unknown winding(s): " + ", ".join(sorted(unknown)))
     if any(not np.isfinite(i) or i < 0 for i in I_rms.values()):
         raise ValueError("RMS currents must be finite and nonnegative")
     t = d.via_plating_um / 1000.0
@@ -1361,43 +1513,95 @@ def pad_half_angle_deg(d: Derived) -> float:
     return float(np.degrees(np.arcsin(min(d.r_cap / via_ring_r(d), 1.0))))
 
 
+@lru_cache(maxsize=128)
+def _rounded_slot_limit(Rv, pad, ht, xo, R, r, xn=None):
+    """Last first-quadrant angle at which a ring-center pad touches the slot.
+
+    Offsetting the routed opening by the landing-pad radius reduces the
+    tongue radius and increases each finished fillet by that pad radius.
+    Where the core has a leg-tip flat (xn), the board neck moves in by the
+    pad radius too and the flat-to-arc junction, sharp in the route, becomes
+    an arc of the pad radius about that junction.
+    Intersect its exact line/arc boundary with the ring of possible centers.
+    """
+    expanded = {"slot_hy": ht + pad, "slot_x_out": xo + pad,
+                "tongue_r": R - pad, "slot_radius_mm": r + pad}
+    if xn is not None:
+        expanded.update(slot_x_neck=xn - pad, slot_junction_r=pad)
+    intersections = []
+    for kind, origin, *params in _route_primitives(expanded):
+        c = np.asarray(origin)
+        if kind == "line":
+            v = np.asarray(params[0]) - c
+            a = np.dot(v,v)
+            b = np.dot(c,v)
+            discr = b*b - a*(np.dot(c,c) - Rv*Rv)
+            if discr < -1e-9:
+                continue
+            for u in ((-b-np.sqrt(max(discr,0.)))/a, (-b+np.sqrt(max(discr,0.)))/a):
+                if -1e-10 <= u <= 1+1e-10:
+                    intersections.append(c+u*v)
+        else:
+            rad, start, sweep = params
+            distance = np.hypot(*c)
+            if distance == 0:
+                if abs(rad-Rv) < 1e-10:
+                    intersections.extend([_circle_point(c,rad,start), _circle_point(c,rad,start+sweep)])
+                continue
+            cosine = (Rv*Rv + distance*distance - rad*rad)/(2*Rv*distance)
+            if abs(cosine) > 1+1e-10:
+                continue
+            half = np.arccos(np.clip(cosine,-1,1))
+            center_angle = np.arctan2(c[1],c[0])
+            for theta in (center_angle-half, center_angle+half):
+                q = Rv*np.array([np.cos(theta),np.sin(theta)])
+                delta = np.arctan2(q[1]-c[1],q[0]-c[0]) - start
+                travel = (np.sign(sweep)*delta) % (2*np.pi)
+                if travel <= abs(sweep)+1e-9 or 2*np.pi-travel < 1e-9:
+                    intersections.append(q)
+    return max((float(np.degrees(np.arctan2(y,x))) for x,y in intersections
+                if x >= -1e-9 and y >= 0.), default=0.)
+
+
 def slot_margin_deg(d: Derived) -> float:
     """Angle from the +/-x axis at which a via PAD first clears the core
     leg-slot cutout.
 
-    The leg slots remove all board material in the band |y| <= bd_pcb/2
-    outside the dout_pcb tongue arc. The via ring normally sits beyond
-    that tongue, so a pad is on board only where
-
-        |Rv*sin(phi)| - r_cap > bd_pcb/2.
+    The outer-leg cut-outs remove the board in the band |y| <= bd_pcb/2
+    between the dout_pcb tongue arc (and, where the core lists a leg
+    opening, the neck flat at |x| = c_pcb/2) and |x| = a_pcb/2. The via
+    ring normally sits beyond the tongue, so a pad is on board only once
+    its centre has left that opening grown by the pad radius.
 
     Returns that limiting phi in degrees (0 if the whole ring, pad
-    included, stays inside the tongue and the slots are irrelevant).
+    included, stays inside the tongue and the cut-outs are irrelevant).
     """
     Rv = via_ring_r(d)
     if Rv + d.r_cap <= d.dout_pcb / 2:
         return 0.0
-    q = (d.bd_pcb / 2 + d.r_cap) / Rv
-    if q >= 1.0:
+    if pad_slot_margin_mm(d, 90.0) < 0:
         raise ValueError(
-            "via ring r = %.3f mm cannot clear the %.3f mm leg-slot band "
-            "at ANY angle; the via pads have no board to land on"
-            % (Rv, d.bd_pcb / 2 + d.r_cap))
-    return float(np.degrees(np.arcsin(q)))
+            "via ring r = %.3f mm cannot clear the outer-leg cut-outs "
+            "at ANY angle; the via pads have no board to land on" % Rv)
+    # v7.6: one exact path for every cut-out. The opening is bounded by the
+    # leg-tip flat where the core lists a leg opening, which returns the
+    # board beside each leg tip to the via ring.
+    return _rounded_slot_limit(Rv, d.r_cap, d.bd_pcb / 2, d.a_pcb / 2,
+                               d.dout_pcb / 2, d.slot_radius_mm,
+                               None if d.c_pcb is None else d.c_pcb / 2)
 
 
 def pad_slot_margin_mm(d: Derived, angle_deg: float) -> float:
     """Signed clearance (mm) from a via pad at `angle_deg` to the core
     leg-slot cutout. Positive = pad fully on board.
 
-    Two ways to be clear: sit above/below the slot band, or sit inside
-    the tongue arc entirely. The better of the two is returned.
+    Compute the site-center distance to the nearest actual line or arc and
+    subtract the full landing radius.
     """
-    Rv = via_ring_r(d)
-    a = np.radians(angle_deg)
-    by_band = abs(Rv * np.sin(a)) - d.r_cap - d.bd_pcb / 2
-    by_tongue = d.dout_pcb / 2 - (Rv + d.r_cap)
-    return float(max(by_band, by_tongue))
+    angle = np.radians(angle_deg)
+    center = via_ring_r(d) * np.array([[np.cos(angle), np.sin(angle)]])
+    signed, _ = _point_slot_distance(_route_frame(d), center)
+    return float(-signed[0] - d.r_cap)
 
 
 def winding_span_deg(d: Derived, turns: int) -> float:
@@ -1430,9 +1634,8 @@ def slot_free_arc(d: Derived, role: str) -> tuple:
     """(start, end) degrees of the arc in this role's half of the via
     ring that actually has board under it.
 
-    The leg slots remove the band |y| <= bd_pcb/2 outside the dout_pcb
-    tongue, which clips slot_margin_deg() off BOTH ends of the 180 deg
-    half. Everything between the returned angles can host via pads.
+    The outer-leg cut-outs clip slot_margin_deg() off BOTH ends of the
+    180 deg half. Everything between the returned angles can host via pads.
     """
     C = _REGION_CENTER_DEG[role]
     lo = slot_margin_deg(d)
@@ -1574,6 +1777,63 @@ def _distances_to_polygon(points, polygon):
     return np.asarray(distances)
 
 
+def _polygon_route_distance(xy, g, side):
+    """Closest points between a copper polygon and the *true* routed lines/arcs."""
+    edges = np.roll(xy, -1, axis=0) - xy
+    lengths = np.maximum(np.einsum("ij,ij->i",edges,edges),1e-30)
+    best = (np.inf, None, None)
+    def consider(p, q):
+        nonlocal best
+        if len(p):
+            dist = np.hypot(*(p-q).T)
+            i = int(np.argmin(dist))
+            if dist[i] < best[0]:
+                best = (float(dist[i]), tuple(p[i]), tuple(q[i]))
+
+    for prim in _route_primitives(g, side):
+        kind, start, *args = prim
+        consider(xy, _project_points(xy,prim))
+        if kind == "line":
+            endpoints = (start, args[0])
+        else:
+            r, angle, sweep = args
+            endpoints = (_circle_point(start,r,angle), _circle_point(start,r,angle+sweep))
+            # Between endpoints, a segment and a circular arc are closest
+            # on their common normal. Test that foot as well as crossings.
+            center = np.asarray(start)
+            u = np.einsum("ij,ij->i", center-xy,edges) / lengths
+            mask = (u > 0) & (u < 1)
+            foot = xy[mask] + u[mask,None]*edges[mask]
+            consider(foot, _project_points(foot,prim))
+            delta = xy-center
+            discr = u*u - (np.einsum("ij,ij->i",delta,delta)-r*r)/lengths
+            good = discr >= 0
+            for sign in (-1,1):
+                root = u + sign*np.sqrt(np.maximum(0.,discr))
+                active = good & (root >= 0) & (root <= 1)
+                crossings = xy[active]+root[active,None]*edges[active]
+                consider(crossings,_project_points(crossings, prim))
+        for point in endpoints:
+            q = np.asarray(point)
+            u = np.clip(np.einsum("ij,ij->i",q-xy,edges)/lengths,0,1)
+            p = xy+u[:,None]*edges
+            consider(p, np.broadcast_to(q, p.shape))
+        if kind == "line":
+            # A segment crossing a slot flat need not have a vertex inside.
+            p, q = map(np.asarray,endpoints)
+            v = q-p
+            den = edges[:,0]*v[1] - edges[:,1]*v[0]
+            ok = np.abs(den)>1e-14
+            dx = p - xy[ok]
+            t = (dx[:,0]*v[1]-dx[:,1]*v[0])/den[ok]
+            u = (dx[:,0]*edges[ok,1]-dx[:,1]*edges[ok,0])/den[ok]
+            m = (t>=0)&(t<=1)&(u>=0)&(u<=1)
+            if m.any():
+                pos = (xy[ok]+t[:,None]*edges[ok])[m][0]
+                return 0.0, tuple(pos), tuple(pos)
+    return best
+
+
 def via_geometry_check(d: Derived, plan: WindingPlan, axes: dict,
                        decimate: int = 1) -> dict:
     """Polygon-based in-plane check of every via column against every coil
@@ -1592,7 +1852,7 @@ def via_geometry_check(d: Derived, plan: WindingPlan, axes: dict,
     """
     key = (d.r_in_win, d.r_out_win, d.half_slit, d.x_tab, d.y_tab_top, d.r_cap,
            d.r_fo, d.r_ri, d.via_drill_mm, d.vias_per_site, d.a_pcb, d.bd_pcb,
-           d.dout_pcb, decimate,
+           d.dout_pcb, d.c_pcb, d.slot_radius_mm, decimate,
            tuple(sorted(axes.items())), tuple((w.name, w.turns) for w in plan.windings),
            plan.chirality)
     if key in _VIA_CHECK_CACHE:
@@ -1607,9 +1867,7 @@ def via_geometry_check(d: Derived, plan: WindingPlan, axes: dict,
     outline = build_outline(d)[::decimate]
 
     pcb = pcb_geometry(d, {"via_ring_r": via_ring_r(d)})
-    cutouts = [_slot_outline(pcb, side) for side in (-1, 1)]
-    slots = [(_MplPath(np.vstack((poly, poly[0])), closed=True), poly) for poly in cutouts]
-    edge_clearance, edge_at = np.inf, None
+    edge_clearance, edge_at, edge_pair = np.inf, None, (None, None)
     full_outline = build_outline(d) if decimate != 1 else outline
 
     sites = []           # (winding, k, angle)
@@ -1637,27 +1895,34 @@ def via_geometry_check(d: Derived, plan: WindingPlan, axes: dict,
 
     worst, at, npairs = np.inf, None, 0
     land = 0.175 if d.via_drill_mm is not None else 0.0
+    route_clearance, route_at = np.inf, None
+    for name, index, angle in sites:
+        barrels = _site_barrels(d, angle)
+        centers = np.asarray([(x,y) for x,y,_ in barrels])
+        signed, _ = _point_slot_distance(pcb, centers)
+        clearances = -signed - np.asarray([radius + land for _,_,radius in barrels])
+        b = int(np.argmin(clearances))
+        if clearances[b] <= 0:
+            raise ValueError(f"{name} via {index}: annular land touches a routed core-leg slot.")
+        if clearances[b] < route_clearance:
+            route_clearance, route_at = float(clearances[b]), (name, index, b+1)
     try:
         for wn, j, rot in rots:
             xy = _rot2d(outline, rot)
             path = _MplPath(xy)
             full_xy = _rot2d(full_outline, rot) if decimate != 1 else xy
-            full_path = _MplPath(np.vstack((full_xy, full_xy[0])), closed=True)
-            # Pad center tests alone miss the fillet projecting into a routed
-            # slot. Use the actual polygons emitted by the PCB exporters.
-            for slot_path, slot_xy in slots:
-                to_slot = _distances_to_polygon(full_xy, slot_xy)
-                if slot_path.intersects_path(full_path, filled=True):
-                    inside = slot_path.contains_points(full_xy)
-                    penetration = (f" by at least {max(to_slot[inside]):.3f} mm"
-                                   if inside.any() else "")
-                    raise ValueError(f"{wn} turn {j}: winding copper intersects a routed "
-                                     f"core-leg slot{penetration}. Adjust the winding axis, "
-                                     "termination geometry or turn count.")
-                gap = min(float(to_slot.min()),
-                          float(_distances_to_polygon(slot_xy, full_xy).min()))
+            inside = _slot_contains(pcb, full_xy)
+            if inside.any():
+                signed, _ = _point_slot_distance(pcb,full_xy[inside])
+                raise ValueError(f"{wn} turn {j}: winding copper intersects a routed core-leg "
+                                 f"slot by at least {max(signed):.3f} mm. Adjust the winding "
+                                 "axis, termination geometry or turn count.")
+            for side in (-1,1):
+                gap, p, q = _polygon_route_distance(full_xy,pcb,side)
+                if gap <= 1e-9:
+                    raise ValueError(f"{wn} turn {j}: winding copper touches a routed core-leg slot.")
                 if gap < edge_clearance:
-                    edge_clearance, edge_at = gap, (wn, j)
+                    edge_clearance, edge_at, edge_pair = gap, (wn,j), (p,q)
             for sw, k, ang in sites:
                 member = sw == wn and k in (j - 1, j)
                 for cx, cy, radius in _site_barrels(d, ang):
@@ -1681,9 +1946,12 @@ def via_geometry_check(d: Derived, plan: WindingPlan, axes: dict,
         _VIA_CHECK_CACHE[key] = str(exc)
         raise
     out = {"worst_clear_mm": (None if not np.isfinite(worst) else worst),
-           "at": at, "n_pairs": npairs,
+           "at": at, "n_pairs": npairs, "via_slot_clearance_mm": route_clearance,
+           "via_slot_at": route_at,
            "pcb_edge_clearance_mm": edge_clearance, "pcb_edge_at": edge_at,
-           "pcb_edge_target_mm": d.dout_pcb / 2 - d.r_out_win}
+           "pcb_edge_copper_xy": edge_pair[0], "pcb_edge_slot_xy": edge_pair[1],
+           "pcb_edge_target_mm": d.dout_pcb / 2 - d.r_out_win,
+           "pcb_edge_ok": edge_clearance + 1e-9 >= d.dout_pcb / 2 - d.r_out_win}
     _VIA_CHECK_CACHE[key] = out.copy()
     return out
 
@@ -1821,6 +2089,7 @@ def assemble_stack3d(d: Derived, plan: WindingPlan, stack: Stackup):
     chk = via_geometry_check(d, plan, axes)
 
     meta = {
+        **_slot_info(d),
         "theta_v": theta_v,
         "chirality": plan.chirality,
         "layer_pitch": pitch,
@@ -1831,9 +2100,14 @@ def assemble_stack3d(d: Derived, plan: WindingPlan, stack: Stackup):
         "axis_info": axis_info,
         "axis_mode": plan.axis_mode,
         "via_clearance_mm": chk["worst_clear_mm"],
+        "via_slot_clearance_mm": chk["via_slot_clearance_mm"],
+        "via_slot_at": chk["via_slot_at"],
         "pcb_edge_clearance_mm": chk["pcb_edge_clearance_mm"],
         "pcb_edge_target_mm": chk["pcb_edge_target_mm"],
+        "pcb_edge_ok": chk["pcb_edge_ok"],
         "pcb_edge_at": chk["pcb_edge_at"],
+        "pcb_edge_copper_xy": chk["pcb_edge_copper_xy"],
+        "pcb_edge_slot_xy": chk["pcb_edge_slot_xy"],
         "slot_free_arc_deg": (slot_margin_deg(d), 180.0 - slot_margin_deg(d)),
     }
     return placements, vias, meta
@@ -1859,6 +2133,16 @@ def render_stack3d_axes(ax3d, d: Derived, plan: WindingPlan, stack: Stackup,
     colors = winding_colors(plan)
     if outline is None:
         outline = build_outline(d)
+
+    def add(collection):
+        # v7.5.0: a collection mixing N-gon caps with quads is padded with
+        # uninitialised vertices; matplotlib 3.11 autoscales on them and
+        # raises. The limits are set explicitly below, so skip autoscaling.
+        try:
+            ax3d.add_collection3d(collection, autolim=False)
+        except TypeError:                  # matplotlib < 3.9
+            ax3d.add_collection3d(collection)
+
     pts = outline[::4]                                   # decimate for speed
     ze = z_exag
     pitch_e = meta["layer_pitch"] * ze
@@ -1886,7 +2170,7 @@ def render_stack3d_axes(ax3d, d: Derived, plan: WindingPlan, stack: Stackup,
         tones = np.vstack([rgb, .65 * rgb, side_light[:, None] * rgb])
         poly = Poly3DCollection(faces, facecolors=tones, edgecolors=tones,
                                 linewidths=.15, antialiased=False)
-        ax3d.add_collection3d(poly)
+        add(poly)
 
     # Draw the same barrel locations used by the fabrication and clearance
     # models. Collect the walls in z-slices so the 3-D painter can order
@@ -1909,7 +2193,7 @@ def render_stack3d_axes(ax3d, d: Derived, plan: WindingPlan, stack: Stackup,
             copper = np.array(to_rgb("#C18B5C"))
             light = .81 + .17 * np.cos(ring[:-1] + np.pi / 3)
             tones = np.tile(light[:, None] * copper, (len(walls), 1))
-            ax3d.add_collection3d(Poly3DCollection(
+            add(Poly3DCollection(
                 faces, facecolors=tones, edgecolors=tones, linewidths=.1,
                 antialiased=False))
         for cx, cy, outer_r in barrels:
@@ -1924,7 +2208,7 @@ def render_stack3d_axes(ax3d, d: Derived, plan: WindingPlan, stack: Stackup,
                     continue
                 xy = np.array([cx, cy]) + radius * unit_circle
                 cap = np.column_stack((xy, np.full(len(xy), z_top + offset)))
-                ax3d.add_collection3d(Poly3DCollection(
+                add(Poly3DCollection(
                     [cap], facecolor=color, edgecolor="none", linewidths=0))
         if v.kind != "link":
             a = np.radians(v.angle_deg)
@@ -1961,6 +2245,15 @@ def render_layer_check_fig(fig, d: Derived, plan: WindingPlan,
     placements, vias, meta = assemble_stack3d(d, plan, stack)
     check = via_geometry_check(d, plan, meta["axes_deg"], decimate=1)
     colors, outline = winding_colors(plan), build_outline(d)
+    pcb = pcb_geometry(d, meta)
+    slots = [_slot_outline(pcb, side) for side in (-1, 1)]
+    limiting_name, limiting_turn = check["pcb_edge_at"]
+    limiting_layers = [layer for layer in placements
+                       if layer.winding == limiting_name and layer.turn == limiting_turn]
+    copper_end = check["pcb_edge_copper_xy"]
+    slot_end = check["pcb_edge_slot_xy"]
+    marker = ("#A43F20" if not check["pcb_edge_ok"]
+              else "#176B62")
     sites = {}
     for via in vias:
         sites.setdefault(via.winding, []).append(via)
@@ -1972,10 +2265,13 @@ def render_layer_check_fig(fig, d: Derived, plan: WindingPlan,
         min(aspect / c, 1 / int(np.ceil(n / c))), -(c * int(np.ceil(n / c)) - n)))
     rows = int(np.ceil(n / cols))
     axes = fig.subplots(rows, cols, squeeze=False)
-    lim = d.y_tab_top * 1.12
+    lim = max(d.y_tab_top, pcb["slot_x_out"], pcb["slot_hy"]) * 1.10
     land = 0.175 if d.via_drill_mm is not None else 0.0
     for ax, layer in zip(axes.flat, sorted(placements, key=lambda item: item.layer)):
         xy = _rot2d(outline, layer.rot_deg)
+        for slot in slots:
+            ax.fill(slot[:, 0], slot[:, 1], facecolor="#E6EEEF",
+                    edgecolor="#597C81", linewidth=.85, zorder=0)
         ax.fill(xy[:, 0], xy[:, 1], color=colors[layer.winding], alpha=.72)
         links = sites[layer.winding][layer.turn - 1:layer.turn + 1]
         for via in vias:
@@ -1988,8 +2284,16 @@ def render_layer_check_fig(fig, d: Derived, plan: WindingPlan,
                 if bonded and d.via_drill_mm is not None:
                     ax.add_patch(Circle((x, y), barrel - d.via_plating_um / 1000,
                                         facecolor="white", edgecolor="none", zorder=4))
-        ax.set_title(f"L{layer.layer + 1}   {layer.winding} / T{layer.turn}"
-                     f"   ({layer.rot_deg:.1f}°)", fontsize=9)
+        label = f"L{layer.layer + 1}   {layer.winding} / T{layer.turn}   ({layer.rot_deg:.1f}°)"
+        if layer in limiting_layers:
+            ax.plot([copper_end[0], slot_end[0]], [copper_end[1], slot_end[1]],
+                    color=marker, lw=1.6, zorder=5)
+            ax.plot(*copper_end, marker="D", markersize=6, markerfacecolor="none",
+                    markeredgecolor=marker, markeredgewidth=1.3, zorder=6)
+            label += "  ·  min"
+        ax.set_title(label, fontsize=9)
+        compact_label = f"L{layer.layer + 1} {layer.winding} T{layer.turn}"
+        ax.set_label(compact_label + (" ◆" if layer in limiting_layers else ""))
         ax.set_aspect("equal")
         ax.set_xlim(-lim, lim)
         ax.set_ylim(-lim, lim)
@@ -2003,14 +2307,27 @@ def render_layer_check_fig(fig, d: Derived, plan: WindingPlan,
     edge = check["pcb_edge_clearance_mm"]
     target = check["pcb_edge_target_mm"]
     winding, turn = check["pcb_edge_at"]
-    edge_note = (f"Minimum copper-to-routed-leg-slot clearance: {edge:.3f} mm at "
+    edge_note = (f"Minimum copper-to-cut-out clearance: {edge:.3f} mm at "
                  f"{winding} T{turn}; nominal setback {target:.3f} mm.")
-    if edge + .001 < target:
+    if not check["pcb_edge_ok"]:
         edge_note += " The rotated winding falls below the setback target."
-    fig.suptitle("Layer-by-layer via check. Solid rings bond to the winding. "
-                 "Dotted outlines mark pass-through via pads.\n"
-                 + minimum + "\n" + edge_note, fontsize=10)
-    return dict(check, layers=n, barrels_per_site=(d.vias_per_site if land else 1))
+    fit = d.core_fit_clearance_mm
+    fit_target = d.core_fit_target_mm
+    opening = "" if d.c_pcb is None else f", leg opening {d.c_pcb:.3f} mm"
+    fit_note = (f"MMC core to cut-out: {fit:.4f} mm at the {d.core_fit_at}; target {fit_target:.4f} mm. "
+                f"Cut-out height {d.bd_pcb:.3f} mm, corner radius {d.slot_radius_mm:.2f} mm "
+                f"({d.slot_radius_basis}){opening}.")
+    fig.suptitle("Diamonds mark the minimum copper setback; shaded outlines are the outer-leg cut-outs.\n"
+                 + minimum + "\n" + edge_note + "\n" + fit_note, fontsize=9)
+    fig.subplots_adjust(top=.82)
+    return dict(check, layers=n, barrels_per_site=(d.vias_per_site if land else 1),
+                minimum_layers=tuple(sorted(pl.layer + 1 for pl in limiting_layers)),
+                slot_height_mm=d.bd_pcb, slot_radius_mm=d.slot_radius_mm,
+                slot_radius_basis=d.slot_radius_basis, leg_opening_mm=d.c_pcb,
+                core_fit_clearance_mm=fit, core_fit_target_mm=fit_target,
+                core_fit_ok=d.core_fit_ok, core_fit_at=d.core_fit_at,
+                core_fit_core_xy=d.core_fit_core_xy,
+                core_fit_slot_xy=d.core_fit_slot_xy)
 
 
 # ------------------------------------------------------------------------------
@@ -2027,8 +2344,10 @@ def pcb_geometry(d: Derived, meta: dict, pcb_margin: float = 1.5) -> dict:
 
     Internal features from the user-entered PCB parameters:
       - central hole dia = din_pcb (pole clearance)
-      - outer-leg slots: |y| <= bd_pcb/2, from the dout_pcb tongue arc out to
-        x = +/- a_pcb/2
+      - outer-leg cut-outs: |y| <= bd_pcb/2, from the dout_pcb tongue arc
+        (and, where the core lists a leg opening, the neck flat at
+        x = +/- c_pcb/2) out to x = +/- a_pcb/2, with slot_radius_mm on the
+        eight right-angle corners
     External: square board extending `pcb_margin` beyond the via columns.
     """
     if not np.isfinite(pcb_margin) or pcb_margin < 0:
@@ -2036,20 +2355,324 @@ def pcb_geometry(d: Derived, meta: dict, pcb_margin: float = 1.5) -> dict:
     half = max(meta["via_ring_r"] + d.r_cap, d.a_pcb / 2) + pcb_margin
     if half <= d.a_pcb / 2:
         raise ValueError("Increase PCB margin so the leg cutouts lie inside the board edge")
-    x_in = np.sqrt((d.dout_pcb / 2) ** 2 - (d.bd_pcb / 2) ** 2)
-    return {"half": half, "hole_r": d.din_pcb / 2, "slot_hy": d.bd_pcb / 2,
-            "slot_x_out": d.a_pcb / 2, "slot_x_in": x_in,
-            "tongue_r": d.dout_pcb / 2}
+    g = {"half": half, "hole_r": d.din_pcb/2, **_route_frame(d)}
+    g.update(_slot_info(d))
+    g["slot_x_in"] = _slot_top(g)[0]
+    if d.bd_pcb/2 >= half:
+        raise ValueError("Increase the PCB margin so the lateral slot face stays inside the board.")
+    return g
 
 
-def _slot_outline(g: dict, sgn: int, n_arc: int = 60) -> np.ndarray:
-    """Closed outline of one leg-slot cutout (box minus tongue arc)."""
-    hy, xo, R = g["slot_hy"], g["slot_x_out"], g["tongue_r"]
-    a = np.arcsin(hy / R)
-    arc = [(sgn * R * np.cos(t), R * np.sin(t))
-           for t in np.linspace(-a, a, n_arc)]
-    pts = [(sgn * xo, -hy), (sgn * xo, hy)] + arc[::-1]
-    return np.array(pts)
+def _route_frame(d):
+    frame = {"slot_hy": d.bd_pcb/2, "slot_x_out": d.a_pcb/2,
+             "tongue_r": d.dout_pcb/2, "slot_radius_mm": d.slot_radius_mm}
+    if d.c_pcb is not None:
+        frame["slot_x_neck"] = d.c_pcb/2
+    return frame
+
+
+def _slot_info(d):
+    return {"slot_radius_mm": d.slot_radius_mm, "slot_radius_basis": d.slot_radius_basis,
+            "slot_height_mm": d.bd_pcb, "leg_opening_mm": d.c_pcb,
+            "core_fit_clearance_mm": d.core_fit_clearance_mm, "core_fit_target_mm": d.core_fit_target_mm,
+            "core_fit_at": d.core_fit_at, "core_fit_ok": d.core_fit_ok,
+            "core_fit_core_xy": d.core_fit_core_xy, "core_fit_slot_xy": d.core_fit_slot_xy}
+
+
+def _slot_shape(g):
+    """Resolve the leg-side profile shared by the board cut-out and the ferrite leg.
+
+    Frame keys: slot_hy (half height), slot_x_out (outside face), tongue_r
+    (window-arc radius), slot_radius_mm (outside-corner radius),
+    slot_radius_tip (leg-tip corner radius; defaults to slot_radius_mm),
+    slot_x_neck (leg-tip flat at this x; absent = none) and slot_junction_r
+    (rounding where the flat meets the arc; only the pad-offset frame of
+    _rounded_slot_limit sets it).
+
+    Two shapes result:
+      "flat" - long side, tip corner, then a flat at x = xn down to the
+               window arc. The flat-to-arc junction (about 150 deg) is left
+               sharp, as on the makers' cut-out drawings; a router leaves at
+               most 0.035 x its radius there.
+      "arc"  - no flat: the tip corner is tangent to the window arc. Also
+               the result when a flat is shorter than the tip radius, because
+               a corner of that radius can no longer touch the flat.
+    """
+    ro = g.get("slot_radius_mm") or 0.0
+    rt = g.get("slot_radius_tip")
+    rt = ro if rt is None else rt
+    h, R, xo = g["slot_hy"], g["tongue_r"], g["slot_x_out"]
+    xn = g.get("slot_x_neck")
+    rj = g.get("slot_junction_r") or 0.0
+    if not (h > 0 and R > 0 and 0 <= rt <= h and 0 <= ro <= h):
+        raise ValueError("Slot height and radius leave no valid corner; reduce the radius or slot height.")
+    if xo <= R:
+        raise ValueError("Slot throat has zero or negative width; increase the outer span or reduce the tongue radius.")
+    yc = h - rt
+    if xn is not None:
+        jx = xn + rj
+        if not 0 < jx < R + rj:
+            raise ValueError("The leg opening must be positive and smaller than the window diameter.")
+        yj = float(np.sqrt((R + rj - jx) * (R + rj + jx)))
+        if yj < yc - 1e-12:
+            if xn + rt > xo - ro + 1e-10:
+                raise ValueError("The cut-out corners overlap along the long side. Reduce the corner radius.")
+            return {"kind": "flat", "h": h, "xo": xo, "R": R, "ro": ro, "rt": rt,
+                    "xc": xn + rt, "yc": yc, "a": float(np.arctan2(yj, jx)),
+                    "xn": xn, "jx": jx, "yj": yj, "rj": rj}
+    if not yc < R + rt:
+        raise ValueError("Slot height and radius leave no valid tangent arc; reduce the radius or slot height.")
+    xc = float(np.sqrt((R + rt - yc) * (R + rt + yc)))
+    if xc > xo - ro + 1e-10:
+        raise ValueError("The slot fillets overlap along the straight face. Reduce the finished corner radius.")
+    return {"kind": "arc", "h": h, "xo": xo, "R": R, "ro": ro, "rt": rt,
+            "xc": xc, "yc": yc, "a": float(np.arctan2(yc, xc))}
+
+
+def _slot_top(g):
+    """Inner end of the long side, tip-corner center height and the window-arc end angle."""
+    shape = _slot_shape(g)
+    return shape["xc"], shape["yc"], shape["a"]
+
+
+def _profile_runs(g):
+    """Right-hand profile in boundary order: (face, 'line', p, q) or (face, 'arc', center, r, start, sweep)."""
+    s = _slot_shape(g)
+    h, xo, R, ro, rt, xc, yc, a = (s[k] for k in ("h", "xo", "R", "ro", "rt", "xc", "yc", "a"))
+    yo = h - ro
+    runs = [("outer face", "line", (xo, -yo), (xo, yo)),
+            ("outer corner", "arc", (xo-ro, yo), ro, 0., np.pi/2),
+            ("long side", "line", (xo-ro, h), (xc, h))]
+    if s["kind"] == "flat":
+        xn, jx, yj, rj = s["xn"], s["jx"], s["yj"], s["rj"]
+        runs += [("leg-tip corner", "arc", (xc, yc), rt, np.pi/2, np.pi/2),
+                 ("leg tip", "line", (xn, yc), (xn, yj)),
+                 ("leg tip", "arc", (jx, yj), rj, np.pi, a),
+                 ("window arc", "arc", (0., 0.), R, a, -2*a),
+                 ("leg tip", "arc", (jx, -yj), rj, np.pi-a, a),
+                 ("leg tip", "line", (xn, -yj), (xn, -yc)),
+                 ("leg-tip corner", "arc", (xc, -yc), rt, np.pi, np.pi/2)]
+    else:
+        runs += [("leg-tip corner", "arc", (xc, yc), rt, np.pi/2, np.pi/2+a),
+                 ("window arc", "arc", (0., 0.), R, a, -2*a),
+                 ("leg-tip corner", "arc", (xc, -yc), rt, np.pi-a, np.pi/2+a)]
+    runs += [("long side", "line", (xc, -h), (xo-ro, -h)),
+             ("outer corner", "arc", (xo-ro, -yo), ro, -np.pi/2, np.pi/2)]
+    return runs
+
+
+def _route_primitives(g, side=1):
+    """Ordered line endpoints or circular center, radius, start and signed sweep."""
+    if side not in (-1, 1):
+        raise ValueError("slot side must be +1 or -1")
+    mirrored = []
+    for _face, kind, *data in _profile_runs(g):
+        if kind == "line":
+            p, q = data
+            if p != q:
+                mirrored.append((kind, (side*p[0],p[1]), (side*q[0],q[1])))
+        elif data[1] > 0 and abs(data[3]) > 1e-15:
+            (x,y), rad, t, sweep = data
+            mirrored.append((kind, (side*x,y), rad, t if side == 1 else np.pi-t, side*sweep))
+    return mirrored
+
+
+def _circle_point(center, radius, angle):
+    return (center[0] + radius * np.cos(angle), center[1] + radius * np.sin(angle))
+
+
+def _slot_segments(g: dict, sgn: int) -> list:
+    """Native CAD boundary: ('line', start, end) or ('arc', start, through, end)."""
+    segments = []
+    for kind, *data in _route_primitives(g, sgn):
+        if kind == "line":
+            segments.append((kind, *data))
+        else:
+            c, r, a, sweep = data
+            segments.append((kind, *(_circle_point(c,r,a+k*sweep) for k in (0,.5,1))))
+    return segments
+
+
+def _slot_outline(g: dict, sgn: int, n_arc: int = 60, *, max_sagitta_mm: float = None) -> np.ndarray:
+    """Tessellate the native contour. Unrounded legacy previews retain their sample points."""
+    plain = not (g.get("slot_radius_mm") or g.get("slot_radius_tip")
+                 or g.get("slot_x_neck") is not None)
+    if max_sagitta_mm is None and plain:
+        hy, xo, R = g["slot_hy"], g["slot_x_out"], g["tongue_r"]
+        angle = np.arcsin(hy/R)
+        theta = np.linspace(-angle, angle, n_arc)[::-1]
+        return np.vstack(([[sgn*xo,-hy],[sgn*xo,hy]],
+                          np.column_stack((sgn*R*np.cos(theta), R*np.sin(theta)))))
+    if max_sagitta_mm is None:
+        max_sagitta_mm = 0.0005
+    if not np.isfinite(max_sagitta_mm) or max_sagitta_mm <= 0:
+        raise ValueError("Maximum chord deviation must be positive.")
+    points = []
+    for kind, *data in _route_primitives(g, sgn):
+        if kind == "line":
+            points.append(data[0])
+        else:
+            c, r, a, sweep = data
+            step = 4*np.arcsin(np.sqrt(min(max_sagitta_mm/(2*r), .5)))
+            count = max(1, int(np.ceil(abs(sweep)/step)))
+            if c == (0.,0.):
+                count = max(count, n_arc-1)
+            points.extend(_circle_point(c,r,t) for t in np.linspace(a, a+sweep, count, endpoint=False))
+    return np.asarray(points)
+
+
+def _slot_contains(g, xy):
+    """Containment of points in either ideal routed opening."""
+    x, y = np.abs(xy).T
+    s = _slot_shape(g)
+    h, xo, R, ro, rt, xc, yc, a = (s[k] for k in ("h", "xo", "R", "ro", "rt", "xc", "yc", "a"))
+    dx = np.sqrt(np.maximum(0., rt*rt-(y-yc)**2))
+    tongue = np.sqrt(np.maximum(0., R*R-y*y))
+    if s["kind"] == "flat":
+        xn, jx, yj, rj = s["xn"], s["jx"], s["yj"], s["rj"]
+        junction = jx - np.sqrt(np.maximum(0., rj*rj-(y-yj)**2))
+        left = np.where(y > yc, xc-dx,
+                        np.where(y > yj, xn, np.where(y > R*np.sin(a), junction, tongue)))
+    else:
+        left = np.where(y > R*np.sin(a), xc-dx, tongue)
+    yo = h - ro
+    right = np.where(y > yo, xo-ro+np.sqrt(np.maximum(0., ro*ro-(y-yo)**2)), xo)
+    return (y <= h) & (x >= left) & (x <= right)
+
+
+def _project_points(points, primitive):
+    """Closest point on one finite line or directed circular arc for each input."""
+    kind, start, *data = primitive
+    base = np.asarray(start)
+    delta = points - base
+    if kind == "line":
+        v = np.asarray(data[0])-base
+        u = np.clip(delta @ v / np.dot(v,v), 0., 1.)
+        return base + u[:,None]*v
+    r, a, sweep = data
+    theta = np.arctan2(delta[:,1], delta[:,0])
+    inside = ((np.sign(sweep)*(theta-a)) % (2*np.pi)) <= abs(sweep) + 1e-12
+    p, q = np.asarray(_circle_point(base,r,a)), np.asarray(_circle_point(base,r,a+sweep))
+    nearest_end = np.where(((points-p)**2).sum(axis=1)[:,None] <= ((points-q)**2).sum(axis=1)[:,None], p, q)
+    radials = base + r*np.column_stack((np.cos(theta), np.sin(theta)))
+    return np.where(inside[:,None], radials, nearest_end)
+
+
+def _point_slot_distance(g, points):
+    """Signed distance (positive inside opening) with nearest slot XY coordinates."""
+    points = np.asarray(points, dtype=float)
+    positive_side = points.copy()
+    positive_side[:,0] = np.abs(positive_side[:,0])
+    distances = np.full(len(points), np.inf)
+    nearest = np.empty_like(points)
+    for primitive in _route_primitives(g):
+        proj = _project_points(positive_side, primitive)
+        dst = np.hypot(*(positive_side-proj).T)
+        better = dst < distances
+        nearest[better] = proj[better]
+        distances[better] = dst[better]
+    nearest[:,0] *= np.where(points[:,0] < 0., -1., 1.)
+    return np.where(_slot_contains(g, points), distances, -distances), nearest
+
+
+# Smallest inside-corner radius the automatic cut-out radius is allowed to
+# ask for: what a 0.5 mm router bit leaves. Fabricators' standard bits are
+# larger (0.8 mm and up), so a tighter corner is something to enter on
+# purpose, never a default.
+ROUTED_CORNER_MIN_MM = 0.25
+
+
+def cutout_corner_radius(core: CoreDims, m: Margins) -> tuple:
+    """Corner radius of the outer-leg cut-outs (mm) and where it came from.
+
+    An entered Margins.slot_radius_mm is used as it is. Left at None, the
+    radius is the maker's recommended cut-out radius when the datasheet has
+    a cut-out drawing (ER23/3.6/13 and ER18/3.2/10: R0.6 max for R0.8
+    ferrite), otherwise the smaller of the core's two corner radii minus
+    0.2 mm - the same step. Where that step would ask for a corner tighter
+    than ROUTED_CORNER_MIN_MM the radius is held there instead, or at the
+    ferrite radius itself when that is smaller still (a sharp-cornered core
+    gets a sharp cut-out). Either way the result never exceeds the ferrite
+    radius, so the faces, not the corners, set the core-to-board clearance.
+    """
+    if m.slot_radius_mm is not None:
+        return float(m.slot_radius_mm), "entered"
+    if core.cutout_radius_rec is not None:
+        return float(core.cutout_radius_rec), "datasheet cut-out"
+    ferrite = max(min(core.r_outer, core.r_tip), 0.0)
+    step, floor = ferrite - 0.2, min(ferrite, ROUTED_CORNER_MIN_MM)
+    if step >= floor:
+        return round(step, 6), "core radius - 0.2 mm"
+    return round(floor, 6), "router minimum" if ferrite > floor else "core radius"
+
+
+@lru_cache(maxsize=64)
+def _profile_samples(frame_items):
+    """Dense boundary samples of a right-hand profile and the face each lies on."""
+    points, faces = [], []
+    for face, kind, start, *data in _profile_runs(dict(frame_items)):
+        if kind == "line":
+            p, q = np.asarray(start, dtype=float), np.asarray(data[0], dtype=float)
+            count = max(2, int(np.ceil(np.hypot(*(q-p))/0.02)) + 1)
+            run = p + np.linspace(0., 1., count)[:,None]*(q-p)
+        else:
+            r, angle, sweep = data
+            if r <= 0 or abs(sweep) < 1e-15:
+                continue
+            # Interior points only: an arc's end points are tangent points
+            # that belong to the neighbouring face as much as to the corner.
+            count = max(3, int(np.ceil(abs(sweep)/np.radians(0.25))) + 1)
+            t = angle + np.linspace(0., 1., count)[1:-1]*sweep
+            run = np.column_stack((start[0]+r*np.cos(t), start[1]+r*np.sin(t)))
+        points.append(run)
+        faces.extend([face]*len(run))
+    return np.vstack(points), tuple(faces)
+
+
+_FIT_FACE_ORDER = ("leg-tip corner", "outer corner", "long side", "leg tip",
+                   "window arc", "outer face")
+
+
+def _core_fit(core, margins, frame):
+    """Smallest distance from the MMC ferrite leg to the board cut-out.
+
+    Both outlines are the real ones: the ferrite with its leg-tip flat and
+    datasheet corner radii, the cut-out with its own corner radius. With
+    faces offset by t, the gap at a right-angle corner is
+
+        sqrt(2)*t + (sqrt(2) - 1)*(r_core - r_cutout),
+
+    so any cut-out radius up to r_core + t leaves the corner at least as
+    open as the faces. That is why a routed corner no longer needs added
+    slot height (v7.4-v7.5 "maintain fit" grew the slot to clear a ferrite
+    modelled with sharp corners).
+    Returns (fit, target, face, core_xy, slot_xy); raises on interference.
+    """
+    h, R, xo = core.bd/2, core.dout/2, core.a/2
+    if not (0 < h < R < xo):
+        raise ValueError("MMC outer leg requires half depth < window radius < half width.")
+    used = [margins.pcb2core_bd, margins.pcb2core_dout, margins.pcb2core_a]
+    if core.c is not None:
+        used.append(margins.pcb2core_c)
+    target = min(used)/2
+    samples, faces = _profile_samples(tuple(sorted(core_leg_frame(core).items())))
+    signed, slot_points = _point_slot_distance(frame, samples)
+    i = int(np.argmin(signed))
+    fit = float(signed[i])
+    # Parallel faces and concentric arcs tie along their whole length.
+    # Report a corner first, then the middle of the first tied face.
+    tied = np.flatnonzero(signed <= fit + 1e-9)
+    for face in _FIT_FACE_ORDER:
+        members = [k for k in tied if faces[k] == face]
+        if members:
+            i = int(members[len(members)//2])
+            break
+    if fit < -1e-8:
+        raise ValueError(f"The board cut-out intersects the MMC ferrite at the {faces[i]} by "
+                         f"{-fit:.3f} mm. Increase the cut-out margins or reduce the "
+                         "cut-out corner radius.")
+    return (max(fit,0.), target, faces[i], tuple(map(float, samples[i])),
+            tuple(map(float, slot_points[i])))
 
 
 def _export_outline(d: Derived, decimate: int) -> np.ndarray:
@@ -2099,6 +2722,23 @@ def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
                     % (layer, x, y))
         f.write("0\nSEQEND\n")
 
+    def slot_polyline(f, side):
+        # R12 uses the signed bulge at a vertex for the following arc.
+        # Its value is tan(sweep/4); the angle between the two chords
+        # through any intermediate arc point is half the signed sweep.
+        layer = "PCB_OUTLINE"
+        f.write("0\nPOLYLINE\n8\n%s\n66\n1\n70\n1\n" % layer)
+        for kind, start, *points in _slot_segments(g, side):
+            f.write("0\nVERTEX\n8\n%s\n10\n%.9f\n20\n%.9f\n30\n0.0\n"
+                    % (layer, start[0], start[1]))
+            if kind == "arc":
+                mid, end = points
+                ux, uy = mid[0] - start[0], mid[1] - start[1]
+                vx, vy = end[0] - mid[0], end[1] - mid[1]
+                half_sweep = np.arctan2(ux * vy - uy * vx, ux * vx + uy * vy)
+                f.write("42\n%.12g\n" % np.tan(half_sweep / 2))
+        f.write("0\nSEQEND\n")
+
     def circle(f, layer, cx, cy, r):
         f.write("0\nCIRCLE\n8\n%s\n10\n%.6f\n20\n%.6f\n30\n0.0\n40\n%.6f\n"
                 % (layer, cx, cy, r))
@@ -2141,8 +2781,8 @@ def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
         pline(f, "PCB_OUTLINE",
               [(-h, -h), (h, -h), (h, h), (-h, h)])
         circle(f, "PCB_OUTLINE", 0.0, 0.0, g["hole_r"])
-        pline(f, "PCB_OUTLINE", _slot_outline(g, +1))
-        pline(f, "PCB_OUTLINE", _slot_outline(g, -1))
+        for side in (+1, -1):
+            slot_polyline(f, side)
         f.write("0\nENDSEC\n0\nEOF\n")
     return path
 
@@ -2245,15 +2885,18 @@ def export_allegro_skill(path: str, d: Derived, plan: WindingPlan,
     h = g["half"]
     a("pmEdge = '( %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f )"
       % (-h, -h, h, -h, h, h, -h, h))
+    chord_error_mm = 0.0001
+    a("; Arc sampling: max chord sagitta %.4f mm before 5-decimal rounding." % chord_error_mm)
+    a("; Finished leg-slot corner radius: %.5f mm." % g["slot_radius_mm"])
     for sgn, nm in ((+1, "pmSlotTop"), (-1, "pmSlotBot")):
-        so = _slot_outline(g, sgn)
+        so = _slot_outline(g, sgn, max_sagitta_mm=chord_error_mm)
         a("%s = '( %s )" % (nm, " ".join("%.5f %.5f" % (x, y)
                                          for x, y in so)))
     hr = g["hole_r"]
+    hole_segments = max(16, int(np.ceil(np.pi / np.arccos(1 - min(chord_error_mm / hr, 1)))))
     hole_pts = " ".join("%.5f %.5f" % (hr * np.cos(t_), hr * np.sin(t_))
-                        for t_ in np.linspace(0, 2 * np.pi, 64,
-                                              endpoint=False))
-    a("pmHole = '( %s )   ; centre hole 64-gon (flat)" % hole_pts)
+                        for t_ in np.linspace(0, 2 * np.pi, hole_segments, endpoint=False))
+    a("pmHole = '( %s )   ; central circular cutout (flat)" % hole_pts)
     a("")
     a("; ---------- builders ----------")
     a("; v4 idiom: axlPathStart takes the WHOLE closed point list and")
@@ -2323,6 +2966,105 @@ def kicad_stack_note(n_layers: int) -> str:
     return ""
 
 
+def _kicad_probe_halfwidth(d, plan, stack, placements, vias, g, outline, pad_ring):
+    """Check added probe copper against electrical *turns*, including same-net shorts."""
+    from matplotlib.path import Path as MplPath
+
+    if d.via_drill_mm is None:
+        raise ValueError("KiCad test board: enter a physical via drill diameter for PCB artwork.")
+    half_width = min(1.1, d.r_cap)
+    min_half = min(2.2, d.via_drill_mm) / 2   # fixture routing floor, not a fabrication design rule
+    gap_required = 2 * d.half_slit
+    edge_required = d.dout_pcb / 2 - d.r_out_win
+    copper = [(pl, _rot2d(outline, pl.rot_deg)) for pl in placements]
+    outer_layers = {0, len(stack.layer_windings) - 1}
+    probes = []
+    ring = via_ring_r(d)
+    if pad_ring <= ring:
+        raise ValueError("KiCad test board: increase PCB margin to place the probe pads beyond the terminals.")
+    pad_radius = 1.15   # 2.3 mm finished test pad
+
+    def require(gap, target, member, other, variable_edges=0):
+        nonlocal half_width
+        if variable_edges:
+            half_width = min(half_width, (gap - target) / variable_edges)
+            gap -= variable_edges * min_half
+        if gap < target - 1e-6:
+            raise ValueError(
+                f"KiCad test board: {member} clearance to {other} is {gap:.3f} mm "
+                f"(minimum {target:.3f} mm). Increase terminal spacing or export "
+                "the standard board and route probe pads in KiCad.")
+
+    def polygon_distance(segment, poly):
+        # A segment may cross a polygon even when both endpoints are outside.
+        boundary = MplPath(np.vstack((poly, poly[0])), closed=True)
+        if boundary.contains_points(segment).any() or boundary.intersects_path(
+                MplPath(segment), filled=False):
+            return 0.
+        return min(_distances_to_polygon(segment, poly).min(),
+                   _distances_to_polygon(poly, segment).min())
+
+    for pin, site in enumerate(vias, 1):
+        if site.kind == "link":
+            continue
+        angle = np.radians(site.angle_deg)
+        ray = np.array([np.cos(angle), np.sin(angle)])
+        start, end = ring * ray, pad_ring * ray
+        track = np.array([start, end])
+        point = np.array([end])
+        name = f"TP{pin}"
+        last_turn = plan.turns_of(site.winding) if site.kind == "out" else 1
+        for other in vias:
+            if other is site:
+                continue
+            for x, y, barrel_r in _site_barrels(d, other.angle_deg):
+                center = np.array([[x, y]])
+                land_r = barrel_r + 0.175
+                feature = f"{other.winding} {other.kind} via land"
+                require(_distances_to_polygon(center, track)[0] - land_r,
+                        gap_required, name + " spur", feature, 1)
+                require(np.linalg.norm(end-center[0]) - pad_radius - land_r,
+                        gap_required, name + " pad", feature)
+        for pl, polygon in copper:
+            feature = f"{pl.winding} turn {pl.turn} on L{pl.layer + 1}"
+            # The test hole is plated through every copper layer.
+            is_terminal_turn = pl.winding == site.winding and pl.turn == last_turn
+            require(polygon_distance(point, polygon) - pad_radius,
+                    0.0 if is_terminal_turn else gap_required, name + " pad", feature)
+            if pl.layer in outer_layers and not is_terminal_turn:
+                require(polygon_distance(track, polygon), gap_required, name + " spur", feature, 1)
+        for centerline, radius, feature, edges in ((point, pad_radius, name + " pad", 0),
+                                                  (track, 0, name + " spur", 1)):
+            require(g["half"] - np.max(np.abs(centerline)) - radius, edge_required, feature, "board edge", edges)
+            require(np.min(np.linalg.norm(centerline, axis=1)) - radius - g["hole_r"],
+                    edge_required, feature, "center hole", edges)
+            for side in (-1, 1):
+                gap, _, _ = _polygon_route_distance(centerline, g, side)
+                if _slot_contains(g, centerline).any():
+                    gap = 0.
+                require(gap - radius, edge_required, feature, "core-leg slot", edges)
+        for prev_name, prev_track in probes:
+            # Radial spurs have a common origin and radii [ring, pad_ring];
+            # their nearest points are always their inner endpoints.
+            require(np.linalg.norm(start - prev_track[0]),
+                    gap_required, name + " spur", prev_name + " spur", 2)
+            require(np.linalg.norm(end - prev_track[1]) - 2*pad_radius,
+                    gap_required, name + " pad", prev_name + " pad")
+            require(_distances_to_polygon(point, prev_track)[0] - pad_radius,
+                    gap_required, name + " pad", prev_name + " spur", 1)
+        # Contact at least one barrel in this terminal cluster even if the
+        # common track width shrinks to its floor. Another winding layer can be blank.
+        contact = min(_distances_to_polygon(np.array([[x,y]]), track)[0] - radius - .175
+                      for x,y,radius in _site_barrels(d,site.angle_deg))
+        min_half = max(min_half, contact + 1e-6)
+        probes.append((name, track))
+    width = np.floor(2 * half_width * 1e6 + 1e-7) / 1e6
+    if width + 1e-6 < 2 * min_half:
+        raise ValueError("KiCad test board: the available probe track cannot connect the terminal "
+                         "lands at the minimum width. Increase terminal spacing or export the standard board.")
+    return width / 2
+
+
 def export_kicad_testboard(path: str, d: Derived, plan: WindingPlan,
                            stack: Stackup) -> str:
     """Board with a 3 mm margin and a 1.5 mm finished probe hole
@@ -2373,6 +3115,10 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     net_no = {w.name: i + 1 for i, w in enumerate(plan.windings)}
     zthick = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
 
+    r_tp = g["half"] - 1.6  # probe pad centre radius; 0.45 mm minimum edge setback
+    if test_points:
+        hw = _kicad_probe_halfwidth(d, plan, stack, placements, vias, g, outline, r_tp)
+
     L = []
     a = L.append
     a('(kicad_pcb (version 20231014) (generator "pcbnew") '
@@ -2384,6 +3130,9 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
       'winding sense (chirality): %s")' % (__version__, meta["chirality"]))
     if kicad_stack_note(nl):
         a('    (comment 2 "%s")' % kicad_stack_note(nl))
+    if test_points:
+        a('    (comment 3 "Probe PTH: 1.5 mm finished / 2.3 mm pad. '
+          'Spur width %.6f mm; routing floor %.6f mm.")' % (2*hw, min(2.2, d.via_drill_mm)))
     a('  )')
     a('  (layers')
     a('    (0 "F.Cu" signal)')
@@ -2475,12 +3224,6 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
               '(layer "F.SilkS") (uuid "%s"))'
               % (dx_, -dy_, dx_ + 0.175, -dy_, _uid(("dot", pin_no))))
     if test_points:
-        # four probe spurs at the winding terminals (pins 1/6/7/9)
-        r_tp = g["half"] - 1.6             # TP pad centre radius
-        hw = 1.1                           # spur half-width: 2.2 mm,
-        #   matches the 2.3 cap so the spur reads as a straight
-        #   continuation; inner corners (radial 0, +/-1.1) sit INSIDE
-        #   the 1.15 dome circle - no jutting overlay
         pin_no = 0
         for v in vias:
             pin_no += 1
@@ -2492,7 +3235,7 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
             # Two overlapping zones instead generate KiCad DRC errors.
             for lay in (("F.Cu",) if nl == 1 else ("F.Cu", "B.Cu")):
                 a('  (segment (start %.6f %.6f) (end %.6f %.6f) '
-                  '(width %.3f) (layer "%s") (net %d) (uuid "%s"))'
+                  '(width %.6f) (layer "%s") (net %d) (uuid "%s"))'
                   % (Rv * cs, -Rv * sn, r_tp * cs, -r_tp * sn,
                      2 * hw, lay, net_no[v.winding], _uid(("tp_track", pin_no, lay))))
             # A through-hole test pad has mask openings on both sides and
@@ -2518,12 +3261,14 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     a('  (gr_circle (center 0 0) (end %.6f 0) (stroke (width 0.1) '
       '(type solid)) (fill none) (layer "Edge.Cuts") (uuid "%s"))'
       % (g["hole_r"], _uid(("hole",))))
-    for sgn in (+1, -1):
-        so = _slot_outline(g, sgn)
-        pts = " ".join("(xy %.6f %.6f)" % (x, -y) for x, y in so)
-        a('  (gr_poly (pts %s) (stroke (width 0.1) (type solid)) '
-          '(fill none) (layer "Edge.Cuts") (uuid "%s"))'
-          % (pts, _uid(("slot", sgn))))
+    for side in (+1, -1):
+        for index, (kind, *points) in enumerate(_slot_segments(g, side)):
+            fields = ("start", "mid", "end") if kind == "arc" else ("start", "end")
+            coordinates = " ".join("(%s %.9f %.9f)" % (field, x, -y)
+                                   for field, (x, y) in zip(fields, points))
+            a('  (gr_%s %s (stroke (width 0.1) (type solid)) '
+              '(layer "Edge.Cuts") (uuid "%s"))'
+              % (kind, coordinates, _uid(("slot", side, index))))
     a(')')
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
@@ -2797,21 +3542,39 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
       '"Height:=", "%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
       % (g["hole_r"], z_top + 2))
     w("    %s)" % attrs("CUT_POLE", "(120 120 120)", "vacuum", "True"))
-    for tag, x0 in (("R", 0.0), ("L", -g["slot_x_out"])):
-        w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", "%.6fmm", '
-          '"YPosition:=", "%.6fmm", "ZPosition:=", "-1mm", "XSize:=", '
-          '"%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
-          % (x0, -g["slot_hy"], g["slot_x_out"], 2 * g["slot_hy"], z_top + 2))
-        w("    %s)" % attrs("CUT_SLOT_%s" % tag, "(120 120 120)", "vacuum",
-                            "True"))
-    w('oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", "0mm", '
-      '"YCenter:=", "0mm", "ZCenter:=", "-1mm", "Radius:=", "%.6fmm", '
-      '"Height:=", "%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
-      % (g["tongue_r"], z_top + 2))
-    w("    %s)" % attrs("TONGUE_TOOL", "(120 120 120)", "vacuum", "True"))
-    w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", '
-      '"CUT_SLOT_R,CUT_SLOT_L", "Tool Parts:=", "TONGUE_TOOL"],')
-    w('    ["NAME:SubtractParameters", "KeepOriginals:=", False])')
+    # The cutout tools use the same exact three-point arcs as PCB artwork.
+    # Each shared endpoint is stored once; the repeated first point closes
+    # the last segment exactly as in the covered winding polylines.
+    for side, label in ((+1, "R"), (-1, "L")):
+        tool_name = "CUT_SLOT_" + label
+        profile = _slot_segments(g, side)
+        points = [profile[0][1]]
+        segments = []
+        for kind, start, *rest in profile:
+            segment = ["NAME:PLSegment", "SegmentType:=", "Arc" if kind == "arc" else "Line",
+                       "StartIndex:=", len(points) - 1, "NoOfPoints:=", len(rest) + 1]
+            if kind == "arc":
+                segment += ["NoOfSegments:=", "0"]  # native continuous arc
+            segments.append(segment)
+            points.extend(rest)
+        params = [
+            "NAME:PolylineParameters", "IsPolylineCovered:=", True, "IsPolylineClosed:=", True,
+            ["NAME:PolylinePoints"] + [
+                ["NAME:PLPoint", "X:=", "%.9fmm" % x, "Y:=", "%.9fmm" % y, "Z:=", "-1mm"]
+                for x, y in points],
+            ["NAME:PolylineSegments"] + segments,
+            ["NAME:PolylineXSection", "XSectionType:=", "None", "XSectionOrient:=", "Auto",
+             "XSectionWidth:=", "0mm", "XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm",
+             "XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"],
+        ]
+        w("oEditor.CreatePolyline(%r," % params)
+        w("    %s)" % attrs(tool_name, "(120 120 120)", "vacuum", "True"))
+        w('oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", "%s", '
+          '"NewPartsModelFlag:=", "Model"],' % tool_name)
+        w('    ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", '
+          '"DraftType:=", "Round", "CheckFaceFaceIntersection:=", False, '
+          '"SweepVectorX:=", "0mm", "SweepVectorY:=", "0mm", '
+          '"SweepVectorZ:=", "%.6fmm"])' % (z_top + 2))
     w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "PCB", '
       '"Tool Parts:=", "CUT_POLE,CUT_SLOT_R,CUT_SLOT_L"],')
     w('    ["NAME:SubtractParameters", "KeepOriginals:=", False])')
@@ -2862,6 +3625,75 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     z_wf = -c_bot                                  # window floor z
     w("# Core assembly: %s, NOMINAL dims, ferrite."
       % ("ER half below + I plate on top" if ei else "dual ER halves"))
+    # v7.6: outer legs and plates follow the datasheet outline (window arc,
+    # leg-tip flats at half the leg opening, corner radii) instead of a box
+    # with the window cylinder subtracted.
+    leg_frame = core_leg_frame(core, mmc=False)
+    leg_shape = _slot_shape(leg_frame)
+    w("# Outer legs: %s; corner radii %.2f / %.2f mm (outside / leg tip)."
+      % ("leg-tip flats %.3f mm apart" % core.c_nom
+         if leg_shape["kind"] == "flat" else "window arc to the leg edge",
+         leg_shape["ro"], leg_shape["rt"]))
+
+    def swept_profile(name, profile, z0, height):
+        # Covered closed polyline of lines and three-point arcs swept along
+        # z: the idiom of the PCB cut-out tools above. Each shared end point
+        # is stored once; the repeated first point closes the last segment.
+        points = [profile[0][1]]
+        segments = []
+        for kind, _start, *rest in profile:
+            segment = ["NAME:PLSegment", "SegmentType:=", "Arc" if kind == "arc" else "Line",
+                       "StartIndex:=", len(points) - 1, "NoOfPoints:=", len(rest) + 1]
+            if kind == "arc":
+                segment += ["NoOfSegments:=", "0"]  # native continuous arc
+            segments.append(segment)
+            points.extend(rest)
+        params = [
+            "NAME:PolylineParameters", "IsPolylineCovered:=", True, "IsPolylineClosed:=", True,
+            ["NAME:PolylinePoints"] + [
+                ["NAME:PLPoint", "X:=", "%.9fmm" % x, "Y:=", "%.9fmm" % y, "Z:=", "%.6fmm" % z0]
+                for x, y in points],
+            ["NAME:PolylineSegments"] + segments,
+            ["NAME:PolylineXSection", "XSectionType:=", "None", "XSectionOrient:=", "Auto",
+             "XSectionWidth:=", "0mm", "XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm",
+             "XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"],
+        ]
+        w("oEditor.CreatePolyline(%r," % params)
+        w("    %s)" % attrs(name, "(110 110 125)", ferr_mat, "True"))
+        w('oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", "%s", '
+          '"NewPartsModelFlag:=", "Model"],' % name)
+        w('    ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", '
+          '"DraftType:=", "Round", "CheckFaceFaceIntersection:=", False, '
+          '"SweepVectorX:=", "0mm", "SweepVectorY:=", "0mm", '
+          '"SweepVectorZ:=", "%.6fmm"])' % height)
+
+    def plate(name, z0, height):
+        hx, hy = ca / 2, cb / 2
+        r = min(core.r_outer, hx, hy)
+        if r <= 0:
+            w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", '
+              '"%.6fmm", "YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm", '
+              '"XSize:=", "%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
+              % (-hx, -hy, z0, ca, cb, height))
+            w("    %s)" % attrs(name, "(110 110 125)", ferr_mat, "True"))
+            return
+        k = r * (1 - np.sqrt(0.5))                 # arc mid-point inset
+        profile = []
+        corners = ((hx, hy), (-hx, hy), (-hx, -hy), (hx, -hy))
+        for i, (cx, cy) in enumerate(corners):
+            sx, sy = np.sign(cx), np.sign(cy)
+            px, py = corners[i - 1]
+            vertical = i % 2 == 0                   # side arriving at this corner
+            if vertical:
+                start, end = (cx, py - np.sign(py) * r), (cx, cy - sy * r)
+                arc_end = (cx - sx * r, cy)
+            else:
+                start, end = (px - np.sign(px) * r, cy), (cx - sx * r, cy)
+                arc_end = (cx, cy - sy * r)
+            profile.append(("line", start, end))
+            profile.append(("arc", end, (cx - sx * k, cy - sy * k), arc_end))
+        swept_profile(name, profile, z0, height)
+
     if gap_mm > 0:
         w("# CENTER-POST gap %.3f mm (%s)." % (gap_mm,
           "pole tip recessed by g" if ei else
@@ -2876,11 +3708,7 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     if ei:
         iph = core.plate_h_nom if core.plate_h_nom else pth
         # I PLATE ON TOP: bottom face t_adh above the ER leg tops
-        w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", '
-          '"%.6fmm", "YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm", '
-          '"XSize:=", "%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
-          % (-ca / 2, -cb / 2, z_wf + wh + t_adh, ca, cb, iph))
-        w("    %s)" % attrs("CORE_TOP", "(110 110 125)", ferr_mat, "True"))
+        plate("CORE_TOP", z_wf + wh + t_adh, iph)
         halves = [("BOT", z_wf)]
     else:
         halves = [("BOT", z_wf), ("TOP", z_wf + wh + t_adh)]
@@ -2889,12 +3717,7 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     for tag, leg_z0 in halves:
         up = (tag == "TOP")
         plate_z0 = leg_z0 + wh if up else leg_z0 - pth
-        w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", '
-          '"%.6fmm", "YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm", '
-          '"XSize:=", "%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
-          % (-ca / 2, -cb / 2, plate_z0, ca, cb, pth))
-        w("    %s)" % attrs("CORE_%s" % tag, "(110 110 125)", ferr_mat,
-                            "True"))
+        plate("CORE_%s" % tag, plate_z0, pth)
         pole_z0 = leg_z0 + (g_half if up else 0.0)  # E+I: BOT pole is
         # built g shorter from below its tip via the height term next
         w('oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", '
@@ -2904,24 +3727,9 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
           % (pole_z0, core.din_nom / 2, wh - g_half))
         w("    %s)" % attrs("POLE_%s" % tag, "(110 110 125)", ferr_mat,
                             "True"))
-        for stag, x0 in (("R", 0.0), ("L", -ca / 2)):
-            w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", '
-              '"%.6fmm", "YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm", '
-              '"XSize:=", "%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", '
-              '"%.6fmm"],' % (x0, -cb / 2, leg_z0, ca / 2, cb, wh))
-            w("    %s)" % attrs("LEG_%s_%s" % (tag, stag), "(110 110 125)",
-                                ferr_mat, "True"))
-        w('oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", '
-          '"0mm", "YCenter:=", "0mm", "ZCenter:=", "%.6fmm", "Radius:=", '
-          '"%.6fmm", "Height:=", "%.6fmm", "WhichAxis:=", "Z", '
-          '"NumSides:=", "0"],'
-          % (leg_z0 - 0.5, core.dout_nom / 2, wh + 1.0))
-        w("    %s)" % attrs("WINTOOL_%s" % tag, "(120 120 120)", "vacuum",
-                            "True"))
-        w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", '
-          '"LEG_%s_R,LEG_%s_L", "Tool Parts:=", "WINTOOL_%s"],'
-          % (tag, tag, tag))
-        w('    ["NAME:SubtractParameters", "KeepOriginals:=", False])')
+        for stag, side in (("R", +1), ("L", -1)):
+            swept_profile("LEG_%s_%s" % (tag, stag),
+                          _slot_segments(leg_frame, side), leg_z0, wh)
         w('oEditor.Unite(["NAME:Selections", "Selections:=", '
           '"CORE_%s,POLE_%s,LEG_%s_R,LEG_%s_L"],' % (tag, tag, tag, tag))
         w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
@@ -3456,6 +4264,10 @@ def winding_dcr(d: Derived, plan: WindingPlan, stack: Stackup,
     this is the DC baseline only.
     """
     rho = _rho_cu(temp_C)
+    if R_turn is not None and (not np.isfinite(R_turn) or R_turn <= 0):
+        raise ValueError("Single-turn DC resistance must be finite and positive.")
+    if plating_um is not None and (not np.isfinite(plating_um) or plating_um <= 0):
+        raise ValueError("Explicit via plating thickness must be finite and positive.")
     placements, vias, meta = assemble_stack3d(d, plan, stack)
     rc = meta["via_cyl_r"]
     if plating_um is not None:               # legacy explicit annulus on rc
@@ -3709,9 +4521,11 @@ def ac_resistance_spectrum(d: Derived, plan: WindingPlan, stack: Stackup,
                            temp_C: float = 20.0, **kw) -> dict:
     """Effective AC resistance for a harmonic current spectrum.
 
-    harmonics: {n: I_n_rms} (n=0 allowed for a DC component). Returns per
-    winding R_eff = sum(I_n^2 * R(n*f0)) / sum(I_n^2), the resistance that
-    reproduces the true total conduction loss.
+    Harmonics map order to RMS amperes on the first primary winding, with
+    order zero for DC. All windings share the same waveform shape and fixed
+    signed current ratios (default ampere-turn balance or winding_currents).
+    Returns R_eff weighted by squared amplitudes and actual watts per winding.
+    For winding-specific harmonic phases, use the resistance matrix per harmonic.
     """
     if not np.isfinite(f0_hz) or f0_hz <= 0:
         raise ValueError("fundamental frequency must be finite and positive")
@@ -3720,9 +4534,13 @@ def ac_resistance_spectrum(d: Derived, plan: WindingPlan, stack: Stackup,
         raise ValueError("harmonics require nonnegative integer orders and finite RMS amplitudes")
     if not any(harmonics.values()):
         raise ValueError("effective resistance requires a nonzero RMS spectrum")
-    if kw.get("winding_currents") is not None and any(
-            kw["winding_currents"].get(w.name, 0) == 0 for w in plan.windings):
-        raise ValueError("effective resistance is undefined for a winding with zero net current")
+    currents = kw.get("winding_currents")
+    if currents is None:
+        currents = default_winding_currents(plan)
+    if any(w.name not in currents or not np.isfinite(currents[w.name])
+           or currents[w.name] == 0 for w in plan.windings):
+        raise ValueError("harmonic effective resistance requires a finite nonzero current ratio for every winding")
+    primary = next(w.name for w in plan.windings if w.role == "primary")
     R_turn_dc = kw.pop("R_turn_dc", None)
     if R_turn_dc is None:
         R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C,
@@ -3741,7 +4559,8 @@ def ac_resistance_spectrum(d: Derived, plan: WindingPlan, stack: Stackup,
             for w in plan.windings:
                 acc[w.name] += In ** 2 * r["windings"][w.name]["R_ac"]
     return {w.name: {"R_eff": acc[w.name] / Isq,
-                     "P_loss_W": acc[w.name]} for w in plan.windings}
+                     "P_loss_W": acc[w.name] * (currents[w.name] / currents[primary]) ** 2}
+            for w in plan.windings}
 
 
 def render_acr_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
@@ -3836,7 +4655,7 @@ def interface_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
     layers carry no copper and no screening, so the pair across a blank
     is kept, at its true (larger) separation.
 
-    C = eps0 * er * A_overlap / s, with A_overlap computed exactly from the
+    C = eps0 * er * A_overlap / s, with A_overlap estimated from the
     two rotated coil polygons on a raster, times Palmer's fringing factor
     for a strip of the track width w:
         kf = 1 + s/(pi*w) * (1 + ln(2*pi*w/s))
@@ -3866,6 +4685,9 @@ def interface_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
         sm = (b.layer - a.layer) * pitch - cu_t
         kf = (1 + sm / (np.pi * w) * (1 + np.log(2 * np.pi * w / sm))
               if palmer else 1.0)
+        if kf <= 0:
+            raise ValueError("The Palmer fringing approximation is outside its physical range at this "
+                             "track width and spacing. Use palmer=False for the parallel-plate estimate.")
         A = float(np.count_nonzero(masks[_sc * a.rot_deg]
                                    & masks[_sc * b.rot_deg])) * cell
         C = EPS0_PF_MM * stack.er * A / sm * kf
@@ -3917,6 +4739,8 @@ def winding_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
     nearest-neighbor plates only, uniform azimuthal area distribution
     within an interface, no capacitance to the core (not modeled).
     """
+    if f_hz is not None and (not np.isfinite(f_hz) or f_hz < 0):
+        raise ValueError("Capacitance loss frequency must be finite and nonnegative.")
     ifaces = interface_capacitances(d, plan, stack, grid_mm, palmer)
     role_of = {w.name: w.role for w in plan.windings}
     C_pairs = {}
@@ -4113,6 +4937,13 @@ CORE_MATERIALS = {
 }
 
 
+def validate_center_gap(core: CoreDims, gap_mm: float) -> None:
+    """The total removed pole-tip length must leave positive nominal ferrite."""
+    if not np.isfinite(gap_mm) or not 0 <= gap_mm < core.window_total_nom:
+        raise ValueError(f"Center-post gap must be finite and at least zero, and smaller "
+                         f"than the {core.window_total_nom:g} mm nominal post height.")
+
+
 def assembly_A_L_nH(mu_i: float, core: CoreDims, gap_mm: float = 0.0,
                     t_adh_um: float = 0.0) -> float:
     """A_L (nH) of the assembled core set from the series reluctance
@@ -4126,17 +4957,15 @@ def assembly_A_L_nH(mu_i: float, core: CoreDims, gap_mm: float = 0.0,
     The bondline separates the halves EVERYWHERE (one joint per
     assembly), so the legs see t_adh and the recessed center post sees
     g + t_adh - per the assembly practice where the adhesive fills the
-    ground center gap too. Fringing is neglected: at bondline scales
-    (um) it is negligible; at real ground gaps expect the usual ~10%
-    A_L underestimate. t_adh = 0, g = 0 is the PERFECT-MATING value,
-    which sits ABOVE catalog A_L - the catalog number corresponds to a
-    few um of effective lapped interface (measured: ~2.75 um closes
-    Ferroxcube ER23 3F35; the FEA-vs-datasheet L_m gap, quantified).
+    ground center gap too. Fringing, nonlinear permeability and tolerances
+    are omitted. Zero gap and zero bondline represent perfect mating.
+    This geometry-based result may differ from a catalog set value.
     """
     if not np.isfinite(mu_i) or mu_i <= 0:
         raise ValueError("relative permeability must be finite and positive")
-    if not np.isfinite([gap_mm, t_adh_um]).all() or min(gap_mm, t_adh_um) < 0:
-        raise ValueError("gap and bondline must be finite and nonnegative")
+    validate_center_gap(core, gap_mm)
+    if not np.isfinite(t_adh_um) or t_adh_um < 0:
+        raise ValueError("bondline must be finite and nonnegative")
     g_m = gap_mm * 1e-3
     t_m = t_adh_um * 1e-6
     R = (core.l_e_mm * 1e-3 / (mu_i * core.A_e_mm2 * 1e-6)
@@ -4210,8 +5039,46 @@ def core_from_json(entry: dict) -> CoreDims:
         _catalog_number(ep[key], key)
     for grade, model in entry["materials"].items():
         _catalog_number(model["A_L_nH"], f"{grade} catalog A_L")
+    # v7.6 plan-view leg detail. Optional, so a v7.5 catalog still loads:
+    # without it the leg is the earlier sharp one whose arc runs to the edge.
+    opening = fp.get("c") or {}
+    c_nom, c_mmc = opening.get("nom"), opening.get("mmc")
+    if (c_nom is None) != (c_mmc is None):
+        raise ValueError("c: give both nom and mmc, or neither")
+    if c_nom is not None:
+        _catalog_number(c_nom, "c.nom")
+        _catalog_number(c_mmc, "c.mmc")
+        if c_mmc > c_nom:
+            raise ValueError("c: MMC is on the wrong side of nominal")
+        if not fp["din"]["mmc"] < c_mmc < fp["dout"]["mmc"]:
+            raise ValueError("leg opening must lie between the post and window diameters")
+    radii = fp.get("corner_radius") or {}
+    corner = {}
+    for key in ("outer", "tip"):
+        value = radii.get(key)
+        corner[key] = 0.0 if value is None else _catalog_number(
+            value, f"corner_radius.{key}", positive=False)
+        if corner[key] < 0 or corner[key] >= fp["bd"]["nom"] / 2:
+            raise ValueError(f"corner_radius.{key} must be at least zero and less than half the depth")
+    recommended = (fp.get("recommended_cutout") or {}).get("corner_radius_max")
+    if recommended is not None:
+        _catalog_number(recommended, "recommended_cutout.corner_radius_max", positive=False)
+        if recommended < 0:
+            raise ValueError("recommended_cutout.corner_radius_max must be at least zero")
+    bases = [str(part.get("basis") or "") for part in (opening, radii) if part]
+    if not bases:
+        basis = "not in the catalog"
+    elif any(b.startswith("assumed") for b in bases):
+        basis = "assumed"
+    elif any(b.startswith("same") for b in bases):
+        basis = "same shape, other maker"
+    else:
+        basis = "datasheet"
     kw = dict(
         name=entry["name"],
+        c_nom=c_nom, c_mmc=c_mmc, r_outer=corner["outer"], r_tip=corner["tip"],
+        cutout_radius_rec=recommended, geometry_basis=basis,
+        manufacturer=entry.get("manufacturer") or entry.get("vendor") or "",
         bd_nom=fp["bd"]["nom"], bd_mmc=fp["bd"]["mmc"], bd_tol=0.0,
         din_nom=fp["din"]["nom"], din_mmc=fp["din"]["mmc"], din_tol=0.0,
         dout_nom=fp["dout"]["nom"], dout_mmc=fp["dout"]["mmc"],
@@ -4355,8 +5222,9 @@ def resolve_A_L_nH(mat: dict, core: CoreDims, gap_mm: float = 0.0,
     with t_adh folded in as extra interface reluctance so the knob
     still works there.
     """
-    if not np.isfinite([gap_mm, t_adh_um]).all() or min(gap_mm, t_adh_um) < 0:
-        raise ValueError("gap and bondline must be finite and nonnegative")
+    validate_center_gap(core, gap_mm)
+    if not np.isfinite(t_adh_um) or t_adh_um < 0:
+        raise ValueError("bondline must be finite and nonnegative")
     if mat.get("A_L_model") == "mu_i_chain":
         return assembly_A_L_nH(mat["mu_i"], core, gap_mm, t_adh_um)
     A_L = mat["A_L0_nH"]
@@ -4573,8 +5441,7 @@ def coupling(d: Derived, plan: WindingPlan, stack: Stackup,
     # 1x1 (L = N^2 * A_L at the chosen gap), k trivially 1, no pairs.
     if core is None:
         core = CoreDims()
-    if not np.isfinite(gap_mm) or gap_mm < 0:
-        raise ValueError("gap must be finite and nonnegative")
+    validate_center_gap(core, gap_mm)
     star = leakage_star(d, plan, stack, b_w)
     if A_L_nH is None:
         A_L_nH = magnetizing_inductance(plan, None, mu_e, A_e_mm2,
@@ -4696,8 +5563,8 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
             for w in plan.windings),
         "center-post gap g = %.3f mm, adhesive t = %g um -> A_L = %.0f nH"
         % (gap_mm, t_adh_um, A_Lg),
-        "   (center separation g + t; legs t; fringing neglected:",
-        "    ground-gap A_L ~10% underestimated, bondline-scale exact)",
+        "   Center separation g + t; outer-leg separation t.",
+        "   Gap fringing is omitted. Its effect depends on geometry.",
         "",
         ("L matrix (%dx%d, uH):" % (nW, nW)) if nW > 1 else "INDUCTANCE:",
     ]
@@ -4747,14 +5614,12 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                         "   %.3f .. %.3f uH  (%+.1f%% / %+.1f%%)"
                         % (L_lo * 1e6, L_hi * 1e6,
                            (L_lo / L0 - 1) * 100, (L_hi / L0 - 1) * 100))
-                    dg = 0.010
-                    A_dg = resolve_A_L_nH(mat, core, gap_mm + dg,
-                                          t_adh_um)
-                    lines.append(
-                        "   gap sensitivity: +/-%.0f um on %.3f mm -> "
-                        "-/+%.1f%% (dominant term)"
-                        % (dg * 1e3, gap_mm,
-                           abs(A_dg / A_Lg - 1) * 100))
+                    g_low = max(0.0, gap_mm - 0.010)
+                    g_high = min(np.nextafter(core.window_total_nom, 0.), gap_mm + 0.010)
+                    al_low = resolve_A_L_nH(mat, core, g_low, t_adh_um)
+                    al_high = resolve_A_L_nH(mat, core, g_high, t_adh_um)
+                    lines.append("   Gap %.4f to %.4f mm changes nominal L by %+.2f%% to %+.2f%%"
+                                 % (g_low, g_high, 100*(al_low/A_Lg-1), 100*(al_high/A_Lg-1)))
                 else:
                     lines.append(
                         "   tol %s%% on mu_i/A_L -> %.3f .. %.3f uH"
@@ -4764,9 +5629,8 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
             "",
             "no partner winding: coupling / leakage n/a;",
             "intra-winding capacitance is on the Capacitances",
-            "report. At a ground gap remember the ~10% fringing",
-            "underestimate (Palmer applies to plates, not gaps);",
-            "Maxwell resolves the true gapped L.",
+            "report. Confirm the gapped inductance with a field solve",
+            "or a measurement of the assembled part.",
         ]
     else:
         lines += _fmt_matrix(names, res["L_H"] * 1e6, "uH")
@@ -4808,7 +5672,8 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
              fontsize=8 if nW > 2 else 9, family="monospace",
              transform=ax1.transAxes)
 
-    gaps = np.linspace(0, max(0.5, 1.1 * gap_mm), 60)
+    gap_bound = np.nextafter(core.window_total_nom, 0.0)
+    gaps = np.linspace(0, min(max(0.5, 1.1 * gap_mm), gap_bound), 60)
     cs = [coupling(d, plan, stack,
                    A_L_nH=resolve_A_L_nH(mat, core, g, t_adh_um),
                    gap_mm=0.0, core=core) for g in gaps]
@@ -5001,6 +5866,7 @@ def _fit_loss_points(points, f_hz, T_C):
         note += ", assumed " + " and ".join(assumed)
     return {"beta": float(beta), "alpha": float(alpha), "f_ref_hz": f_ref * 1e3,
             "B_ref_mT": B_ref, "Pv_ref_kW_m3": float(np.exp(log_ref)),
+            "B_range_mT": (min(p["B_mT"] for p in rows), max(p["B_mT"] for p in rows)),
             "T_ref_C": ref_temp, "T_out_of_range": T_C != ref_temp,
             "alpha_assumed": "alpha" in assumed,
             "out_of_range": f_hz is not None and not f_bounds[0] <= f_hz / 1e3 <= f_bounds[1],
@@ -5054,6 +5920,8 @@ def steinmetz_fit(mat: dict, f_hz: float = None,
         return {"beta": beta, "alpha": STEINMETZ_ALPHA_ASSUMED,
                 "f_ref_hz": f1, "B_ref_mT": B1, "Pv_ref_kW_m3": P1_,
                 "alpha_assumed": True, "T_ref_C": 100.0,
+                "B_range_mT": (min(B1, B2), max(B1, B2)),
+                "out_of_range": f_hz is not None and not np.isclose(f_hz, f1, rtol=0, atol=1e-6),
                 "T_out_of_range": T_C != 100.0,
                 "source": mat["loss_source"]}
     raise ValueError(
@@ -5077,7 +5945,9 @@ def core_loss_W(mat: dict, core: CoreDims, f_hz: float,
     fit = steinmetz_fit(mat, f_hz, T_C)
     Pv = (fit["Pv_ref_kW_m3"] * (f_hz / fit["f_ref_hz"]) ** fit["alpha"]
           * (B_ac_mT / fit["B_ref_mT"]) ** fit["beta"])          # kW/m3
+    b_range = fit.get("B_range_mT")
     return {"Pv_kW_m3": Pv,
+            "B_out_of_range": b_range is not None and not b_range[0] <= B_ac_mT <= b_range[1],
             "P_W": Pv * 1e3 * core.V_e_mm3 * 1e-9,
             "fit": fit,
             "out_of_range": fit.get("out_of_range", False),
@@ -5093,12 +5963,13 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
                     R_turn_dc: float = None,
                     acr_3d_factor: float = 1.0,
                     loss_grade: str = None,
-                    t_adh_um: float = 0.0) -> dict:
+                    t_adh_um: float = 0.0, B_start_mT: float = None) -> dict:
     """Design verdict at one operating point.
 
-    Flux swing follows Faraday's law. The transformer check assumes
-    unipolar forward operation with reset to zero. A DC-biased inductor's
-    absolute peak needs a separate DC operating point. Copper currents
+    Flux swing follows Faraday's law. With a known signed starting flux,
+    check the maximum absolute endpoint over the positive voltage pulse.
+    An ungapped transformer defaults to an ideal zero-start forward estimate.
+    Other designs need a starting flux for an absolute comparison. Copper currents
     are simultaneous fundamental-equivalent RMS, with secondaries in
     opposition. Equal sharing is assumed between parallel sheets.
     """
@@ -5108,8 +5979,14 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
                          ("3-D ACR factor", acr_3d_factor)):
         if not np.isfinite(value) or value <= 0:
             raise ValueError(f"{label} must be finite and positive")
-    if t_on_s * f_sw_hz > 1.0 + 1e-12:
-        raise ValueError("on-time exceeds one switching period")
+    if t_on_s * f_sw_hz >= 1.0:
+        raise ValueError("On-time must leave a positive off interval within the switching period.")
+    if B_start_mT is not None and not np.isfinite(B_start_mT):
+        raise ValueError("Starting flux must be finite when entered.")
+    unknown = set(I_rms) - {w.name for w in plan.windings}
+    if unknown:
+        raise ValueError("RMS currents supplied for unknown winding(s): " + ", ".join(sorted(unknown)))
+    validate_center_gap(core, gap_mm)
     if any(not np.isfinite(i) or i < 0 for i in I_rms.values()):
         raise ValueError("RMS currents must be finite and nonnegative")
     _rho_cu(temp_C)
@@ -5124,13 +6001,23 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
     if points and points[0][0] <= temp_C <= points[-1][0]:
         temps, bounds = zip(*points)
         B_lim = float(np.interp(temp_C, temps, bounds))
-    util = dB_mT / B_lim if B_lim is not None and plan.kind == "transformer" else None
-    if plan.kind == "inductor":
-        flux_note = "Absolute peak flux requires a DC bias or an initial flux value."
-    elif B_lim is None:
-        flux_note = "No material flux reference at this temperature."
+    if B_start_mT is not None:
+        start = B_start_mT
+        basis = "entered"
+        flux_note = f"Start flux {start:g} mT supplied for the positive on-pulse."
+    elif plan.kind == "transformer" and gap_mm == 0:
+        start = 0.0
+        basis = "assumed_zero"
+        flux_note = "Conditional forward estimate assumes reset to 0 mT before each on-pulse."
     else:
-        flux_note = "Forward transformer model assumes reset to zero flux."
+        start = None
+        basis = "unknown"
+        flux_note = "Swing only. Enter the signed starting flux to check the on-pulse peak."
+    stop = None if start is None else start + dB_mT
+    peak = None if start is None else max(abs(start), abs(stop))
+    util = peak/B_lim if peak is not None and B_lim is not None else None
+    if B_lim is None:
+        flux_note += " No material flux reference at this temperature."
     cl = mat.get("core_loss") or {}
     if loss_grade in MATERIAL_LIBRARY and mat.get("loss_pts_100C"):
         closs = core_loss_act_W(loss_grade, mat, core, f_sw_hz, dB_mT / 2.0)
@@ -5172,7 +6059,8 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
             "J_ok": J_pk <= J_limit_A_mm2,
             "circulating_risk": ac["windings"][w.name].get(
                 "circulating_risk")}
-    return {"dB_mT": dB_mT, "B_limit_mT": B_lim, "B_utilization": util,
+    return {"dB_mT": dB_mT, "B_start_mT": start, "B_end_mT": stop, "B_peak_mT": peak,
+            "flux_basis": basis, "B_limit_mT": B_lim, "B_utilization": util,
             "B_ok": util < 1.0 if util is not None else None, "flux_note": flux_note,
             "net_MMF_At": ac["profile"][-1]["Fh"], "dI_mag_A": dI_mag, "L_m_H": L_m,
             "A_L_nH": A_Lg, "core_loss": closs, "P_cu_W": P_cu,
@@ -5188,11 +6076,11 @@ def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                   I_rms: dict, temp_C: float = 100.0, gap_mm: float = 0.0,
                   J_limit_A_mm2: float = 30.0,
                   acr_3d_factor: float = 1.0,
-                  t_adh_um: float = 0.0) -> dict:
+                  t_adh_um: float = 0.0, B_start_mT: float = None) -> dict:
     """STANDARD DELIVERABLE: operating-point verdict panel + loss split."""
     res = operating_point(d, plan, stack, core, mat, V_on, t_on_s,
                           f_sw_hz, I_rms, temp_C, gap_mm, J_limit_A_mm2,
-                          acr_3d_factor=acr_3d_factor, t_adh_um=t_adh_um)
+                          acr_3d_factor=acr_3d_factor, t_adh_um=t_adh_um, B_start_mT=B_start_mT)
     ax1, ax2 = fig.subplots(1, 2, width_ratios=[3, 2])
     lines = [
         "%s   |   %.1f V on for %.3f µs at %.1f kHz"
@@ -5201,10 +6089,13 @@ def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
         "FLUX AND INDUCTANCE",
         "Volt-second swing %.1f mT. %s" % (res["dB_mT"], res["flux_note"]),
     ]
+    if res["B_peak_mT"] is not None:
+        lines.append("On-pulse endpoints %+.1f to %+.1f mT, maximum magnitude %.1f mT"
+                     % (res["B_start_mT"], res["B_end_mT"], res["B_peak_mT"]))
     if res["B_limit_mT"] is not None:
         lines.append("Material reference %.1f mT at %g °C" % (res["B_limit_mT"], temp_C))
     if res["B_ok"] is not None:
-        lines.append("Peak utilization %.1f%%   %s"
+        lines.append("On-pulse peak / material reference %.1f%%   %s"
                      % (100 * res["B_utilization"], "PASS" if res["B_ok"] else "FAIL"))
     lines.append("L = %.2f µH, A_L = %.1f nH/T², current swing = %.3f A"
                  % (res["L_m_H"] * 1e6, res["A_L_nH"], res["dI_mag_A"]))
@@ -5220,13 +6111,19 @@ def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                          % (fit["alpha"], fit["beta"], fit["source"]))
         elif fit.get("source"):
             lines.append(fit["source"])
+        if closs.get("out_of_range") and "EXTRAPOLATED" not in fit.get("source",""):
+            lines.append("Operating frequency is outside the source data range.")
+        if closs.get("B_out_of_range"):
+            lines.append("AC flux amplitude is outside the source points (%g–%g mT)." % fit["B_range_mT"])
         if closs.get("T_out_of_range") and fit.get("T_ref_C") is None:
             lines.append("Temperature is outside the fitted loss range.")
         if fit.get("T_ref_C") is not None and fit["T_ref_C"] != temp_C:
             lines.append("Loss reference is at %g °C." % fit["T_ref_C"])
     lines.extend(["", "COPPER  ·  fundamental RMS, 3-D factor %.2f" % acr_3d_factor,
                   "Secondary currents oppose primaries. Parallel sheets share current equally.",
-                  "Net ampere-turns %.3g A·turn. DC bias and harmonics excluded." % res["net_MMF_At"]])
+                  "Net ampere-turns %.3g A·turn. DC bias and harmonics excluded." % res["net_MMF_At"],
+                  "Flyback needs winding waveforms. For choke heating, separate DC and AC RMS components.",
+                  "The displayed loss sum applies only to these fundamental/core-loss models."])
     for n, w in res["windings"].items():
         lines.append("%s   %.2f A   %.3f W   J avg %.1f / peak %.1f A/mm²   %s"
                      % (n, w["I_rms"], w["P_cu_W"], w["J_avg_A_mm2"], w["J_pk_A_mm2"],
@@ -5234,8 +6131,8 @@ def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
         if w["circulating_risk"]:
             lines.append(w["circulating_risk"])
     lines.append("J limit %.1f A/mm². Peak is local DC sheet crowding at entered RMS." % J_limit_A_mm2)
-    lines.append("Copper %.3f W   |   %s" % (res["P_cu_W"],
-                 ("Total %.3f W" % res["P_total_W"] if res["P_total_W"] is not None
+    lines.append("AC copper %.3f W   |   %s" % (res["P_cu_W"],
+                 ("Modeled sum %.3f W" % res["P_total_W"] if res["P_total_W"] is not None
                   else "Total unavailable without core loss")))
     ax1.axis("off")
     ax1.text(0.02, 0.98, "\n".join(lines), va="top", ha="left", fontsize=9,
@@ -5249,7 +6146,7 @@ def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
         colors.append("#606060")
     ax2.bar(labels, vals, color=colors)
     ax2.set_ylabel("loss (W)")
-    ax2.set_title("loss split", fontsize=10)
+    ax2.set_title("Modeled AC copper and core loss", fontsize=10)
     ax2.grid(True, axis="y", lw=0.3, alpha=0.4)
     fig.suptitle("Operating-point check - flux, core loss, copper loss, "
                  "current density", fontsize=10)
@@ -5350,6 +6247,9 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
     rc = meta["via_cyl_r"]
     pin_h = 1.0
     w("# === Q3D NETS, TERMINALS AND SETUP ===")
+    if mat is not None and include_core:
+        w("# The exported ferrite has relative permittivity 1. Supply measured")
+        w("# dielectric properties in AEDT for winding-to-core capacitance.")
     w("# excitation faces are the TOP pin faces (z = %.3f mm): "
       "IN = Source, OUT = Sink." % (z_top + pin_h))
     w("# The current-carrying top pins add ~2 x rho*1mm/(pi*rc^2) ~ 7 uohm")
@@ -5424,12 +6324,17 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
     w("# Q3D is LINEAR mu only: no saturation, no core loss - use the")
     w("# operating-point tool for those.")
 
-    out = src[:a] + "\n".join(L) + src[b:]
     dest = Path(path)
+    has_reference = mat is not None and len(plan.windings) >= 2
+    if has_reference:
+        w("# Analytic reference for this export: " + dest.stem + "_expected_matrices.txt")
+    else:
+        w("# This export has no matrix reference file. Any older sibling reference belongs to a different model.")
+    out = src[:a] + "\n".join(L) + src[b:]
     with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
         script = Path(scratch) / "build.py"
         script.write_text(out, encoding="utf-8")
-        if mat is not None and len(plan.windings) >= 2:
+        if has_reference:
             report = Path(scratch) / "matrix.txt"
             write_q3d_expected_matrices(
                 report, d, plan, stack, mat, gap_mm=gap_mm,
@@ -6010,10 +6915,9 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
           '"Resistance:=", "0ohm", "Inductance:=", "0nH", "Voltage:=", '
           '"0mV", "ParallelBranchesNum:=", "1", "Phase:=", "0deg"])'
           % (grp[w_.name], I_primary_A, np_expr, sect))
-    a("# EQUAL phase = ampere-turn CANCELLATION: the primary terminal")
-    a("# sheet sits opposite the secondaries on the ring, so the +X")
-    a("# references already encode opposite loop circulations")
-    a("# (180deg would AID - measured +9 mW of fringe eddy loss).")
+    if secs:
+        a("# Opposite primary/secondary terminal orientations give cancellation")
+        a("# for the equal-phase, ampere-turn balanced current-drive vector.")
     for w_ in ws:
         a('oModule.DeleteBoundaries(["Cur_%s"])' % w_.name)
     for w_ in ws:
@@ -6025,13 +6929,11 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
           % (grp[w_.name], grp[w_.name]))
     if drive == "voltage":
         a("")
-        a("# VOLTAGE DRIVE (recorded form): the primary is a voltage")
-        a("# source at the square wave's fundamental amplitude and")
-        a("# each secondary is a shorted winding through its own")
-        a("# R_load, so ALL currents are solved, not imposed - the")
-        a("# magnetizing mismatch (I_pri/I_sec departs from Ns/Np by")
-        a("# ~0.1%) appears by itself, and so does the real load")
-        a("# split between the outputs. R_load is parametric.")
+        a("# The primary voltage is the peak sinusoidal phasor amplitude.")
+        if secs:
+            a("# Each secondary closes through its own R_load. Maxwell solves the currents.")
+        else:
+            a("# Maxwell solves the current of this single voltage-driven winding.")
         vprops = ['["NAME:V_in", "PropType:=", "VariableProp", '
                   '"UserDef:=", True, "Value:=", "%gV"]' % V_in_V]
         for w_ in secs:
@@ -6411,8 +7313,10 @@ def acr_3d_factor_at(f_hz: float, d: Derived = None,
     # them by the TARGET design's 1D loss split. (v6 fix: the previous
     # absolute-transfer formula inflated the factor ~4x for designs
     # whose winding resistances differ from the calibration config.)
+    # Pinned: the reference geometry must not follow the application
+    # defaults (v7.6 moved the default slit from 0.6 to 0.3 mm).
     d_cal = derive(CoreDims(), Margins(via_area_dia=1.6,
-                                       via_drill_mm=None))
+                                       via_drill_mm=None, cu2cu=0.6))
     plan_cal = WindingPlan("transformer",
                            [Winding("P1", "primary", 5),
                             Winding("S1", "secondary", 4)])
@@ -6628,11 +7532,22 @@ def main():
                    metavar=("NOM", "TOL"), help="winding window dia nom tol")
     p.add_argument("--a",    nargs=2, type=float, default=[23.2, 0.45],
                    metavar=("NOM", "TOL"), help="overall core width nom tol")
+    p.add_argument("--c", type=float, default=17.5, metavar="MIN",
+                   help="leg opening between the outer-leg tips, minimum (dim C); "
+                        "a negative value means the core lists none")
+    p.add_argument("--core-radius", nargs=2, type=float, default=[0.8, 0.8],
+                   metavar=("OUTER", "TIP"), help="plan-view corner radii of the core half")
+    p.add_argument("--cutout-radius-rec", type=float, default=None,
+                   help="maker's recommended cut-out corner radius; default 0.6 for the "
+                        "built-in ER23/3.6/13, otherwise none")
     # Margins
     p.add_argument("--pcb2core-bd",   type=float, default=defaults.pcb2core_bd)
     p.add_argument("--pcb2core-din",  type=float, default=defaults.pcb2core_din)
     p.add_argument("--pcb2core-dout", type=float, default=defaults.pcb2core_dout)
     p.add_argument("--pcb2core-a",    type=float, default=defaults.pcb2core_a)
+    p.add_argument("--pcb2core-c",    type=float, default=defaults.pcb2core_c)
+    p.add_argument("--pcb2core", type=float, default=None, metavar="MM",
+                   help="global board cut-out margin: sets all five pcb2core values")
     p.add_argument("--cu2pcb-in",     type=float, default=defaults.cu2pcb_in)
     p.add_argument("--cu2pcb-out",    type=float, default=defaults.cu2pcb_out)
     p.add_argument("--cu2cu",         type=float, default=defaults.cu2cu)
@@ -6640,6 +7555,15 @@ def main():
     p.add_argument("--cu2core-z",     type=float, default=defaults.cu2core_z)
     p.add_argument("--r-fillet-outer", type=float, default=None)
     p.add_argument("--r-round-inner",  type=float, default=None)
+    p.add_argument("--slot-radius-mm", type=float, default=None,
+                   help="outer-leg cut-out corner radius in mm (default: automatic, from the "
+                        "datasheet cut-out or the core corner radius minus 0.2, "
+                        "not below 0.25 where the core radius allows)")
+    p.add_argument("--uncoated", action="store_true",
+                   help="board without conformal coating: records the fact and, unless "
+                        "--cu2cu is given, uses the 0.6 mm uncoated spacing")
+    p.add_argument("--show-pcb", action="store_true",
+                   help="draw the board perimeter, center-post hole and finished outer-leg slots")
     p.add_argument("--out", default="planar_coil.png")
     p.add_argument("--csv", action="store_true", help="also write outline CSV")
     p.add_argument("--no-core", action="store_true",
@@ -6648,20 +7572,44 @@ def main():
                    help="omit dimension callouts on the figure")
     args = p.parse_args()
 
+    builtin = (args.bd, args.din, args.dout, args.a, args.c) == (
+        [12.5, 0.25], [8.0, 0.2], [20.2, 0.4], [23.2, 0.45], 17.5)
+    recommended = args.cutout_radius_rec
+    if recommended is None and builtin and args.core_radius == [0.8, 0.8]:
+        recommended = 0.6
     core = CoreDims(args.bd[0], args.bd[1], args.din[0], args.din[1],
-                    args.dout[0], args.dout[1], args.a[0], args.a[1])
-    m = Margins(pcb2core_bd=args.pcb2core_bd, pcb2core_din=args.pcb2core_din,
-                pcb2core_dout=args.pcb2core_dout, pcb2core_a=args.pcb2core_a,
+                    args.dout[0], args.dout[1], args.a[0], args.a[1],
+                    c_nom=None if args.c < 0 else args.c,
+                    r_outer=args.core_radius[0], r_tip=args.core_radius[1],
+                    cutout_radius_rec=recommended,
+                    geometry_basis="datasheet" if builtin else "entered")
+    cu2cu = args.cu2cu
+    if args.uncoated and "--cu2cu" not in sys.argv:
+        cu2cu = 0.6
+    cut = {name: getattr(args, name) if args.pcb2core is None else args.pcb2core
+           for name in ("pcb2core_bd", "pcb2core_din", "pcb2core_dout",
+                        "pcb2core_a", "pcb2core_c")}
+    m = Margins(**cut,
                 cu2pcb_in=args.cu2pcb_in, cu2pcb_out=args.cu2pcb_out,
-                cu2cu=args.cu2cu, via_area_dia=args.via_area_dia,
+                cu2cu=cu2cu, conformal_coated=not args.uncoated,
+                via_area_dia=args.via_area_dia,
                 cu2core_z=args.cu2core_z,
                 r_fillet_outer=args.r_fillet_outer,
-                r_round_inner=args.r_round_inner)
+                r_round_inner=args.r_round_inner, slot_radius_mm=args.slot_radius_mm)
 
-    d = derive(core, m)
+    try:
+        d = derive(core, m)
+    except ValueError as exc:
+        p.error(str(exc))
     print("Derived dimensions (mm):")
+    print(f"  Outer-leg cut-outs: height {d.bd_pcb:.4f}, corner R{d.slot_radius_mm:.3f} "
+          f"({d.slot_radius_basis})"
+          + ("" if d.c_pcb is None else f", leg opening {d.c_pcb:.4f}"))
+    print(f"  MMC core to cut-out: {d.core_fit_clearance_mm:.4f} mm at the {d.core_fit_at}, "
+          f"target {d.core_fit_target_mm:.4f} mm "
+          f"({'meets target' if d.core_fit_ok else 'below target'})")
     print(f"  PCB cutout : bd={d.bd_pcb}  din={d.din_pcb}  "
-          f"dout={d.dout_pcb}  a={d.a_pcb}")
+          f"dout={d.dout_pcb}  a={d.a_pcb}  c={d.c_pcb}")
     print(f"  Winding    : r_in_win={d.r_in_win}  r_out_win={d.r_out_win}  "
           f"track_width={d.r_out_win - d.r_in_win}")
     print(f"  Reference  : r_bd_win={d.r_bd_win}")
@@ -6670,7 +7618,7 @@ def main():
 
     outline = build_outline(d)
     draw(d, outline, args.out, core=None if args.no_core else core,
-         annotate=not args.no_annotate)
+         annotate=not args.no_annotate, show_pcb=args.show_pcb)
     print(f"Saved: {args.out}  ({len(outline)} outline points)")
 
     if args.csv:
