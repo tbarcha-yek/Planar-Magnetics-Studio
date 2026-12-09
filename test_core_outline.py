@@ -1,6 +1,10 @@
 """Real core outline and board cut-out (v7.6). Run next to the app with
 python -m unittest -v test_core_outline.
 
+v7.6.1 adds checks of what the Coil screen actually paints: the artists are
+read back from the axes and measured, so a drawing that disagrees with the
+fit check fails here.
+
 The ferrite legs and the cut-outs around them are checked against geometry
 rebuilt here from the catalog numbers, never against the toolkit's own shapes.
 """
@@ -258,6 +262,74 @@ class CoreOutlineTests(unittest.TestCase):
         self.assertAlmostEqual(nominal[:, 0].max(), 11.6, places=9)
         sharp = pm.core_outline_mmc(self.core, r_corner=0)[0][0]
         self.assertTrue(any(np.allclose(p, (11.825, 6.375)) for p in sharp))
+
+    # ---- what the Coil screen paints (v7.6.1) -------------------------------------
+    def painted(self, core, margins=None):
+        """Ferrite legs, plate outline and leg cut-outs exactly as render_axes paints them."""
+        from matplotlib.figure import Figure
+        d = pm.derive(core, margins or pm.Margins())
+        ax = Figure().subplots()
+        pm.render_axes(ax, d, pm.build_outline(d), core=core, annotate=False, show_pcb=True)
+        one_side = lambda xy: xy[:, 0].min() > 0 or xy[:, 0].max() < 0
+        legs = [p.get_xy() for p in ax.patches
+                if p.get_hatch() == "///" and one_side(p.get_xy())]
+        lines = [(line, np.column_stack(line.get_data())) for line in ax.lines]
+        cuts = [xy for line, xy in lines if line.get_color() == "#65AA86" and one_side(xy)]
+        plate = [xy for line, xy in lines
+                 if line.get_linestyle() == ":" and line.get_color() == "0.25"]
+        by_side = lambda shapes: sorted(shapes, key=lambda xy: xy[:, 0].mean())
+        return d, by_side(legs), by_side(cuts), plate
+
+    @staticmethod
+    def painted_gap(leg, cut, step=0.01):
+        """Smallest distance from the painted ferrite outline to the painted cut-out."""
+        ring = np.vstack([leg, leg[:1]])
+        pieces = [np.linspace(a, b, max(2, int(np.linalg.norm(b - a) / step) + 1))
+                  for a, b in zip(ring[:-1], ring[1:])]
+        points = np.vstack(pieces)
+        a, b = cut[:-1], cut[1:]
+        keep = np.linalg.norm(b - a, axis=1) > 0
+        a, chord = a[keep], (b - a)[keep]
+        rel = points[:, None, :] - a[None, :, :]
+        fraction = np.clip((rel * chord).sum(-1) / (chord * chord).sum(-1), 0, 1)
+        return np.linalg.norm(rel - fraction[..., None] * chord, axis=-1).min()
+
+    def test_coil_drawing_paints_the_real_ferrite_inside_the_cutout(self):
+        # v7.6.0 painted sharp leg corners here, which crossed the radiused cut-out.
+        for name, core in studio.CORE_LIBRARY.items():
+            with self.subTest(core=name):
+                d, legs, cuts, plate = self.painted(core)
+                self.assertEqual((len(legs), len(cuts), len(plate)), (2, 2, 1))
+                hx, hy = core.a / 2, core.bd / 2
+                expected = polygon_area(leg_polygon(
+                    hx, hy, core.dout / 2, None if core.c is None else core.c / 2,
+                    core.r_outer, core.r_tip))
+                for leg, cut in zip(legs, cuts):
+                    self.assertAlmostEqual(polygon_area(leg), expected, delta=0.01)
+                    self.assertTrue(PlotPath(cut).contains_points(leg).all(),
+                                    "the painted ferrite crosses the painted cut-out")
+                    self.assertAlmostEqual(self.painted_gap(leg, cut),
+                                           d.core_fit_clearance_mm, delta=0.004)
+                outline = plate[0]
+                np.testing.assert_allclose(np.abs(outline).max(axis=0), [hx, hy], atol=1e-9)
+                self.assertAlmostEqual(np.linalg.norm(np.abs(outline) - [hx, hy], axis=1).min(),
+                                       (math.sqrt(2) - 1) * core.r_outer, delta=0.01)
+
+    def test_coil_drawing_shows_the_same_shortfall_the_fit_reports(self):
+        # an oversize cut-out radius brings the corner closer than the faces
+        for radius in (0.6, 0.9, 0.95, 1.0):
+            with self.subTest(radius=radius):
+                d, legs, cuts, _ = self.painted(self.core, replace(self.margins,
+                                                                   slot_radius_mm=radius))
+                for leg, cut in zip(legs, cuts):
+                    self.assertTrue(PlotPath(cut).contains_points(leg).all())
+                    self.assertAlmostEqual(self.painted_gap(leg, cut),
+                                           d.core_fit_clearance_mm, delta=0.004)
+        # a sharp core keeps its sharp picture
+        d, legs, cuts, plate = self.painted(legacy(self.core),
+                                            replace(self.margins, slot_radius_mm=0.0))
+        self.assertTrue(any(np.allclose(p, (11.825, 6.375)) for p in legs[1]))
+        self.assertEqual(len(plate[0]), 5)
 
     def test_cutout_radii_joins_and_symmetry(self):
         d = pm.derive(self.core, self.margins)

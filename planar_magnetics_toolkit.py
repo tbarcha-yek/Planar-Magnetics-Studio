@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.6.0  (__version__ below)
+TOOLKIT VERSION v7.6.1  (__version__ below)
+  v7.6.1 COIL DRAWING FIX. render_axes() still called
+        core_outline_mmc(core, r_corner=0), a v7.5 call, so the Coil screen
+        and the CLI picture painted the ferrite legs with SHARP corners
+        (leg-tip flat present, radii missing). Zoomed in, the sharp ferrite
+        corners crossed the radiused cut-out although nothing touched: the
+        fit check, the cut-out itself, the via check, the exploded view and
+        the solver scripts already used the real radii (ER23: R0.8 ferrite
+        in an R0.6 cut-out, 0.189 mm at the corner, 0.075 mm at the faces).
+        Now the drawing paints core_outline_mmc(core), and the dotted plate
+        envelope carries the outside corner radius (core_plate_outline_mmc).
+        No calculated value, export or settings file changes. New tests read
+        the painted artists back from the axes and measure them against the
+        catalog numbers and the reported fit, for all 21 cores.
   v7.6.0 REAL CORE OUTLINE. The cores catalog now carries every plan-view
         dimension the datasheets list: the leg opening between the outer-leg
         tips (footprint.c - "C min" on ER sheets, "G min" on EQ sheets) and
@@ -523,7 +536,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.6.0"
+__version__ = "7.6.1"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -947,7 +960,8 @@ def core_leg_frame(core: CoreDims, mmc: bool = True) -> dict:
     return frame
 
 
-def core_outline_mmc(core: CoreDims, r_corner: float = None, mmc: bool = True):
+def core_outline_mmc(core: CoreDims, r_corner: float = None, mmc: bool = True,
+                     max_sagitta_mm: float = 0.002):
     """Plan-view core outline at MMC: largest solid, smallest window.
 
     MMC values (ER23/3.6/13): pole dia = din_nom + tol = 8.2
@@ -958,21 +972,49 @@ def core_outline_mmc(core: CoreDims, r_corner: float = None, mmc: bool = True):
     v7.6: each outer leg is drawn from every listed dimension - the window
     arc, the leg-tip flat at half the leg opening, and the datasheet corner
     radii - instead of the earlier sharp-cornered leg whose arc ran to the
-    long side. r_corner, when given, overrides both radii (0 = sharp).
-    mmc=False returns the nominal part.
+    long side. r_corner, when given, overrides both radii (0 = sharp);
+    leave it at None for the real part. mmc=False returns the nominal part.
+    max_sagitta_mm is the largest chord error of the sampled arcs (the
+    drawing asks for a finer one so a zoomed corner stays round).
     Returns (list_of_leg_polygons, pole_radius, half_depth, half_width).
     """
     frame = core_leg_frame(core, mmc)
     if r_corner is not None:
         frame["slot_radius_mm"] = frame["slot_radius_tip"] = r_corner
-    legs = [_slot_outline(frame, sgn, max_sagitta_mm=0.002) for sgn in (+1, -1)]
+    legs = [_slot_outline(frame, sgn, max_sagitta_mm=max_sagitta_mm) for sgn in (+1, -1)]
     r_p = (core.din if mmc else core.din_nom) / 2      # 4.1  pole radius (MMC)
     return legs, r_p, frame["slot_hy"], frame["slot_x_out"]
+
+
+def core_plate_outline_mmc(core: CoreDims, mmc: bool = True,
+                           max_sagitta_mm: float = 0.002) -> np.ndarray:
+    """Closed plan-view outline of the core plate: the overall width by depth
+    with the datasheet's outside corner radius (the same four corners the
+    outer legs carry). A core with no radius gives the plain rectangle."""
+    frame = core_leg_frame(core, mmc)
+    hx, hy = frame["slot_x_out"], frame["slot_hy"]
+    r = max(0.0, min(float(frame.get("slot_radius_mm") or 0.0), hx, hy))
+    if r <= 0:
+        return np.array([(-hx, hy), (hx, hy), (hx, -hy), (-hx, -hy), (-hx, hy)])
+    step = 2 * np.arccos(max(0.0, 1 - max_sagitta_mm / r))    # angle per chord
+    n = max(8, int(np.ceil((np.pi / 2) / step)) + 1)
+    pts = []
+    for cx, cy, a0 in ((hx - r, hy - r, np.pi / 2), (hx - r, -hy + r, 0.0),
+                       (-hx + r, -hy + r, -np.pi / 2), (-hx + r, hy - r, -np.pi)):
+        pts += _arc(cx, cy, r, a0, a0 - np.pi / 2, n=n)       # clockwise from the top
+    pts.append(pts[0])
+    return np.array(pts)
 
 
 # ------------------------------------------------------------------------------
 # 4. RENDERING
 # ------------------------------------------------------------------------------
+
+# Chord error of the ferrite and cut-out outlines painted by render_axes():
+# fine enough that a corner still reads as round when the view is zoomed to
+# a millimetre across.
+DRAWING_SAGITTA_MM = 2e-5
+
 
 def render_axes(ax, d: Derived, outline: np.ndarray,
                 core: CoreDims = None, annotate: bool = True,
@@ -1001,7 +1043,7 @@ def render_axes(ax, d: Derived, outline: np.ndarray,
         ax.plot([-h, h, h, -h, -h], [-h, -h, h, h, -h], **pcb_kw)
         ax.plot(g["hole_r"] * np.cos(t), g["hole_r"] * np.sin(t), **pcb_kw)
         for sgn in (+1, -1):
-            so = _slot_outline(g, sgn)
+            so = _slot_outline(g, sgn, max_sagitta_mm=DRAWING_SAGITTA_MM)
             ax.plot(np.append(so[:, 0], so[0, 0]),
                     np.append(so[:, 1], so[0, 1]), **pcb_kw)
     for R in (d.r_in_win, d.r_out_win):
@@ -1012,13 +1054,15 @@ def render_axes(ax, d: Derived, outline: np.ndarray,
                 ':', color='k', lw=0.8, alpha=0.6, zorder=3)
 
     if core is not None:
-        legs, r_pole, hy, hx = core_outline_mmc(core, r_corner=0)
+        # v7.6.1: the real ferrite, corner radii included (see the header).
+        legs, r_pole, hy, hx = core_outline_mmc(core, max_sagitta_mm=DRAWING_SAGITTA_MM)
         for leg in legs:
             ax.fill(leg[:, 0], leg[:, 1], facecolor="0.55", alpha=0.40,
                     edgecolor="0.25", hatch="///", lw=1.0, zorder=4)
         ax.fill(r_pole * np.cos(t), r_pole * np.sin(t), facecolor="0.55",
                 alpha=0.40, edgecolor="0.25", hatch="///", lw=1.0, zorder=4)
-        ax.plot([-hx, hx, hx, -hx, -hx], [hy, hy, -hy, -hy, hy],
+        plate = core_plate_outline_mmc(core, max_sagitta_mm=DRAWING_SAGITTA_MM)
+        ax.plot(plate[:, 0], plate[:, 1],
                 color="0.25", lw=0.5, ls=":", alpha=0.5, zorder=4)
 
     lim = d.y_tab_top * 1.25

@@ -1,4 +1,6 @@
-# Planar Magnetics Studio 7.6.0
+# Planar Magnetics Studio 7.6.1
+
+7.6.1 corrects one picture. The coil drawing in 7.6.0 painted the ferrite legs with sharp corners, so a zoomed view showed the core crossing the radiused board cut-out. Nothing touched: the fit check, the cut-out, the via check, the exploded view and the solver scripts already used the real corner radii. The drawing now paints the same outline they use, and the dotted plate envelope carries the outside corner radius. No calculated value, export or settings file changes from 7.6.0.
 
 Real core outline release. The ferrite and the board cut-out are drawn from every plan-view dimension the core datasheets list, including the leg opening and the corner radii. A routed cut-out corner therefore no longer needs extra slot height, and the Slots tab is gone.
 

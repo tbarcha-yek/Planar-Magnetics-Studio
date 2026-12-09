@@ -12,6 +12,10 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.6.1 The coil drawing paints the ferrite legs with their real corner
+        radii. v7.6.0 painted them sharp, so a zoomed view showed the core
+        crossing the radiused cut-out; the fit check and every other view
+        were already right (toolkit header).
   v7.6.0 Real core outline. The core and the board cut-out are drawn from
         every dimension the datasheets list (leg opening, corner radii),
         so a routed cut-out corner no longer needs extra slot height: the
@@ -132,7 +136,7 @@ Run:  python planar_magnetics_studio.py
 ================================================================================
 """
 
-__version__ = "7.6.0"
+__version__ = "7.6.1"
 
 import json
 import math
