@@ -1,6 +1,92 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.6.1  (__version__ below)
+TOOLKIT VERSION v7.8.0  (__version__ below)
+  v7.8.0 CAPACITOR NETWORK FOR THE LTSPICE EXPORT.
+        winding_capacitance_network() returns the capacitance matrix
+        between the winding terminals, from the field energy of the
+        interfaces with EVERY winding carrying its own voltage: linear from
+        IN to OUT, 1/N per turn and linear with azimuth from each layer's
+        slit - the profile winding_capacitances() already uses for its one
+        driven winding. The energy is a quadratic form in the 2n terminal
+        voltages, and its matrix is the nodal matrix of a network with one
+        capacitor between every two terminals (two windings: the
+        six-capacitor model). The integral over a turn is exact: the
+        potential difference is piecewise linear, so Simpson's rule on the
+        two stretches beside the lower layer's slit has no error.
+        ltspice_model() and export_ltspice() gain capacitance="network"
+        (default) | "lumped". Network: C_<w> across each winding plus
+        C_<a>i_<b>i, C_<a>i_<b>o, C_<a>o_<b>i and C_<a>o_<b>o between two
+        windings that face each other; branches of value zero are left
+        out. Lumped: the v7.7 circuit. Single network values can be
+        negative (the one across a winding, in interleaved stacks); the
+        network as a whole is positive semidefinite.
+        WHY: the charge passing between windings depends on both winding
+        voltages and on which ends are quiet. ER23, 5 T : 2 T x 3 sheets,
+        per volt across the primary: 163 pC into the secondary with like
+        ends quiet and 381 pC with unlike ends quiet; the lumped form gave
+        327 or 0, and 545 or 218. First resonance with the secondary
+        grounded at OUT: 1.17 MHz (lumped form: 757 kHz).
+        Reduced the way winding_capacitances() measures, the network
+        returns the same C_self, C_pairs and C_iso. winding_capacitances()
+        itself, and every other result and export, are unchanged.
+        TEST BENCH: the other windings now FLOAT. Each keeps its load
+        across its terminals and reaches ground only through Rgnd_<w> =
+        {RGND}, 1G by default; .param RGND=1u grounds every OUT terminal
+        (v7.7 grounded them all). The bench and README.txt state the first
+        resonance with the other windings open for both settings,
+        f = 1/(2 pi sqrt(L11 x'Cx)): every winding at the voltage the
+        inductance ratios give it (IN_k = L_k1/L_11, OUT_k = 0), and, when
+        floating, each other winding shifted to the level that leaves it
+        without net charge. ER23 platform part: 1.62 MHz floating,
+        1.17 MHz grounded. A resonance beyond the sweep is marked as such.
+        Grounded, the bench also reads the charge pushed into another
+        winding per volt across the first, I(Rgnd_<w>)/(2*pi*freq) on the
+        open trace: 163 pC for the platform part (lumped form: 327 pC). The
+        notes give it with the band where it reads true, for each winding
+        where it is not a small remainder of larger terms.
+        BENCH NOTES, THREE OR MORE WINDINGS: with several windings shorted
+        the inductance above the resistance plateau is not one value. The
+        notes and README.txt now give both ends when they differ by more
+        than 1 %: L_short_low_H while the shorted windings share the
+        current by their resistances (first leakage leg plus the reflected
+        legs of the others weighted by the squares of their shares), and
+        L_short_H at the high end. v7.7 named L_short_H alone, which such a
+        part reaches only well above the plateau. Two windings: unchanged.
+        ALSO: a winding without capacitance in the model (one turn) no
+        longer has notes that speak of C_<w> or of a resonance.
+        ALSO: a capacitor of value zero is no longer drawn (v7.7 drew
+        C = 0 across a single-layer one-turn winding).
+        Same limits as winding_capacitances(): neighbouring plates only,
+        uniform azimuthal density, NO capacitance to the core. Checked by
+        reading the drawn schematics back and against a closed-form energy
+        of two linear ramps. The v7.7 export has been run in LTspice; the
+        negative capacitors of the network have NOT.
+  v7.7.0 LTSPICE EXPORT. export_ltspice() writes a folder with the lumped
+        equivalent circuit of the design: <name>.asc, the circuit drawn as
+        a native LTspice schematic; <name>.asy, the part as a schematic
+        symbol that uses that schematic as its circuit; <name>_tb.asc, a
+        test bench; <name>.cir, the same network as a .subckt netlist; and
+        README.txt. ltspice_model() returns the element values. Every value
+        is one an analysis already reports: winding_dcr() for the
+        resistance, coupling() for the inductance matrix and the leakage,
+        winding_capacitances() for the self and pair capacitances.
+        CIRCUIT. Each winding is IN - R_dc - Llk - L - OUT with
+        L = turns^2 x A_L and all L coupled at K = 1. That is how coupling()
+        builds its matrix, so it holds any number of windings. A stack whose
+        leakage star has a negative leg (a winding sandwiched between two
+        others) is written with self inductances and one K per pair
+        instead; that form can also be asked for. C_self sits
+        across each winding and each pair capacitance between the two IN
+        terminals. The phase dot is the IN terminal.
+        FIRST CUT BY DESIGN: no core loss, no AC resistance, no dielectric
+        loss, no saturation. The capacitances are lumped at the terminals:
+        they return the reported self, pair and barrier values but not how
+        the charge between two windings divides along the turns.
+        The files are ASCII with CRLF line ends. They were checked by
+        reading the drawn schematics back with an independent reader and
+        solving the network; they have NOT been opened in LTspice.
+        No other calculation, export or settings file changes. New: imports
+        os and textwrap; section 14.
   v7.6.1 COIL DRAWING FIX. render_axes() still called
         core_outline_mmc(core, r_corner=0), a v7.5 call, so the Coil screen
         and the CLI picture painted the ferrite legs with SHARP corners
@@ -536,13 +622,15 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.6.1"
+__version__ = "7.8.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
 import argparse
+import os
 import re
 import sys
+import textwrap
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -4866,6 +4954,84 @@ def winding_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
     return out
 
 
+def winding_capacitance_network(d: Derived, plan: WindingPlan, stack: Stackup,
+                                grid_mm: float = 0.05, palmer: bool = True) -> dict:
+    """Capacitances between the winding TERMINALS, from the field energy
+    of the interfaces with every winding carrying its own voltage (v7.8).
+
+    winding_capacitances() drives one winding at a time and lets the
+    others float as equipotentials. Here all windings are driven at once:
+    the potential of winding k rises linearly from its IN terminal to its
+    OUT terminal, 1/N_k per turn and linearly with azimuth inside a turn,
+    starting at the layer's slit - the same profile, on every layer. The
+    potential difference across an interface is then linear in the 2n
+    terminal voltages v at every azimuth, d(y) = a(y).v, so the stored
+    energy of the stack is a quadratic form
+
+        W = 1/2 v' C v,     C = sum over interfaces  C_if * int_0^1 a a' dy
+
+    a(y) is piecewise linear with one break where the lower layer's slit
+    sits (offset g of a turn), so Simpson's rule on [0, g] and [g, 1] is
+    exact. Every row of C sums to zero, because only differences matter:
+    C is the nodal matrix of a network with one capacitor between every
+    two terminals, of value -C[i, j]. For two windings that is the
+    six-capacitor model. Single capacitors can be negative - typically
+    the one across a winding when the windings are interleaved; the
+    network as a whole stores positive energy.
+
+    Why it matters: the charge that passes from one winding to another
+    depends on BOTH winding voltages and on which ends face each other.
+    A pair capacitance lumped between two terminals cannot give that; this
+    network does, within the interface model.
+
+    Reduced the way winding_capacitances() measures, the network returns
+    the same numbers: tie each winding's terminals together for C_pairs
+    and C_iso; tie the terminals of every other winding together and let
+    them float for C_self.
+
+    Same model limits as winding_capacitances(): nearest-neighbour plates,
+    uniform azimuthal area, voltage proportional to turn position, and no
+    capacitance to the core.
+
+    Returns {"terminals": [...], "C_pF": 2n x 2n array, "branches_pF":
+    {(terminal_i, terminal_j): pF}, "interfaces": the interface list}.
+    """
+    ifaces = interface_capacitances(d, plan, stack, grid_mm, palmer)
+    placements, _, _ = assemble_stack3d(d, plan, stack)
+    pl_of = {pl.layer + 1: pl for pl in placements}
+    turns = {w.name: float(w.turns) for w in plan.windings}
+    terminals = [w.name + end for w in plan.windings for end in ("_IN", "_OUT")]
+    col = {t: k for k, t in enumerate(terminals)}
+    C = np.zeros((len(terminals), len(terminals)))
+
+    def difference(upper, lower, y, x_lower):
+        """Coefficients of (upper - lower) potential in the terminal voltages
+        at a point y of a turn from the upper slit, x_lower from the lower."""
+        a = np.zeros(len(terminals))
+        for pl, x, sign in ((upper, y, 1.0), (lower, x_lower, -1.0)):
+            s = (pl.turn - 1 + x) / turns[pl.winding]        # 0 at IN, 1 at OUT
+            a[col[pl.winding + "_IN"]] += sign * (1.0 - s)
+            a[col[pl.winding + "_OUT"]] += sign * s
+        return a
+
+    for it in ifaces:
+        upper, lower = pl_of[it["layers"][0]], pl_of[it["layers"][1]]
+        g = ((lower.rot_deg - upper.rot_deg) / 360.0) % 1.0
+        moment = np.zeros_like(C)
+        # the lower layer's own turn position is y - g, wrapped into [0, 1)
+        for y0, y1, shift in ((0.0, g, 1.0 - g), (g, 1.0, -g)):
+            if y1 > y0:
+                for y, weight in ((y0, 1.0), (0.5 * (y0 + y1), 4.0), (y1, 1.0)):
+                    a = difference(upper, lower, y, y + shift)
+                    moment += (y1 - y0) / 6.0 * weight * np.outer(a, a)
+        C += it["C_pF"] * moment
+    C = 0.5 * (C + C.T)
+    branches = {(terminals[i], terminals[j]): float(-C[i, j])
+                for i in range(len(terminals)) for j in range(i + 1, len(terminals))}
+    return {"terminals": terminals, "C_pF": C, "branches_pF": branches,
+            "interfaces": ifaces}
+
+
 def render_cap_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                    f_hz: float = None, grid_mm: float = 0.05) -> dict:
     """STANDARD DELIVERABLE: capacitance report.
@@ -7559,6 +7725,925 @@ MATERIAL_LIBRARY = {
             (1.13254e+08, 14.5), (1.24335e+08, 10.2), (1.45265e+08, 7.1),
             (1.61979e+08, 5), (1.77828e+08, 4), (2.04555e+08, 3)]},
 }
+
+# ------------------------------------------------------------------------------
+# 14. LTSPICE EXPORT (native schematic, symbol, test bench, netlist)
+# ------------------------------------------------------------------------------
+# v7.7.0. A folder with the lumped equivalent circuit as a drawn LTspice
+# schematic. Every element value comes from a model the app already uses:
+#   inductances  coupling()             shared magnetizing permeance A_L plus
+#                                       one leakage inductance per winding
+#   resistance   winding_dcr()          DC, link vias included
+#   capacitance  winding_capacitance_network()   v7.8: the terminal network
+#                                       that holds the interface energy; or
+#                winding_capacitances() self and pair values, lumped (v7.7)
+# By design: no core loss, no AC resistance, no dielectric loss.
+#
+# The schematic format is plain text. Only the symbols every LTspice install
+# carries are used (res, cap, ind, ind2, voltage), in the three orientations
+# whose pin positions were checked against schematics LTspice itself wrote
+# (R0, M0, R90). Every wire ends on a pin or a junction, so connectivity does
+# not depend on how a reader treats a wire that only passes over a pin.
+
+LTSPICE_PINS = {                    # pin A, pin B in the symbol's own frame
+    "res": ((16, 16), (16, 96)),
+    "ind": ((16, 16), (16, 96)),
+    "ind2": ((16, 16), (16, 96)),   # pin A carries the phase dot
+    "cap": ((16, 0), (16, 64)),
+    "voltage": ((0, 16), (0, 96)),  # + then -
+}
+_LT_SUFFIX = ((1e9, "G"), (1e6, "Meg"), (1e3, "k"), (1.0, ""), (1e-3, "m"),
+              (1e-6, "u"), (1e-9, "n"), (1e-12, "p"), (1e-15, "f"))
+
+
+def ltspice_point(x: int, y: int, orient: str, px: int, py: int) -> tuple:
+    """Sheet position of a symbol-frame point for a symbol placed at (x, y)."""
+    if orient == "R0":
+        return x + px, y + py
+    if orient == "M0":
+        return x - px, y + py
+    if orient == "R90":
+        return x - py, y + px
+    raise ValueError(f"unsupported LTspice orientation '{orient}'")
+
+
+def ltspice_number(value: float, digits: int = 6) -> str:
+    """A value with the SPICE scale suffix LTspice reads, ASCII only
+    (u for micro, Meg for mega - a bare M would mean milli)."""
+    value = float(value)
+    if not np.isfinite(value):
+        raise ValueError("LTspice export: non-finite element value")
+    if value == 0:
+        return "0"
+    mag = abs(value)
+    for scale, suffix in _LT_SUFFIX:
+        if mag >= scale * (1 - 1e-12):
+            break
+    text = "%.*g" % (digits, value / scale)
+    if "e" in text or "E" in text:          # outside the suffix table
+        return "%.*g" % (digits, value)
+    return text + suffix
+
+
+def _ltspice_quantity(value: float, unit: str) -> str:
+    """'12.595 mohm', '177.866 uH': a value with its prefix and unit, for notes."""
+    text = ltspice_number(value)
+    digits = text.rstrip("GMegkmunpf")
+    return "%s %s%s" % (digits, text[len(digits):], unit)
+
+
+def _ltspice_frequency(f_hz: float) -> str:
+    """'1.174 MHz': a frequency for notes, four digits."""
+    for scale, unit in ((1e9, "GHz"), (1e6, "MHz"), (1e3, "kHz")):
+        if f_hz >= scale:
+            return "%.4g %s" % (f_hz / scale, unit)
+    return "%.4g Hz" % f_hz
+
+
+def ltspice_name(text: str, fallback: str = "planar_magnetic") -> str:
+    """A file, symbol and subcircuit name LTspice accepts everywhere."""
+    out = "".join(ch if (ch.isascii() and ch.isalnum()) or ch == "_" else "_"
+                  for ch in str(text).strip())
+    out = "_".join(part for part in out.split("_") if part)
+    return out or fallback
+
+
+def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
+                  core: CoreDims = None, mat: dict = None,
+                  gap_mm: float = 0.0, t_adh_um: float = 0.0,
+                  temp_C: float = 25.0, leakage: str = "inductors",
+                  A_L_nH: float = None, capacitance: str = "network") -> dict:
+    """Element values of the lumped equivalent circuit.
+
+    leakage = "inductors": each winding is  IN - R_dc - L_leak - L_winding - OUT
+        with L_winding = N^2 * A_L and all winding inductors coupled at K = 1.
+        That is exactly how coupling() builds its matrix (L_ii = N_i^2*A_L +
+        l_i, L_ij = N_i*N_j*A_L), so any number of windings is reproduced.
+    leakage = "coupling": each winding is  IN - R_dc - L_ii - OUT  and every
+        pair carries its own K from the same matrix.
+    The leakage star can have a negative leg (a winding sandwiched between
+    two others). The export then uses the coupling form, which holds the
+    same matrix with positive elements only, and says so.
+
+    capacitance = "network" (v7.8, default): the terminal network of
+        winding_capacitance_network() - one capacitor across each winding
+        and four between every two windings that face each other (IN-IN,
+        IN-OUT, OUT-IN, OUT-OUT). It holds the field energy for any set of
+        winding voltages, so the charge passing between windings is right
+        for whichever ends are held quiet. Single values can be negative.
+    capacitance = "lumped" (the v7.7 circuit): C_self across each winding
+        and each pair capacitance between the two IN terminals. It returns
+        the reported self, pair and barrier values, but not how the charge
+        between windings depends on both winding voltages.
+    Either way the reported self, pair and barrier capacitances are what
+    the circuit shows when measured as winding_capacitances() defines them.
+
+    "bench" holds what the exported test bench should show at the first
+    winding. Others open: R_open_ohm, L_open_H. Others shorted: R_short_ohm
+    (the plateau), L_short_H (the high-frequency end) and, for three or
+    more windings, L_short_low_H (just above the plateau, where the shorted
+    windings still share the current by resistance). First resonance with
+    the others open: C_open_F and f_res_Hz with them floating, as the bench
+    is drawn; C_grounded_F and f_res_grounded_Hz with every OUT terminal
+    grounded. Q_grounded_C: the charge pushed into another winding per
+    volt across the first, every OUT terminal grounded and the others open
+    (signed; positive when that winding ends up holding positive charge),
+    for each winding where the bench can show it, inside Q_band_Hz.
+    """
+    if leakage not in ("inductors", "coupling"):
+        raise ValueError("LTspice export: leakage must be 'inductors' or 'coupling'")
+    if capacitance not in ("network", "lumped"):
+        raise ValueError("LTspice export: capacitance must be 'network' or 'lumped'")
+    if core is None:
+        core = CoreDims()
+    stack.validate(plan)
+    _rho_cu(temp_C)
+    if A_L_nH is None:
+        if mat is None:
+            raise ValueError("LTspice export needs a material model or an A_L value")
+        A_L_nH = resolve_A_L_nH(mat, core, gap_mm, t_adh_um)
+    cp = coupling(d, plan, stack, A_L_nH=A_L_nH, gap_mm=0.0, core=core)
+    dc = winding_dcr(d, plan, stack, temp_C)
+    caps = winding_capacitances(d, plan, stack)
+    names = list(cp["names"])
+    L = np.array(cp["L_H"], dtype=float)
+    K = np.array(cp["k_matrix"], dtype=float)
+    star = {n: float(cp["star"]["l_H"][n]) for n in names}
+    lam = A_L_nH * 1e-9
+
+    form, negative = leakage, [n for n in names if star[n] < 0]
+    if len(names) < 2:
+        form = "inductors"                   # one winding: nothing to couple
+    elif form == "inductors" and negative:
+        form = "coupling"
+    order = {n: i for i, n in enumerate(names)}
+    reported = {}                            # pair capacitance as reported, winding order
+    for (a, b), c in caps["C_pairs_pF"].items():
+        if c > 0:
+            reported[tuple(sorted((a, b), key=order.get))] = float(c) * 1e-12
+    if capacitance == "network":
+        branch = winding_capacitance_network(d, plan, stack)["branches_pF"]
+        floor = 1e-9 * max((abs(v) for v in branch.values()), default=0.0)
+        value = lambda p, q: (branch[(p, q)] * 1e-12 if abs(branch[(p, q)]) > floor else 0.0)
+        across = {n: value(n + "_IN", n + "_OUT") for n in names}
+        pairs = [{"a": a, "b": b, "ends": (ea, eb), "C_F": value(a + "_" + ea, b + "_" + eb),
+                  "name": "C_%s%s_%s%s" % (a, ea[0].lower(), b, eb[0].lower())}
+                 for i, a in enumerate(names) for b in names[i + 1:]
+                 for ea in ("IN", "OUT") for eb in ("IN", "OUT")]
+        pairs = [p for p in pairs if p["C_F"] != 0.0]
+    else:
+        across = {n: float(caps["self"][n]["C_self_pF"]) * 1e-12 for n in names}
+        pairs = [{"a": a, "b": b, "ends": ("IN", "IN"), "C_F": c, "name": "C_%s_%s" % (a, b)}
+                 for (a, b), c in sorted(reported.items(),
+                                         key=lambda kv: (order[kv[0][0]], order[kv[0][1]]))]
+    windings = []
+    for i, w in enumerate(plan.windings):
+        explicit = form == "inductors"
+        windings.append({
+            "name": w.name, "role": w.role, "turns": int(w.turns),
+            "parallel": int(w.parallel),
+            "R_dc_ohm": float(dc["windings"][w.name]["R_total"]),
+            "L_winding_H": float(w.turns ** 2 * lam) if explicit else float(L[i, i]),
+            "L_leak_H": (star[w.name] if explicit and star[w.name] > 0 else None),
+            "L_self_H": float(L[i, i]),
+            "C_self_F": float(caps["self"][w.name]["C_self_pF"]) * 1e-12,
+            "C_across_F": float(across[w.name]),
+        })
+    if len(names) < 2:
+        couplings = []
+    elif form == "inductors":
+        couplings = [{"name": "K1", "inductors": ["L_" + n for n in names], "k": 1.0}]
+    else:
+        couplings = [{"name": "K%d" % (m + 1),
+                      "inductors": ["L_" + names[i], "L_" + names[j]],
+                      "k": float(K[i, j])}
+                     for m, (i, j) in enumerate((i, j) for i in range(len(names))
+                                                for j in range(i + 1, len(names)))]
+    # nodal matrix of the capacitors as drawn, terminals in netlist order
+    terminals = [n + end for n in names for end in ("_IN", "_OUT")]
+    at = {t: k for k, t in enumerate(terminals)}
+    C = np.zeros((len(terminals), len(terminals)))
+    drawn = [(n + "_IN", n + "_OUT", across[n]) for n in names] + \
+            [(p["a"] + "_" + p["ends"][0], p["b"] + "_" + p["ends"][1], p["C_F"]) for p in pairs]
+    for p, q, c in drawn:
+        C[at[p], at[p]] += c
+        C[at[q], at[q]] += c
+        C[at[p], at[q]] -= c
+        C[at[q], at[p]] -= c
+    # What the test bench should show at the first winding. Others open: its
+    # own DC resistance, then its self inductance. Others shorted: a plateau
+    # where the magnetizing reactance is already large and the leakage
+    # reactance still small, so the shorted windings share the current by
+    # their resistances (reflected resistances in parallel); above it the
+    # short-circuit inductance, where the inductance matrix sets the sharing.
+    # With two or more shorted windings the inductance is not one value: while
+    # they still share by resistance it is the first leakage leg plus the
+    # reflected legs of the others weighted by the squares of their shares
+    # (L_short_low_H); it falls to L_short_H as the leakage legs take over.
+    # First resonance with the others open. Each winding carries the voltage
+    # the inductance ratios give it; the capacitance seen at the first winding
+    # is then x' C x. On the bench the other windings float (their OUT
+    # terminals reach ground through RGND), so each settles at the level that
+    # leaves it without net charge - the minimum of x' C x over those levels.
+    # With every OUT terminal grounded the levels are zero.
+    R = np.array([wd["R_dc_ohm"] for wd in windings])
+    turns = np.array([wd["turns"] for wd in windings], dtype=float)
+    bench = {"driven": names[0], "R_open_ohm": float(R[0]), "L_open_H": float(L[0, 0])}
+    if len(names) > 1:
+        bench["R_short_ohm"] = float(R[0] + 1.0 / np.sum((turns[1:] / turns[0]) ** 2 / R[1:]))
+        bench["L_short_H"] = float(L[0, 0] - L[1:, 0] @ np.linalg.solve(L[1:, 1:], L[1:, 0]))
+    if len(names) > 2:
+        legs = np.array([star[n] for n in names], dtype=float)
+        reflect = (turns[0] / turns[1:]) ** 2
+        share = 1.0 / (reflect * R[1:])
+        share /= share.sum()
+        bench["L_short_low_H"] = float(legs[0] + np.sum(share ** 2 * reflect * legs[1:]))
+    x = np.zeros(len(terminals))
+    x[0::2] = L[:, 0] / L[0, 0]
+    grounded = floating = float(x @ C @ x)
+    if len(names) > 1:
+        level = np.zeros((len(terminals), len(names) - 1))
+        for k in range(1, len(names)):
+            level[2 * k, k - 1] = level[2 * k + 1, k - 1] = 1.0
+        pull = level.T @ C @ x
+        floating -= float(pull @ np.linalg.lstsq(level.T @ C @ level, pull, rcond=None)[0])
+    resonance = lambda c: float(1.0 / (2 * np.pi * np.sqrt(L[0, 0] * c)))
+    least = 1e-9 * float(np.abs(C).max())       # below this the capacitance is rounding, not a value
+    if floating > least:
+        bench["C_open_F"], bench["f_res_Hz"] = floating, resonance(floating)
+    if len(names) > 1 and grounded > least:
+        bench["C_grounded_F"], bench["f_res_grounded_Hz"] = grounded, resonance(grounded)
+        # Charge the first winding pushes into each other winding, per volt
+        # across it, with every OUT terminal grounded: the sum over that
+        # winding's two terminals. It leaves through Rgnd_<w>, so the bench
+        # reads it as I(Rgnd_<w>)/(2 pi f) - from 20 times the corner where
+        # R_dc of the first winding stops holding the induced voltages back.
+        # The source holds the first winding's voltage, so the reading carries
+        # on through the resonance; the band given stops at a twentieth of it,
+        # well clear of what the leakage inductances and the capacitors do
+        # further up. Listed only where the bench can show it to about 1 % at
+        # the low edge: a real share of what the first winding sees, and not a
+        # small remainder (the part that follows the induced voltages,
+        # q - q_still, at most twice q itself).
+        hold = np.zeros(len(terminals))
+        hold[0] = 1.0                           # the other windings carrying no voltage
+        charge, still = C @ x, C @ hold
+        pushed = {}
+        for k, n in enumerate(names[1:], start=1):
+            q, q_still = charge[2 * k] + charge[2 * k + 1], still[2 * k] + still[2 * k + 1]
+            if abs(q) > 0.01 * grounded and abs(q - q_still) <= 2.0 * abs(q):
+                pushed[n] = float(q)
+        band = (20.0 * float(R[0]) / (2 * np.pi * float(L[0, 0])), bench["f_res_grounded_Hz"] / 20.0)
+        if band[1] > band[0] and pushed:
+            bench["Q_grounded_C"], bench["Q_band_Hz"] = pushed, band
+    return {"form": form, "requested_form": leakage, "bench": bench,
+            "capacitance": capacitance,
+            "negative_star": negative, "names": names, "kind": plan.kind,
+            "A_L_nH": float(A_L_nH), "temp_C": float(temp_C),
+            "gap_mm": float(gap_mm), "t_adh_um": float(t_adh_um),
+            "windings": windings, "pairs": pairs, "couplings": couplings,
+            "L_H": L.tolist(), "k_matrix": K.tolist(), "star_H": star,
+            "leakage_pairs_H": {tuple(k): float(v)
+                                for k, v in cp["leakage_pairs_H"].items()},
+            "terminals": terminals, "C_matrix_F": C.tolist(),
+            "C_pair_F": reported,
+            "C_iso_F": float(caps["C_iso_pF"]) * 1e-12}
+
+
+class _LtSheet:
+    """Lines of one LTspice schematic, placed by pin position."""
+
+    def __init__(self):
+        self.wires, self.flags, self.symbols = [], [], []
+        self.texts, self.lines = [], []
+
+    def wire(self, *points):
+        """Straight wires through the given points; each point ends a wire."""
+        for (x1, y1), (x2, y2) in zip(points[:-1], points[1:]):
+            if (x1, y1) != (x2, y2):
+                if x1 != x2 and y1 != y2:
+                    raise ValueError("LTspice export: diagonal wire")
+                self.wires.append((x1, y1, x2, y2))
+
+    def flag(self, x, y, name, port=False):
+        self.flags.append((x, y, name, port))
+
+    def line(self, x1, y1, x2, y2):
+        self.lines.append((x1, y1, x2, y2))
+
+    def text(self, x, y, string, size=2, directive=False):
+        self.texts.append((x, y, size, ("!" if directive else ";") + string))
+
+    def part(self, kind, orient, pin_a, name, value, extra=(), windows=()):
+        """Place a two-pin symbol so that its pin A lands on pin_a.
+        Returns the position of pin B."""
+        (ax, ay), (bx, by) = LTSPICE_PINS[kind]
+        ox, oy = ltspice_point(0, 0, orient, ax, ay)
+        x, y = pin_a[0] - ox, pin_a[1] - oy
+        self.symbols.append((kind, x, y, orient, name, value, tuple(extra), tuple(windows)))
+        return ltspice_point(x, y, orient, bx, by)
+
+    def block(self, name, x, y, inst):
+        self.symbols.append((name, x, y, "R0", inst, None, (), ()))
+
+    def extent(self):
+        xs = [v for w in self.wires for v in (w[0], w[2])] + [f[0] for f in self.flags] \
+            + [t[0] for t in self.texts] + [s[1] for s in self.symbols]
+        ys = [v for w in self.wires for v in (w[1], w[3])] + [f[1] for f in self.flags] \
+            + [t[1] for t in self.texts] + [s[2] for s in self.symbols]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    def render(self) -> str:
+        _, _, x1, y1 = self.extent()
+        grid = lambda v: int(-(-(v + 240) // 16) * 16)
+        out = ["Version 4", "SHEET 1 %d %d" % (max(880, grid(x1)), max(680, grid(y1)))]
+        out += ["WIRE %d %d %d %d" % w for w in self.wires]
+        for x, y, name, port in self.flags:
+            out.append("FLAG %d %d %s" % (x, y, name))
+            if port:
+                out.append("IOPIN %d %d BiDir" % (x, y))
+        for kind, x, y, orient, name, value, extra, windows in self.symbols:
+            out.append("SYMBOL %s %d %d %s" % (kind, x, y, orient))
+            out += ["WINDOW %s" % w for w in windows]
+            out.append("SYMATTR InstName %s" % name)
+            if value is not None:
+                out.append("SYMATTR Value %s" % value)
+            out += ["SYMATTR %s" % e for e in extra]
+        out += ["TEXT %d %d Left %d %s" % t for t in self.texts]
+        out += ["LINE Normal %d %d %d %d" % ln for ln in self.lines]   # drawing last, as LTspice saves it
+        return "\r\n".join(out) + "\r\n"
+
+
+# Sheet layout, in LTspice units (16 = one grid step). Primaries sit in the
+# left column and secondaries in the right, each winding on its own row, and
+# the right column is the mirror image of the left. The upright parts keep
+# the label positions LTspice gives them, so the spacing leaves room for a
+# ten-character value beside each one.
+_LT = dict(x0=160, rail=96, row=272, tap=48, cself=128, r=288, leak=480,
+           wind=672, gap=352, bridge=112, pair=320)
+# Labels of a part turned R90: name centred above, value centred below, each
+# 20 units off the axis (LTspice itself writes them 16 off, touching the body).
+_LT_H_RES = ("0 -4 56 VBottom 2", "3 36 56 VTop 2")
+_LT_H_IND = ("0 -4 56 VBottom 2", "3 36 56 VTop 2")
+_LT_H_CAP = ("0 -4 32 VBottom 2", "3 36 32 VTop 2")
+
+
+def _ltspice_rows(model: dict) -> tuple:
+    """(left column, right column): primaries left, secondaries right. A part
+    with no secondary keeps a single left column."""
+    left = [w for w in model["windings"] if w["role"] == "primary"]
+    right = [w for w in model["windings"] if w["role"] != "primary"]
+    if not left:
+        left, right = right[:1], right[1:]
+    return left, right
+
+
+def _ltspice_coupling_text(k: dict) -> str:
+    return "%s %s %s" % (k["name"], " ".join(k["inductors"]),
+                         "1" if k["k"] == 1.0 else "%.12g" % k["k"])
+
+
+def _ltspice_model_sheet(model: dict, title: str, subtitle: str, notes: list) -> _LtSheet:
+    g = _LT
+    sheet = _LtSheet()
+    left, right = _ltspice_rows(model)
+    rows = max(len(left), len(right))
+    coupled = len(model["windings"]) > 1
+    # without leakage inductors the winding moves in to where they would sit
+    x_wind = g["wind"] if any(w["L_leak_H"] for w in model["windings"]) else g["leak"]
+    x_far = g["x0"] + 2 * x_wind + g["gap"]         # mirror: x -> x_far - x
+    x_core = g["x0"] + x_wind + g["gap"] // 2
+    x_text = g["x0"] - 96
+    # The capacitors between windings form a labelled group below the
+    # windings: one row for each pair of windings in the network form, four
+    # to a row in the lumped form. Only the lumped form of a single row with
+    # a winding on each side draws its one pair capacitor as a bridge over
+    # the core.
+    lumped = model["capacitance"] == "lumped"
+    bridged = lumped and rows == 1 and bool(right) and len(model["pairs"]) == 1
+    y0 = 304 if bridged else 192
+
+    def cell(w, row, mirrored):
+        m = (lambda x: x_far - x) if mirrored else (lambda x: g["x0"] + x)
+        turn = "M0" if mirrored else "R0"
+        hi = lambda x: max(m(x), m(x + 80))         # pin A end of a part turned R90
+        yt = y0 + row * g["row"]
+        yb = yt + g["rail"]
+        n = w["name"]
+        # IN rail from the terminal to the resistor; every stop ends a wire
+        stops = [0] + ([g["tap"]] if bridged else []) + [g["cself"], g["r"]]
+        sheet.wire(*[(m(x), yt) for x in stops])
+        sheet.flag(m(0), yt, n + "_IN", port=True)
+        sheet.flag(m(0), yb, n + "_OUT", port=True)
+        # series resistance, then the leakage inductor (when there is one)
+        sheet.part("res", "R90", (hi(g["r"]), yt), "R_" + n,
+                   ltspice_number(w["R_dc_ohm"]), windows=_LT_H_RES)
+        if w["L_leak_H"]:
+            sheet.wire((m(g["r"] + 80), yt), (m(g["leak"]), yt))
+            sheet.part("ind", "R90", (hi(g["leak"]), yt), "Llk_" + n,
+                       ltspice_number(w["L_leak_H"]), extra=("SpiceLine Rser=0",),
+                       windows=_LT_H_IND)
+            sheet.wire((m(g["leak"] + 80), yt), (m(x_wind), yt))
+        else:
+            sheet.wire((m(g["r"] + 80), yt), (m(x_wind), yt))
+        # the winding itself, phase dot (pin A) on the IN rail
+        if coupled:
+            low = sheet.part("ind2", turn, (m(x_wind), yt), "L_" + n,
+                             ltspice_number(w["L_winding_H"]), extra=("Type ind",))
+        else:
+            low = sheet.part("ind", turn, (m(x_wind), yt), "L_" + n,
+                             ltspice_number(w["L_winding_H"]), extra=("SpiceLine Rser=0",))
+        # OUT rail, and the capacitor across the winding hung between the rails
+        sheet.wire(low, (m(x_wind), yb), (m(g["cself"]), yb), (m(0), yb))
+        if w["C_across_F"]:
+            top = (m(g["cself"]), yt + 16)
+            sheet.wire((m(g["cself"]), yt), top)
+            low = sheet.part("cap", turn, top, "C_" + n, ltspice_number(w["C_across_F"]))
+            sheet.wire(low, (m(g["cself"]), yb))
+
+    for row, w in enumerate(left):
+        cell(w, row, False)
+    for row, w in enumerate(right):
+        cell(w, row, True)
+    y_end = y0 + (rows - 1) * g["row"] + g["rail"]
+    for dx in (-8, 8):                               # the core
+        sheet.line(x_core + dx, y0 - 16, x_core + dx, y_end + 16)
+
+    y = y_end + 96
+    if bridged:
+        p = model["pairs"][0]
+        yy = y0 - g["bridge"]
+        xl, xr = g["x0"] + g["tap"], x_far - g["tap"]
+        sheet.wire((xl, y0), (xl, yy), (x_core - 32, yy))
+        sheet.part("cap", "R90", (x_core + 32, yy), p["name"],
+                   ltspice_number(p["C_F"]), windows=_LT_H_CAP)
+        sheet.wire((x_core + 32, yy), (xr, yy), (xr, y0))
+    elif model["pairs"]:
+        if lumped:
+            sheet.text(x_text, y, "Pair capacitances, lumped between the IN terminals", 2)
+            stub, pitch = 64, g["pair"]
+            spot = [(i % 4, i // 4) for i in range(len(model["pairs"]))]
+        else:
+            sheet.text(x_text, y, "Capacitances between the windings, one row for each pair", 2)
+            stub, pitch = 80, g["pair"] + 32             # room for the longer names
+            column = {("IN", "IN"): 0, ("IN", "OUT"): 1, ("OUT", "IN"): 2, ("OUT", "OUT"): 3}
+            seen = []
+            for p in model["pairs"]:
+                if (p["a"], p["b"]) not in seen:
+                    seen.append((p["a"], p["b"]))
+            spot = [(column[p["ends"]], seen.index((p["a"], p["b"]))) for p in model["pairs"]]
+        for (k, row), p in zip(spot, model["pairs"]):
+            cx = g["x0"] + k * pitch
+            cy = y + 80 + row * 112
+            sheet.flag(cx, cy, p["a"] + "_" + p["ends"][0])
+            sheet.wire((cx, cy), (cx + stub, cy))
+            sheet.part("cap", "R90", (cx + stub + 64, cy), p["name"],
+                       ltspice_number(p["C_F"]), windows=_LT_H_CAP)
+            sheet.wire((cx + stub + 64, cy), (cx + 2 * stub + 64, cy))
+            sheet.flag(cx + 2 * stub + 64, cy, p["b"] + "_" + p["ends"][1])
+        y += 80 + max(row for _, row in spot) * 112 + 96
+
+    for k in model["couplings"]:
+        sheet.text(x_text, y, _ltspice_coupling_text(k), 2, directive=True)
+        y += 32
+    if model["couplings"]:
+        y += 16
+    for ln in notes:
+        for row in textwrap.wrap(ln, 140):           # long notes run on to a second line
+            sheet.text(x_text, y, row, 1)
+            y += 24
+    sheet.text(x_text, 48, title, 4)
+    sheet.text(x_text, 96, subtitle, 2)
+    return sheet
+
+
+# One loop of a drawn coil: a half circle of radius 16 from (0, 0) down to
+# (0, 32), in twelve straight segments. Arcs are avoided because their sweep
+# direction is not the same in the symbol and schematic formats.
+_LT_LOOP = ((0, 0), (5, 1), (8, 2), (12, 5), (14, 8), (15, 11), (16, 16),
+            (15, 21), (14, 24), (12, 27), (8, 30), (5, 31), (0, 32))
+
+
+def _ltspice_symbol_layout(model: dict) -> dict:
+    """Pin positions of the symbol, shared by the symbol and the test bench.
+    Windings stand in two columns around the core, primaries on the left;
+    a single winding is drawn in line, IN pin above and OUT pin below."""
+    left, right = _ltspice_rows(model)
+    span, pitch, x_pin = 96, 160, 96
+    pins = {}
+    if len(model["windings"]) == 1:
+        n = model["windings"][0]["name"]
+        pins[n + "_IN"], pins[n + "_OUT"] = (0, -64), (0, 64)
+        return {"inline": True, "pins": pins, "left": left, "right": right,
+                "top": -64, "bottom": 64, "span": span, "pitch": pitch}
+    rows = max(len(left), len(right))
+    top = -(((rows - 1) * pitch + span) // 2 // 16 * 16)
+    for column, x in ((left, -x_pin), (right, x_pin)):
+        for row, w in enumerate(column):
+            pins[w["name"] + "_IN"] = (x, top + row * pitch)
+            pins[w["name"] + "_OUT"] = (x, top + row * pitch + span)
+    return {"inline": False, "pins": pins, "left": left, "right": right,
+            "top": top, "bottom": top + (rows - 1) * pitch + span,
+            "span": span, "pitch": pitch}
+
+
+def _ltspice_symbol(model: dict, name: str) -> str:
+    """The part as a schematic symbol: coils with their phase dots on either
+    side of a core, winding names and turns beside them. The dot is the IN
+    terminal. LTspice finds <name>.asc beside the symbol and uses it as the
+    circuit inside."""
+    lay = _ltspice_symbol_layout(model)
+    out = ["Version 4", "SymbolType BLOCK"]
+    seg = lambda a, b: "LINE Normal %d %d %d %d" % (a[0], a[1], b[0], b[1])
+    dot = lambda x, y: "CIRCLE Normal %d %d %d %d" % (x - 4, y - 4, x + 4, y + 4)
+
+    def coil(x, y, toward):                           # three loops down from (x, y)
+        pts = [(x + toward * px, y + 32 * k + py) for k in range(3) for px, py in _LT_LOOP]
+        return [seg(a, b) for a, b in zip(pts[:-1], pts[1:]) if a != b]
+
+    if lay["inline"]:
+        w = model["windings"][0]
+        out += coil(0, -48, 1)
+        out += [seg((0, -64), (0, -48)), seg((0, 48), (0, 64))]
+        out.append(dot(-12, -52))
+        out += [seg((x, -56), (x, 56)) for x in (30, 42)]
+        out.append("TEXT 60 8 Left 2 %s" % name)
+        out.append("TEXT 60 36 Left 1 %dT" % w["turns"])
+        out.append("WINDOW 0 60 -24 Left 2")
+    else:
+        for column, sign in ((lay["left"], -1), (lay["right"], 1)):
+            for row, w in enumerate(column):
+                y = lay["top"] + row * lay["pitch"]
+                xa, xp = sign * 36, sign * 96         # coil axis, pins
+                out += coil(xa, y, -sign)             # loops face the core
+                out += [seg((xp, y), (xa, y)),
+                        seg((xp, y + lay["span"]), (xa, y + lay["span"]))]
+                out.append(dot(xa + sign * 12, y - 12))
+        y_a, y_b = lay["top"] - 8, lay["bottom"] + 8
+        out += [seg((x, y_a), (x, y_b)) for x in (-6, 6)]
+        for column, sign in ((lay["left"], -1), (lay["right"], 1)):
+            for row, w in enumerate(column):
+                y = lay["top"] + row * lay["pitch"]
+                out.append("TEXT %d %d Center 2 %s" % (sign * 68, y + 38, w["name"]))
+                out.append("TEXT %d %d Center 1 %dT" % (sign * 68, y + 64, w["turns"]))
+        out.append("TEXT 0 %d Top 2 %s" % (y_b + 12, name))
+        out.append("WINDOW 0 0 %d Bottom 2" % (y_a - 12))
+    order = 1
+    for w in model["windings"]:
+        for end in ("_IN", "_OUT"):
+            out += ["PIN %d %d NONE 0" % lay["pins"][w["name"] + end],
+                    "PINATTR PinName %s%s" % (w["name"], end),
+                    "PINATTR SpiceOrder %d" % order]
+            order += 1
+    return "\r\n".join(out) + "\r\n"
+
+
+_LT_BENCH_STOP_HZ = 100e6        # upper end of the test bench sweep
+
+
+def _ltspice_charges(expect: dict) -> dict:
+    """'163.376 pC' for each listed winding: the charge pushed into it per
+    volt across the first, as a magnitude."""
+    return {n: _ltspice_quantity(abs(q), "C") for n, q in expect["Q_grounded_C"].items()}
+
+
+def _ltspice_two_leakage_levels(expect: dict) -> bool:
+    """Several shorted windings: is the inductance while they share the
+    current by resistance visibly above the high-frequency value?"""
+    return expect.get("L_short_low_H", 0.0) > 1.01 * expect["L_short_H"]
+
+
+def _ltspice_bench(model: dict, name: str) -> _LtSheet:
+    """Test bench: the part, an AC source on the first winding and a load
+    across every other winding that steps between open and shorted. The
+    other windings float: each reaches ground only through RGND (1G), which
+    can be set to 1u to ground their OUT terminals instead."""
+    lay = _ltspice_symbol_layout(model)
+    sheet = _LtSheet()
+    bx, by = 640, 240 - lay["top"]
+    sheet.block(name, bx, by, "X1")
+    driven = model["windings"][0]["name"]
+    others = len(model["windings"]) > 1
+
+    def across(n, kind, inst, value, reach, label=False):
+        """A two-pin part across winding n, 'reach' out from the symbol. Its
+        label sits inside the loop it closes. The driven winding has its OUT
+        side grounded; any other reaches ground through Rgnd_<winding>."""
+        xi, yi = lay["pins"][n + "_IN"]
+        xo, yo = lay["pins"][n + "_OUT"]
+        xi, yi, xo, yo = bx + xi, by + yi, bx + xo, by + yo
+        s = 1 if xi > bx else -1
+        xs = xi + s * reach
+        if label:
+            xj = xi + s * 96
+            sheet.wire((xi, yi), (xj, yi), (xs, yi))
+            sheet.flag(xj, yi, n + "_IN")             # so V(<winding>_in) can be plotted
+        else:
+            sheet.wire((xi, yi), (xs, yi))
+        head = (xs, yi + (yo - yi - 80) // 32 * 16)
+        dx = {"voltage": 40, "res": 24}[kind] * -s    # label column, toward the symbol
+        just = "Left" if s < 0 else "Right"
+        ax = LTSPICE_PINS[kind][0][0]                 # pin column in the symbol's frame
+        windows = ("0 %d 40 %s 2" % (ax + dx, just), "3 %d 76 %s 2" % (ax + dx, just))
+        tail = sheet.part(kind, "R0", head, inst, value, windows=windows)
+        sheet.wire((xs, yi), head)
+        sheet.wire(tail, (xs, yo))
+        sheet.wire((xo, yo), (xs, yo))
+        if kind == "voltage":
+            sheet.flag(xs, yo, "0")
+        else:
+            near, far, ground = xs + s * 48, xs + s * 128, xs + s * 192
+            sheet.wire((xs, yo), (near, yo))
+            sheet.part("res", "R90", (max(near, far), yo), "Rgnd_" + n, "{RGND}", windows=_LT_H_RES)
+            sheet.wire((far, yo), (ground, yo), (ground, yo + 16))   # ground symbol clear of the labels
+            sheet.flag(ground, yo + 16, "0")
+
+    for w in model["windings"]:
+        if w["name"] == driven:
+            across(driven, "voltage", "V1", "AC 1", 240, label=True)
+        else:
+            across(w["name"], "res", "Rload_" + w["name"], "{RLOAD}", 176)
+
+    x_text = min(v for wire in sheet.wires for v in (wire[0], wire[2])) - 96
+    y = max(v for wire in sheet.wires for v in (wire[1], wire[3])) + 112
+    for directive in ((".ac dec 100 1 %s" % ltspice_number(_LT_BENCH_STOP_HZ),)
+                      + ((".step param RLOAD list 1G 1u", ".param RGND=1G") if others else ())):
+        sheet.text(x_text, y, directive, 2, directive=True)
+        y += 32
+    y += 16
+    expect = model["bench"]
+    ohm = lambda key: _ltspice_quantity(expect[key], "ohm")
+    henry = lambda key: _ltspice_quantity(expect[key], "H")
+    notes = ["Run it, then plot  -V(%s_in)/I(V1) : the impedance seen at %s. Set the left axis to "
+             "Logarithmic to read ohms." % (driven.lower(), driven)]
+    if others:
+        shorted = ("RLOAD = 1u, the other windings shorted: a plateau at %s, the DC resistance "
+                   "referred to %s, then " % (ohm("R_short_ohm"), driven))
+        if _ltspice_two_leakage_levels(expect):
+            shorted = [shorted + "the leakage inductance:",
+                       "from %s while the shorted windings share the current by their resistances, "
+                       "down to %s at the high end." % (henry("L_short_low_H"), henry("L_short_H"))]
+        else:
+            shorted = [shorted + "%s, the leakage inductance." % henry("L_short_H")]
+        notes += ["RLOAD = 1G, the other windings open: %s at the low end (R_%s), then %s, the self "
+                  "inductance of %s, up to the first resonance."
+                  % (ohm("R_open_ohm"), driven, henry("L_open_H"), driven)] + shorted + [
+                  "Below that plateau the magnetizing inductance shunts the reflected resistance "
+                  "and the curve falls toward R_%s." % driven]
+    else:
+        notes += ["%s at the low end (R_%s), then %s, the inductance%s"
+                  % (ohm("R_open_ohm"), driven, henry("L_open_H"),
+                     ", up to the resonance with C_%s." % driven if "f_res_Hz" in expect
+                     else ". The model holds no capacitance for this winding, so it shows no resonance.")]
+    farad = lambda key: _ltspice_quantity(expect[key], "F")
+    about = lambda key: "about %s%s" % (_ltspice_frequency(expect[key]),
+                                        ", beyond this sweep" if expect[key] > _LT_BENCH_STOP_HZ else "")
+    if others:
+        notes += ["The other windings float: each OUT terminal reaches ground only through "
+                  "RGND = 1G." + (" First resonance with them open: %s, from %s seen at %s."
+                                  % (about("f_res_Hz"), farad("C_open_F"), driven)
+                                  if "f_res_Hz" in expect else "")]
+        if "f_res_grounded_Hz" in expect:
+            same = "f_res_Hz" in expect and about("f_res_grounded_Hz") == about("f_res_Hz")
+            notes += ["With  .param RGND=1u  every OUT terminal is grounded and that resonance %s "
+                      "%s (%s seen at %s)."
+                      % ("stays at" if same else "sits at", about("f_res_grounded_Hz"),
+                         farad("C_grounded_F"), driven)]
+        if "Q_grounded_C" in expect:
+            pushed = _ltspice_charges(expect)
+            band = tuple(_ltspice_frequency(f) for f in expect["Q_band_Hz"])
+            if len(pushed) == 1:
+                (n, q), = pushed.items()
+                notes += ["Then  I(Rgnd_%s)/(2*pi*freq)  on the RLOAD = 1G trace reads the charge pushed "
+                          "into %s per volt across %s: %s, between %s and %s."
+                          % (n, n, driven, q, band[0], band[1])]
+            else:
+                notes += ["Then  I(Rgnd_<winding>)/(2*pi*freq)  on the RLOAD = 1G trace reads the charge "
+                          "pushed into that winding per volt across %s (%s), between %s and %s."
+                          % (driven, ", ".join("%s %s" % kv for kv in pushed.items()), band[0], band[1])]
+    elif "f_res_Hz" in expect:
+        notes += ["Resonance: %s." % about("f_res_Hz")]
+    for ln in notes:
+        sheet.text(x_text, y, ln, 1)
+        y += 24
+    sheet.text(x_text, 48, "%s test bench" % name, 4)
+    sheet.text(x_text, 96, "Small-signal impedance of %s%s." % (
+        driven, ", other windings open and then shorted" if others else ""), 2)
+    return sheet
+
+
+def ltspice_netlist(model: dict, name: str) -> str:
+    """The same network as a subcircuit. Node order: IN, OUT of each winding."""
+    ports = [w["name"] + end for w in model["windings"] for end in ("_IN", "_OUT")]
+    out = ["* %s - equivalent circuit written by planar_magnetics_toolkit v%s" % (name, __version__),
+           "* Same elements as %s.asc. Dot = first node of each L_ winding inductor." % name,
+           ".subckt %s %s" % (name, " ".join(ports))]
+    for w in model["windings"]:
+        n = w["name"]
+        a, b = "N_%s_1" % n, "N_%s_2" % n
+        out.append("R_%s %s_IN %s %s" % (n, n, a, ltspice_number(w["R_dc_ohm"])))
+        if w["L_leak_H"]:
+            out.append("Llk_%s %s %s %s Rser=0" % (n, a, b, ltspice_number(w["L_leak_H"])))
+        else:
+            b = a
+        alone = "" if model["couplings"] else " Rser=0"
+        out.append("L_%s %s %s_OUT %s%s" % (n, b, n, ltspice_number(w["L_winding_H"]), alone))
+        if w["C_across_F"]:
+            out.append("C_%s %s_IN %s_OUT %s" % (n, n, n, ltspice_number(w["C_across_F"])))
+    for p in model["pairs"]:
+        out.append("%s %s_%s %s_%s %s" % (p["name"], p["a"], p["ends"][0], p["b"], p["ends"][1],
+                                          ltspice_number(p["C_F"])))
+    out += [_ltspice_coupling_text(k) for k in model["couplings"]]
+    out.append(".ends %s" % name)
+    return "\r\n".join(out) + "\r\n"
+
+
+def export_ltspice(folder: str, d: Derived, plan: WindingPlan, stack: Stackup,
+                   core: CoreDims = None, mat: dict = None,
+                   material_grade: str = None, gap_mm: float = 0.0,
+                   t_adh_um: float = 0.0, temp_C: float = 25.0,
+                   name: str = None, leakage: str = "inductors",
+                   core_name: str = None, capacitance: str = "network") -> dict:
+    """Write an LTspice folder for this design and return what was written.
+
+    <folder>/<name>.asc      the equivalent circuit, drawn out; also the
+                             circuit inside the symbol
+    <folder>/<name>.asy      the part as a schematic symbol, for use in a
+                             converter schematic
+    <folder>/<name>_tb.asc   test bench: impedance of the first winding
+                             with the others open, then shorted
+    <folder>/<name>.cir      the same network as a .subckt netlist
+    <folder>/README.txt      element table and conventions
+
+    See ltspice_model() for the circuit and what it leaves out.
+    """
+    folder = os.fspath(folder)
+    name = ltspice_name(name or os.path.basename(os.path.normpath(folder)))
+    if name.lower() in LTSPICE_PINS:             # <name>.asy would shadow the stock symbol
+        raise ValueError("LTspice export: '%s' is the name of a stock LTspice symbol. "
+                         "Choose another part name." % name)
+    model = ltspice_model(d, plan, stack, core=core, mat=mat, gap_mm=gap_mm,
+                          t_adh_um=t_adh_um, temp_C=temp_C, leakage=leakage,
+                          capacitance=capacitance)
+    ws = model["windings"]
+    network = model["capacitance"] == "network"
+    first = ws[0]["name"]
+    several = len(ws) > 1
+    spec = ", ".join("%s %dT x %d sheet%s" % (w["name"], w["turns"], w["parallel"],
+                                             "" if w["parallel"] == 1 else "s") for w in ws)
+    core_label = core_name or getattr(core, "name", None) or "core"
+    subtitle = "Planar %s on %s%s: %s." % (
+        plan.kind, core_label, ", " + material_grade if material_grade else "", spec)
+    design = ["A_L %.6g nH/turn^2 with a center-post gap of %g mm and a %g um bondline."
+              % (model["A_L_nH"], gap_mm, t_adh_um),
+              "Resistance at %g C, link vias included." % temp_C]
+    rules = []
+    if model["form"] == "inductors" and several:
+        rules.append("Each L_ winding inductor is turns^2 x A_L and they are all coupled at K = 1, "
+                     "so L_%s is the magnetizing inductance seen from %s." % (first, first))
+        rules.append("Each Llk_ inductor is the leakage inductance of its winding.")
+    elif several:
+        rules.append("Each L_ inductor is the self inductance of its winding. Leakage is carried "
+                     "by the K factors.")
+        if model["negative_star"] and model["requested_form"] == "inductors":
+            rules.append("Separate leakage inductors were asked for, but the leakage star of this "
+                         "stack has a negative leg (%s), so the K factors are used instead."
+                         % ", ".join(model["negative_star"]))
+    if network and model["pairs"]:
+        rules.append("The capacitors are one network: C_<winding> across each winding and, for two "
+                     "windings that face each other, C_<a>i_<b>i, C_<a>i_<b>o, C_<a>o_<b>i and "
+                     "C_<a>o_<b>o between their IN (i) and OUT (o) terminals.")
+        rules.append("Together they hold the field energy of the stack with the voltage rising "
+                     "linearly along every winding, so the charge that passes between windings "
+                     "follows both winding voltages. A single value can be negative.")
+    elif model["pairs"] or any(w["C_across_F"] for w in ws):
+        rules.append("Each C_ capacitor across a winding is its self capacitance." + (
+            " C_<a>_<b> is the capacitance between two windings, lumped between their IN terminals."
+            if model["pairs"] else ""))
+    else:                                       # one turn: no copper at another potential to face
+        rules.append("No capacitor is drawn: the model holds no capacitance for this winding.")
+    rules.append("No core loss, no AC resistance, no dielectric loss, no saturation.")
+    damping = ("With no AC resistance and no core loss the parasitic resonances are almost undamped: "
+               "a transient run rings longer at them than the hardware does.")
+    rules.append("The phase dot is the IN terminal. Written by planar_magnetics_toolkit v%s."
+                 % __version__)
+
+    files = {name + ".asc": _ltspice_model_sheet(model, name, subtitle, design + rules).render(),
+             name + ".asy": _ltspice_symbol(model, name),
+             name + "_tb.asc": _ltspice_bench(model, name).render(),
+             name + ".cir": ltspice_netlist(model, name)}
+    fmt = _ltspice_quantity
+
+    def wrapped(lines):                         # README paragraphs, two-space indent
+        return [row for ln in lines for row in textwrap.wrap(
+            ln, 90, initial_indent="  ", subsequent_indent="  ")]
+    readme = ["%s - LTspice export from Planar Magnetics Studio %s" % (name, __version__), "",
+              "Open %s_tb.asc in LTspice and run it. Keep the files of this folder together." % name,
+              "",
+              "  %-18s the equivalent circuit, drawn out" % (name + ".asc"),
+              "  %-18s the part as a schematic symbol (the dot is the IN terminal)" % (name + ".asy"),
+              "  %-18s test bench: impedance of %s%s" % (
+                  name + "_tb.asc", first, ", other windings open then shorted" if several else ""),
+              "  %-18s the same network as a .subckt netlist" % (name + ".cir"),
+              "",
+              "To use the part in a converter schematic, copy %s.asy and %s.asc next to that" % (name, name),
+              "schematic (or save the schematic in this folder) and place the symbol with F2.",
+              "", "Design"] + wrapped([subtitle] + design) + ["", "Elements"]
+    for w in ws:
+        n = w["name"]
+        readme.append("  R_%-10s %-14s DC resistance of %s at %g C" % (n, fmt(w["R_dc_ohm"], "ohm"), n, temp_C))
+        if w["L_leak_H"]:
+            readme.append("  Llk_%-8s %-14s leakage inductance of %s" % (n, fmt(w["L_leak_H"], "H"), n))
+        readme.append("  L_%-10s %-14s %s" % (n, fmt(w["L_winding_H"], "H"),
+                      "turns^2 x A_L, coupled at K = 1" if model["form"] == "inductors" and several
+                      else ("self inductance of " + n if several else "inductance")))
+        if w["C_across_F"]:
+            readme.append("  C_%-10s %-14s %s" % (n, fmt(w["C_across_F"], "F"),
+                          "across %s, part of the capacitor network" % n if network and several
+                          else "self capacitance of " + n))
+    for p in model["pairs"]:
+        ends = (p["a"] + "_" + p["ends"][0], p["b"] + "_" + p["ends"][1])
+        readme.append("  %-12s %-14s %s" % (p["name"], fmt(p["C_F"], "F"),
+                      "between %s and %s" % ends if network
+                      else "capacitance between %s and %s, at %s and %s" % ((p["a"], p["b"]) + ends)))
+    for k in model["couplings"]:
+        readme.append("  %-12s %-14s coupling of %s" % (k["name"], "1" if k["k"] == 1.0 else "%.12g" % k["k"],
+                                                     " ".join(k["inductors"])))
+    expect = model["bench"]
+    readme += ["", "Test bench, impedance seen at %s" % first,
+               "  %-34s %-14s then %s" % ("other windings open" if several else "low end, then slope",
+                                          fmt(expect["R_open_ohm"], "ohm"), fmt(expect["L_open_H"], "H"))]
+    if several:
+        readme.append("  %-34s %-14s then %s" % ("other windings shorted (plateau)",
+                                                 fmt(expect["R_short_ohm"], "ohm"),
+                                                 fmt(expect["L_short_H"], "H")))
+        if _ltspice_two_leakage_levels(expect):
+            readme.append("  %-34s %-14s shorted windings sharing the current by resistance; "
+                          "falls to the value above" % ("inductance just above the plateau",
+                                                        fmt(expect["L_short_low_H"], "H")))
+    about = lambda key: "about %s%s" % (_ltspice_frequency(expect[key]),
+                                        " (beyond the bench sweep)" if expect[key] > _LT_BENCH_STOP_HZ else "")
+    if "f_res_Hz" in expect:
+        readme.append("  %-34s %s, from %s seen at %s%s"
+                      % ("first resonance" + (", others open" if several else ""),
+                         about("f_res_Hz"), fmt(expect["C_open_F"], "F"),
+                         first, ", other windings floating" if several else ""))
+    elif not several:
+        readme.append("  %-34s none: the model holds no capacitance for this winding" % "resonance")
+    if "f_res_grounded_Hz" in expect:
+        readme.append("  %-34s %s, from %s, every OUT terminal grounded"
+                      % ("first resonance with RGND = 1u" if "f_res_Hz" not in expect
+                         else "the same with RGND = 1u", about("f_res_grounded_Hz"),
+                         fmt(expect["C_grounded_F"], "F")))
+    if "Q_grounded_C" in expect:
+        for n, q in _ltspice_charges(expect).items():
+            readme.append("  %-34s %s, read as I(Rgnd_%s)/(2*pi*freq) with RGND = 1u, others open, %s to %s"
+                          % ("charge into %s per volt on %s" % (n, first), q, n,
+                             _ltspice_frequency(expect["Q_band_Hz"][0]),
+                             _ltspice_frequency(expect["Q_band_Hz"][1])))
+    if several:
+        readme += ["", "Capacitance seen from outside, as the Winding capacitance window reports it"]
+        readme += ["  %-34s %s" % (w["name"] + ", other windings floating", fmt(w["C_self_F"], "F"))
+                   for w in ws]
+        readme += ["  %-34s %s" % ("%s to %s, each winding shorted" % pair, fmt(c, "F"))
+                   for pair, c in model["C_pair_F"].items()]
+        if model["C_iso_F"] > 0:
+            readme.append("  %-34s %s" % ("primary side to secondary side", fmt(model["C_iso_F"], "F")))
+    if network and model["pairs"]:
+        cap_limits = ("The capacitor network comes from the plates of neighbouring layers, with the "
+                      "voltage rising linearly along each winding. Capacitance to the core is not "
+                      "modelled, so a common-mode path through the core is not shown. The first "
+                      "resonance depends on what the other windings are tied to: the test bench "
+                      "lets them float, and grounds their OUT terminals with RGND = 1u.")
+    elif not several:
+        cap_limits = ("The self capacitance is the value the Winding capacitance window reports."
+                      if ws[0]["C_across_F"] else None)
+    else:
+        cap_limits = ("The self and pair capacitances are the values the Winding capacitance window "
+                      "reports, lumped at the terminals. How the charge between two windings divides "
+                      "along the turns is not modelled, so common-mode cancellation between layers "
+                      "is not shown, and the first resonance of the test bench depends on that "
+                      "lumping and on which terminals are grounded.")
+    readme += ["", "Conventions and limits"] + wrapped(rules + ([damping, cap_limits] if cap_limits else []) + [
+        "Every winding needs a DC path to ground in the host schematic. For an isolated winding a "
+        "large resistor from one terminal to ground is enough.",
+        "LTspice adds a hidden 1 mohm in series with an inductor that is not named in a K "
+        "statement, and a parallel damping resistance unless that is switched off under Tools > "
+        "Settings > Hacks (Control Panel > Hacks! in LTspice XVII). The inductors here that would "
+        "get the 1 mohm carry Rser=0."]) + [""]
+    files["README.txt"] = "\r\n".join(readme) + "\r\n"
+
+    if os.path.exists(folder) and not os.path.isdir(folder):
+        raise ValueError("LTspice export: '%s' exists and is not a folder" % folder)
+    os.makedirs(folder, exist_ok=True)
+    written = []
+    for fname, text in files.items():
+        path = os.path.join(folder, fname)
+        with open(path, "w", encoding="ascii", newline="") as fh:
+            fh.write(text)
+        written.append(path)
+    return {"folder": folder, "name": name, "files": written, "model": model}
+
 
 # ------------------------------------------------------------------------------
 # 5. MAIN

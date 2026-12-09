@@ -12,6 +12,20 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.8.0 LTspice export dialog: "Capacitance as" - energy network (the
+        default: one capacitor across each winding and four between every
+        two windings that face each other, from the field energy) or
+        lumped at the terminals (the v7.7 circuit). Shown for two or more
+        windings. The exported test bench lets the other windings float.
+        See the toolkit header.
+  v7.7.0 LTspice export. Design review, Export tab: a new "Circuit
+        simulation" group with "LTspice schematic". It asks for a part
+        name, the copper temperature and how to carry the leakage
+        inductance, then for a location, and writes a folder with the
+        equivalent circuit as an LTspice schematic, its symbol, a test
+        bench and a netlist (toolkit header). The export parameter dialog
+        accepts a text field and a caption for its accept button. Nothing
+        else changed.
   v7.6.1 The coil drawing paints the ferrite legs with their real corner
         radii. v7.6.0 painted them sharp, so a zoomed view showed the core
         crossing the radiused cut-out; the fit check and every other view
@@ -136,7 +150,7 @@ Run:  python planar_magnetics_studio.py
 ================================================================================
 """
 
-__version__ = "7.6.1"
+__version__ = "7.8.0"
 
 import json
 import math
@@ -169,6 +183,7 @@ from planar_magnetics_toolkit import (CoreDims, Margins, Winding, validate_cente
                                         export_maxwell_script,
                                         export_q3d_script,
                                         export_maxwell_eddy_script,
+                                        export_ltspice, ltspice_name,
                                         MAX_PRIMARIES, MAX_SECONDARIES,
                                         load_core_library,
                                         load_material_library,
@@ -2166,7 +2181,9 @@ class CoilApp(tk.Tk):
                                        ("DXF drawing", self.export_dxf_file))),
                                ("Ansys scripts", (("Maxwell", self.export_maxwell_file),
                                         ("Q3D Extractor", self.export_q3d_file),
-                                        ("Maxwell Eddy Current", self.export_eddy_file)))):
+                                        ("Maxwell Eddy Current", self.export_eddy_file))),
+                               ("Circuit simulation", (("LTspice schematic",
+                                                        self.export_ltspice_folder),))):
             ttk.Label(exports, text=label, style="Section.TLabel").pack(anchor="w", pady=(4, 6))
             for txt, cmd in actions:
                 ttk.Button(exports, text=txt, command=cmd).pack(fill="x", pady=2)
@@ -2199,8 +2216,67 @@ class CoilApp(tk.Tk):
         self.canvas3d.get_tk_widget().configure(background=palette["stage"])
         self.canvas3d.draw()
 
-    def _param_dialog(self, title: str, fields: list, note: str = None):
+    def _param_dialog(self, title: str, fields: list, note: str = None,
+                      accept_label: str = None):
+        if accept_label:
+            return ask_export(self, title, fields, note, accept_label=accept_label)
         return ask_export(self, title, fields, note)
+
+    def export_ltspice_folder(self):
+        """v7.7: the lumped equivalent circuit as an LTspice folder."""
+        plan = self.winding_plan
+        suggested = ltspice_name("%s_%s" % (self.core_var.get().split("/")[0],
+                                           "_".join("%dT" % w.turns for w in plan.windings)))
+        forms = {"separate inductors": "inductors", "coupling factors": "coupling"}
+        cap_forms = {"energy network": "network", "lumped at the terminals": "lumped"}
+        fields = [("name", "Part name", suggested, "text"),
+                  ("temp", "Copper temperature (°C)", "%g" % self.default_temp_C, None)]
+        if len(plan.windings) > 1:
+            fields.append(("leak", "Leakage inductance as", "separate inductors", list(forms)))
+            fields.append(("cap", "Capacitance as", "energy network", list(cap_forms)))
+        prm = self._param_dialog(
+            "LTspice export - parameters", fields,
+            note="Writes a folder with the equivalent circuit as an LTspice schematic, a "
+                 "symbol, a test bench and a netlist. Resistance, inductance and capacitance "
+                 "come from the same models as the analysis windows. No core loss, AC "
+                 "resistance or dielectric loss. Gap %.3f mm, bondline %g µm."
+                 % (self.gap_mm, self.t_adh_um),
+            accept_label="Choose location…")
+        if not prm:
+            return
+        name = ltspice_name(prm["name"])
+        where = filedialog.askdirectory(
+            title="Choose where to create the %s folder" % name, mustexist=True, parent=self)
+        if not where:
+            return
+        folder = os.path.normpath(os.path.join(where, name))
+        if os.path.isdir(folder) and os.listdir(folder) and not messagebox.askyesno(
+                "LTspice export", "%s already exists.\n\nReplace the LTspice files in it?"
+                % folder, parent=self):
+            return
+        core, _, d, _ = self.coil_state
+        try:
+            result = export_ltspice(
+                folder, d, plan, self.stackup, core=core, mat=self._current_mat(),
+                material_grade=self.core_material, gap_mm=self.gap_mm,
+                t_adh_um=self.t_adh_um, temp_C=float(prm["temp"]), name=name,
+                leakage=forms.get(prm.get("leak"), "inductors"),
+                capacitance=cap_forms.get(prm.get("cap"), "network"),
+                core_name=self.core_var.get())
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("LTspice export failed", str(exc), parent=self)
+            return
+        model = result["model"]
+        switched = ""
+        if model["requested_form"] == "inductors" and model["form"] == "coupling":
+            switched = ("\n\nThe leakage star of this stack has a negative leg (%s), so the "
+                        "leakage is carried by coupling factors instead of separate inductors."
+                        % ", ".join(model["negative_star"]))
+        messagebox.showinfo(
+            "LTspice folder exported",
+            "Wrote %d files to\n%s\n\nOpen %s_tb.asc in LTspice and run it. %s.asc is the "
+            "equivalent circuit and %s.asy is its symbol for your own schematics.%s"
+            % (len(result["files"]), folder, name, name, name, switched), parent=self)
 
     def export_eddy_file(self):
         primaries = self.winding_plan.of_role("primary")

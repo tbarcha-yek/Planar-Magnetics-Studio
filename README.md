@@ -1,8 +1,73 @@
-# Planar Magnetics Studio 7.6.1
+# Planar Magnetics Studio 7.8.0
 
-7.6.1 corrects one picture. The coil drawing in 7.6.0 painted the ferrite legs with sharp corners, so a zoomed view showed the core crossing the radiused board cut-out. Nothing touched: the fit check, the cut-out, the via check, the exploded view and the solver scripts already used the real corner radii. The drawing now paints the same outline they use, and the dotted plate envelope carries the outside corner radius. No calculated value, export or settings file changes from 7.6.0.
+7.8.0 gives the LTspice export an energy-based capacitor network. The capacitors now hold the field energy of the stack for any set of winding voltages, so the charge that passes from one winding to another is right whichever winding ends are held quiet. The 7.7.0 capacitors stay available as an option. The exported test bench now lets the other windings float, and reads that charge directly once they are grounded. No value shown in the app, no other export and no settings file changes from 7.7.0.
 
-Real core outline release. The ferrite and the board cut-out are drawn from every plan-view dimension the core datasheets list, including the leg opening and the corner radii. A routed cut-out corner therefore no longer needs extra slot height, and the Slots tab is gone.
+## LTspice export
+
+**Design review → Export → LTspice schematic** writes a folder with the equivalent circuit of the design drawn as a native LTspice schematic, a schematic symbol for the part, a test bench and a netlist. It was added in 7.7.0.
+
+The export asks for a part name, the copper temperature, how to carry the leakage inductance and which capacitor form to use, then for the place to create the folder. For a part named `PM_FWX_01` it writes
+
+| File | Contents |
+| --- | --- |
+| `PM_FWX_01.asc` | The equivalent circuit, drawn out and labelled |
+| `PM_FWX_01.asy` | The part as a schematic symbol: coils, phase dots, core, winding names and turns. LTspice uses the `.asc` beside it as the circuit inside |
+| `PM_FWX_01_tb.asc` | Test bench: small-signal impedance of the first winding with the other windings open, then shorted. The other windings float, and one parameter grounds them |
+| `PM_FWX_01.cir` | The same network as a `.subckt` netlist |
+| `README.txt` | Element table, the readings to expect on the bench, and conventions |
+
+Open the test bench in LTspice and run it. The resistance, inductance and first resonance it should show are written on the bench and in `README.txt`. To use the part in a converter schematic, copy the `.asy` and the `.asc` next to that schematic, press F2 and pick the schematic's own folder in the directory list of the component dialog.
+
+With three or more windings the shorted reading has two inductance values. Just above the resistance plateau the shorted windings still share the current by their resistances. At the high end their leakage inductances set the sharing and the inductance is lower. The bench notes give both when they differ by more than 1 %; 7.7.0 gave the high-end value alone.
+
+Each winding is drawn as IN, series resistor, leakage inductor, winding inductor, OUT.
+
+| Element | Value | Same number as |
+| --- | --- | --- |
+| `R_<winding>` | DC resistance at the chosen temperature, link vias included | **DC resistance** |
+| `L_<winding>` | turns² × A_L. All winding inductors are coupled at K = 1, so `L_P1` is the magnetizing inductance seen from P1 | **Inductance and coupling** |
+| `Llk_<winding>` | Leakage inductance of that winding | **Inductance and coupling** |
+| `C_<winding>` | Capacitor across the winding's terminals, one element of the capacitor network | see below |
+| `C_<a>i_<b>i`, `C_<a>i_<b>o`, `C_<a>o_<b>i`, `C_<a>o_<b>o` | Capacitors between the IN (i) and OUT (o) terminals of two windings that face each other | see below |
+
+The phase dot is the IN terminal of each winding. This form holds any number of windings, because the inductance matrix the app computes is one shared magnetizing path plus one leakage inductance per winding. When one winding sits between two others, its leakage value can come out negative. The export then writes each winding's self inductance and one coupling factor per pair, and says so in the schematic, in `README.txt` and in the closing message. **Leakage inductance as → coupling factors** selects that form for any design.
+
+### The capacitor network
+
+The potential of every winding is taken to rise linearly from its IN terminal to its OUT terminal: one turn's share per turn, and linearly around each turn starting at that layer's slit. That is the profile **Winding capacitance** already uses for the one winding it drives. With all windings carrying their voltages at once, the field energy between neighbouring layers is a quadratic form in the terminal voltages, and a quadratic form of that kind is exactly a network with one capacitor between every two terminals. For two windings it is the six-capacitor model: one capacitor across each winding and four between them.
+
+What this buys is the charge that passes between windings. It depends on both winding voltages and on which ends face each other, and a pair capacitance tied between two terminals cannot follow that. For an ER23 transformer of 5 turns against 2 turns × 3 sheets on eleven interleaved layers (2 oz copper, 5 mil polyimide, ungapped 3C95), the charge pushed into the secondary per volt across the primary is
+
+| Quiet ends | Network | 7.7.0 lumped form |
+| --- | ---: | ---: |
+| P1 OUT and S1 OUT, or both IN | 163 pC | 327 pC, or 0 pC |
+| P1 OUT and S1 IN, or the reverse | 381 pC | 545 pC, or 218 pC |
+
+The test bench shows the same thing. Its other windings float, each tied to ground through `RGND` = 1 GΩ, and `.param RGND=1u` grounds their OUT terminals instead. Grounded, the bench reads the first row of the table directly: `I(Rgnd_S1)/(2*pi*freq)` on the open-secondary trace is the charge pushed into S1 per volt across P1, 163 pC for the network and 327 pC for the lumped form. The bench notes give the figure and the frequency band where it reads true. A winding whose charge is only a small remainder of larger terms is left out of that note.
+
+The first resonance moves with it. With the secondary floating it is near 1.6 MHz in both forms (1.62 MHz for the network, 1.64 MHz lumped). With the secondary grounded it is 1.17 MHz for the network and 757 kHz for the lumped form, which puts 249 pF at the primary where the field energy gives 103 pF.
+
+Single values can be negative. In an interleaved stack the capacitor across each winding usually is, because most of the energy sits between the windings and depends on the difference of their voltages. The network as a whole always stores positive energy.
+
+Measured the way **Winding capacitance** defines its numbers, the network returns them: the self capacitance of a winding with the others floating, the pair capacitance with each winding shorted on itself, and the barrier capacitance. `README.txt` lists them beside the elements.
+
+**Capacitance as → lumped at the terminals** writes the 7.7.0 circuit instead: the self capacitance across each winding and each pair capacitance between the two IN terminals.
+
+### Limits
+
+The circuit has no core loss, no AC resistance, no dielectric loss and no saturation: the inductors are linear and the resistance is the DC value at every frequency. The parasitic resonances are therefore almost undamped, and a transient run rings longer at them than the hardware does.
+
+The capacitor network comes from the plates of neighbouring layers only, with a uniform capacitance around the turn and a voltage that follows the turn count. Capacitance to the core is not modelled, so a common-mode path through the core does not appear. The first resonance depends on what the other windings are tied to, so the bench gives it twice: with them floating, and with their OUT terminals grounded.
+
+LTspice adds a hidden 1 mΩ in series with any inductor that is not named in a K statement, and a parallel damping resistance unless that is switched off under **Tools → Settings → Hacks** (**Control Panel → Hacks!** in LTspice XVII). The inductors that would get the 1 mΩ carry `Rser=0`. Every winding needs a DC path to ground in the host schematic. For an isolated winding a large resistor from one terminal to ground is enough.
+
+The files were checked by reading the drawn schematics back with an independent reader and solving the resulting network. Resistance, inductance matrix and leakage agree with the analysis windows to the six digits written. The drawn capacitors reproduce the interface energy and the charge on each winding for arbitrary terminal voltages, and reduce to the reported self, pair and barrier values. The 7.7.0 export was opened and run in LTspice. The capacitor network of 7.8.0, with its negative values, has not been run in LTspice.
+
+## Earlier in 7.6
+
+7.6.1 corrected one picture. The coil drawing in 7.6.0 painted the ferrite legs with sharp corners, so a zoomed view showed the core crossing the radiused board cut-out. Nothing touched: the fit check, the cut-out, the via check, the exploded view and the solver scripts already used the real corner radii. The drawing now paints the same outline they use, and the dotted plate envelope carries the outside corner radius.
+
+7.6.0 was the real core outline release. The ferrite and the board cut-out are drawn from every plan-view dimension the core datasheets list, including the leg opening and the corner radii. A routed cut-out corner therefore no longer needs extra slot height, and the Slots tab is gone.
 
 ## What changed in 7.6.0
 
@@ -120,3 +185,5 @@ For scripts that import the toolkit:
 - `Margins(slot_height_mode=…)`, `Derived.slot_height_mode`, `Derived.slot_height_requested_mm` and `render_slot_axes()` are removed. `render_layer_check_fig()` no longer returns `slot_detail`.
 - `CoreDims` gains `c_nom`, `c_mmc`, `r_outer`, `r_tip`, `cutout_radius_rec`, `geometry_basis` and `manufacturer`. Its defaults are the real ER23 values. `Margins` gains `pcb2core_c` and `conformal_coated`. `Derived` gains `c_pcb` and `slot_radius_basis`, and `core_leg_mmc_mm` is a six-value tuple.
 - New helpers: `core_leg_frame()`, `core_outline_mmc()`, `cutout_corner_radius()`.
+- New in 7.7.0: `export_ltspice()` writes the LTspice folder and `ltspice_model()` returns its element values without writing anything.
+- New in 7.8.0: `winding_capacitance_network()` returns the capacitance matrix between the winding terminals. `export_ltspice()` and `ltspice_model()` take `capacitance="network"` (the default) or `"lumped"`. A script that relied on the 7.7.0 capacitors must pass `capacitance="lumped"`.

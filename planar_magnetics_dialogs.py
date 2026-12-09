@@ -144,8 +144,11 @@ def _scroll_body(parent):
     return content
 
 
-def ask_export(parent, title, fields, note=None):
-    """Validate in place so a correction preserves the other export inputs."""
+def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
+    """Validate in place so a correction preserves the other export inputs.
+
+    A field is (key, caption, default, choices): a list of choices gives a
+    drop-down, "text" a free-text entry, and None a number."""
     title = title.partition(" - parameters")[0]
     win = tk.Toplevel(parent)
     win.title(title)
@@ -169,7 +172,7 @@ def ask_export(parent, title, fields, note=None):
     for row, (key, caption, default, choices) in enumerate(fields, 1):
         _label(body, caption, 10, wraplength=255, justify="left").grid(
             row=row, column=0, sticky="w", padx=(16, 8), pady=4)
-        if choices:
+        if choices and choices != "text":
             entry = ttk.Combobox(body, values=choices, state="readonly", width=13)
             entry.set(default)
         else:
@@ -192,6 +195,13 @@ def ask_export(parent, title, fields, note=None):
         values = {key: field.get().strip() for key, field in entries.items()}
         numbers = {}
         for key, caption, default, choices in fields:
+            if choices == "text":
+                if not any(ch.isascii() and ch.isalnum() for ch in values[key]):
+                    error.configure(text=f"{caption}   ·   Enter a name with letters or digits")
+                    entries[key].focus_set()
+                    entries[key].selection_range(0, "end")
+                    return "break"
+                continue
             if choices:
                 continue
             if entries[key].instate(["disabled"]):
@@ -224,7 +234,7 @@ def ask_export(parent, title, fields, note=None):
         win.destroy()
         return "break"
 
-    ttk.Button(actions, text="Choose file…", style="Accent.TButton",
+    ttk.Button(actions, text=accept_label, style="Accent.TButton",
                command=accept).pack(side="right")
     ttk.Button(actions, text="Cancel", command=win.destroy).pack(side="right", padx=7)
     win.bind("<Return>", accept)
