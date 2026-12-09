@@ -251,6 +251,39 @@ def summarize_cap(res, plan, colors):
     return {"tiles": tiles, "badge": None}
 
 
+def _difference(a, b, space=" "):
+    """a against b in percent, signed, with a plain zero."""
+    change = round(100 * (a / b - 1), 1)
+    return ("0.0" if change == 0 else "%+.1f" % change) + space + "%"
+
+
+def summarize_q3d_layers(res, plan, colors):
+    fea, app = res["fea"], res["app"]
+
+    def beside(a, b):
+        return "toolkit %.1f pF" % b + ("" if not b else "  ·  " + _difference(a, b))
+
+    tiles = []
+    if "barrier" in fea["seen"]:
+        tiles.append(_kpi("P–S barrier, Q3D", "%.1f pF" % fea["seen"]["barrier"],
+                          beside(fea["seen"]["barrier"], app["seen"]["barrier"])))
+    pairs = [(f["C_pF"], a["C_pF"], f["layers"]) for f, a in
+             zip(fea["interfaces"], app["interfaces"]) if a["C_pF"]]
+    if pairs:
+        f, a, layers = max(pairs, key=lambda item: abs(item[0] / item[1] - 1))
+        tiles.append(_kpi("Largest layer difference", _difference(f, a),
+                          "L%d–L%d  ·  %.1f against %.1f pF" % (*layers, f, a)))
+    for w in plan.windings[:5 - len(tiles) - bool(fea["core"])]:
+        tiles.append(_kpi("%s self, Q3D" % w.name, "%.1f pF" % fea["seen"][w.name],
+                          beside(fea["seen"][w.name], app["seen"][w.name]),
+                          accent=colors[w.name]))
+    if fea["core"]:
+        tiles.append(_kpi("Layers to the core", "%.1f pF" % fea["core"]["total_pF"],
+                          "core left floating" if fea["core"]["treated_as"] == "floating"
+                          else "core taken as grounded"))
+    return {"tiles": tiles, "badge": None}
+
+
 def summarize_coupling(res, plan, colors):
     names = res["names"]
     tiles = [_kpi("%s inductance" % names[0], eng(res["L_p_H"], "H", 4),
@@ -762,6 +795,89 @@ def figure_cap(fig, res, plan, stack, colors, pal=LIGHT):
     bx.tick_params(axis="y", length=0)
     _note(fig, bx.set_xlabel("pF", fontsize=9.5, color=pal["muted"]), 9.5)
     _ticks(bx, 10, pal)
+    for label in bx.get_yticklabels():
+        label.set_color(pal["ink"])
+    _responsive(fig)
+    return fig
+
+
+def figure_q3d_layers(fig, res, colors, pal=LIGHT):
+    """A Q3D layer matrix beside the toolkit estimate: every adjacent copper
+    pair on the left, the capacitors between the winding terminals on the
+    right (dark = Q3D, light = toolkit in both)."""
+    _prep(fig, pal)
+    fea, app = res["fea"], res["app"]
+    faces = list(zip(fea["interfaces"], app["interfaces"]))
+    dark, pale = pal["navy"], _mix(pal["navy"], pal["bg"], 0.62)
+
+    _section(fig, 0.035, 0.925, "CAPACITANCE OF EACH ADJACENT COPPER PAIR", pal)
+    _txt(fig, 0.375, 0.925, "dark = Q3D     light = toolkit estimate", 9.5, pal["muted"],
+         va="center")
+    if faces:
+        n = len(faces)
+        small = n > 8
+        ax = fig.add_axes([0.085, 0.43, 0.50, 0.41])
+        top = max(max(f["C_pF"], a["C_pF"]) for f, a in faces)
+        for i, (f, a) in enumerate(faces):
+            ax.bar(i + 0.31, f["C_pF"], width=0.36, zorder=2, color=dark)
+            ax.bar(i + 0.69, a["C_pF"], width=0.36, zorder=2, color=pale)
+            if a["C_pF"]:
+                _txt(ax, i + 0.5, max(f["C_pF"], a["C_pF"]) + 0.025 * top,
+                     _difference(f["C_pF"], a["C_pF"], ""), 8.5 if small else 9.5,
+                     pal["ink"], "bold", ha="center", va="bottom")
+        ax.set_xlim(0, n)
+        ax.set_ylim(0, top * 1.16)
+        ax.set_xticks([])
+        ax.grid(True, axis="y", lw=0.5, color=pal["rule"])
+        _note(fig, ax.set_ylabel("pF", fontsize=10, color=pal["ink"]), 10)
+        _ticks(ax, 9.5, pal)
+        strip = _strip(fig, [0.085, 0.05, 0.50, 0.33], n,
+                       ("layers", "windings", "Q3D (pF)", "toolkit (pF)"), pal)
+        for i, (f, a) in enumerate(faces):
+            _txt(strip, i + 0.5, 3.5, "L%d–L%d" % f["layers"], 9 if small else 10, pal["ink"],
+                 "bold", ha="center", va="center")
+            for k, name in enumerate(f["pair"]):
+                strip.add_patch(Rectangle((i + 0.07 + 0.43 * k, 2.10), 0.43, 0.80,
+                                          fc=colors.get(name, pal["track"]), ec="none"))
+                _txt(strip, i + 0.285 + 0.43 * k, 2.5, name, 8 if small else 9, "white",
+                     "bold", ha="center", va="center")
+            _txt(strip, i + 0.5, 1.5, "%.1f" % f["C_pF"], 9 if small else 10, pal["ink"],
+                 "bold", ha="center", va="center")
+            _txt(strip, i + 0.5, 0.5, "%.1f" % a["C_pF"], 9 if small else 10, pal["muted"],
+                 ha="center", va="center")
+    else:
+        _txt(fig, 0.31, 0.5, "A single copper layer has no facing pair.", 11, pal["muted"],
+             ha="center", va="center")
+
+    # the terminal capacitors: the network the LTspice export draws
+    caps = list(zip(fea["capacitors"], app["capacitors"]))
+    shown = sorted(range(len(caps)), key=lambda k: -abs(caps[k][0]["pF"]))[:8]
+    rows = [caps[k] for k in sorted(shown)]
+    _section(fig, 0.665, 0.925, "CAPACITORS BETWEEN THE WINDING TERMINALS", pal,
+             "voltage rising around each turn" + (
+                 "" if len(rows) == len(caps) else
+                 "  ·  the %d largest of %d" % (len(rows), len(caps))))
+    bx = fig.add_axes([0.775, 0.10, 0.195, 0.70])
+    values = [v for f, a in rows for v in (f["pF"], a["pF"])] + [0.0]
+    low, high = min(values), max(values)
+    span = max(high - low, 1e-9)
+    for i, (f, a) in enumerate(rows):
+        for value, offset, color, size, weight, ink in (
+                (f["pF"], -0.19, dark, 9.5, "bold", pal["ink"]),
+                (a["pF"], 0.19, pale, 9, "normal", pal["muted"])):
+            bx.barh(i + offset, value, height=0.34, color=color, zorder=2)
+            away = 0.025 * span * (1 if value >= 0 else -1)
+            _txt(bx, value + away, i + offset, "%.1f" % value, size, ink, weight,
+                 va="center", ha="left" if value >= 0 else "right")
+    bx.axvline(0.0, lw=0.8, color=pal["muted"], zorder=3)
+    bx.set_yticks(range(len(rows)))
+    bx.set_yticklabels([f["name"] for f, _ in rows])
+    bx.set_ylim(max(len(rows), 4) - 0.4, -0.6)
+    bx.set_xlim(low - (0.30 * span if low < 0 else 0.0), high + 0.30 * span)
+    bx.spines["left"].set_visible(False)
+    bx.tick_params(axis="y", length=0)
+    _note(fig, bx.set_xlabel("pF", fontsize=9.5, color=pal["muted"]), 9.5)
+    _ticks(bx, 9.5, pal)
     for label in bx.get_yticklabels():
         label.set_color(pal["ink"])
     _responsive(fig)

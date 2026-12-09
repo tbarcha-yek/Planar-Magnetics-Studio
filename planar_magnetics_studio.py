@@ -12,6 +12,16 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.9.0 Q3D layer matrix. Design review, Export tab: the Q3D Extractor
+        dialog has a "Nets" choice - one per winding (as before) or one
+        per layer, which writes the capacitance-only build with every
+        copper layer as its own net and the toolkit's estimate of that
+        matrix beside the script. A new button, "Read Q3D layer matrix",
+        reads the matrix Q3D exports from that solve and opens a window
+        that sets it beside the toolkit's estimate: every adjacent copper
+        pair, the capacitors between the winding terminals (the LTspice
+        network) and the values seen from outside. Nothing else changed.
+        See the toolkit header.
   v7.8.0 LTspice export dialog: "Capacitance as" - energy network (the
         default: one capacitor across each winding and four between every
         two windings that face each other, from the field energy) or
@@ -150,7 +160,7 @@ Run:  python planar_magnetics_studio.py
 ================================================================================
 """
 
-__version__ = "7.8.0"
+__version__ = "7.9.0"
 
 import json
 import math
@@ -184,6 +194,8 @@ from planar_magnetics_toolkit import (CoreDims, Margins, Winding, validate_cente
                                         export_q3d_script,
                                         export_maxwell_eddy_script,
                                         export_ltspice, ltspice_name,
+                                        reduce_q3d_layer_matrix,
+                                        render_q3d_layer_fig,
                                         MAX_PRIMARIES, MAX_SECONDARIES,
                                         load_core_library,
                                         load_material_library,
@@ -267,6 +279,7 @@ def _core_outline_note(name):
             + (" Check assumed values on the supplier drawing." if check else "")), check
 
 
+Q3D_NETS = ("one per winding", "one per layer")     # v7.9: the Q3D export's net choice
 GLOBAL_CUTOUT_MARGIN = 0.15      # mm, diametral; the default for every pcb2core_* value
 COATED_SPACING = 0.3             # mm: IPC-2221 Table 6-1 column A5, 31-50 V
 UNCOATED_SPACING = 0.6           # mm: column B2 (uncoated external), 31-50 V
@@ -2181,6 +2194,7 @@ class CoilApp(tk.Tk):
                                        ("DXF drawing", self.export_dxf_file))),
                                ("Ansys scripts", (("Maxwell", self.export_maxwell_file),
                                         ("Q3D Extractor", self.export_q3d_file),
+                                        ("Read Q3D layer matrix", self.show_q3d_layers),
                                         ("Maxwell Eddy Current", self.export_eddy_file))),
                                ("Circuit simulation", (("LTspice schematic",
                                                         self.export_ltspice_folder),))):
@@ -2354,12 +2368,17 @@ class CoilApp(tk.Tk):
              ("dec", "Outline sampling step (1–8)", "4", None),
              ("inc", "Include core", "yes", ["yes", "no"]),
              ("sigma", "Core conductivity (S/m, 0 = insulating)", "0",
-              None)],
+              None),
+             ("nets", "Nets", Q3D_NETS[0], list(Q3D_NETS))],
             note="gap %.3f mm, adhesive %g um and PCB placement come "
-                 "from the earlier screens."
+                 "from the earlier screens. One net per layer writes the "
+                 "capacitance-only build: every copper layer is its own net, "
+                 "the via barrels are cut between layers and the core is a "
+                 "conductor. Its matrix is read back with Read Q3D layer matrix."
                  % (self.gap_mm, self.t_adh_um))
         if not prm:
             return
+        by_layer = prm["nets"] == Q3D_NETS[1]
         try:
             f_khz = float(prm["f"]); margin = float(prm["margin"])
             dec = int(prm["dec"]); sigma = float(prm["sigma"])
@@ -2388,9 +2407,27 @@ class CoilApp(tk.Tk):
                               material_grade=self.core_material,
                               core_conductivity_S_m=sigma,
                               temp_C=tC,
-                              pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
+                              pcb_bottom_clearance_mm=self.pcb_c_bot_mm,
+                              **({"layers_as_nets": True} if by_layer else {}))
         except (ValueError, OSError) as exc:
             messagebox.showerror("Q3D export failed", str(exc)); return
+        if by_layer:
+            layers = sum(name != BLANK_LAYER for name in self.stackup.layer_windings)
+            # the halves meet at the outer legs unless a bondline holds them apart
+            halves = 0 if prm["inc"] != "yes" else 2 if self.t_adh_um > 0 else 1
+            core_note = {0: "", 1: ", plus one for the core (its halves touch)",
+                         2: ", plus CORE_TOP and CORE_BOT (the bondline separates them)"}[halves]
+            messagebox.showinfo(
+                "Q3D script exported",
+                f"Wrote {path}\nToolkit estimate of the same matrix: "
+                + os.path.splitext(path)[0] + "_expected_layer_matrix.txt\n\n"
+                "Run the script in AEDT using Tools → Run Script. The net list should show "
+                f"{layers + halves} nets: one for each of the {layers} copper layers"
+                + core_note + ". Fewer copper nets means two layers still touch. Solve, "
+                "then export the capacitance matrix from Results → Solution Data → Matrix → "
+                "Export Matrix and open it with Read Q3D layer matrix on this tab.",
+                parent=self)
+            return
         report = "\nThis export has no companion matrix reference."
         if len(self.winding_plan.windings) >= 2 and self._current_mat() is not None:
             report = "\nAnalytic reference: " + os.path.splitext(path)[0] + "_expected_matrices.txt"
@@ -2657,6 +2694,44 @@ class CoilApp(tk.Tk):
             "op", "Operating point", fields, render,
             lambda fig, result, p, _report: visuals.figure_op(fig, result, plan, colors),
             lambda result, p: visuals.summarize_op(result, plan, colors))
+
+    def show_q3d_layers(self):
+        """v7.9: a Q3D one-net-per-layer capacitance matrix, reduced to the
+        winding terminals and set beside the toolkit's own estimate."""
+        units = ["as the file says", "pF", "fF", "nF", "F"]
+        cores = {"left floating": "floating", "grounded": "grounded"}
+        prm = self._param_dialog(
+            "Read Q3D layer matrix - parameters",
+            [("core", "Core nets", "left floating", list(cores)),
+             ("unit", "Values in", units[0], units)],
+            note="Reads the capacitance matrix of a Q3D solve with one net per copper "
+                 "layer (Q3D Extractor export, Nets: one per layer) and reduces it to the "
+                 "capacitors between the winding terminals, beside the toolkit's own "
+                 "estimate. In Q3D: Results → Solution Data → Matrix → Export Matrix. "
+                 "The matrix must come from this design.",
+            accept_label="Choose matrix file…")
+        if not prm:
+            return
+        path = filedialog.askopenfilename(
+            title="Choose the capacitance matrix exported from Q3D",
+            filetypes=[("Matrix export", "*.txt *.csv *.tab *.dat"), ("All files", "*.*")],
+            parent=self)
+        if not path:
+            return
+        _, _, d, _ = self.coil_state
+        plan, stack = self.winding_plan, self.stackup
+        colors = winding_colors(plan)
+        try:
+            result = reduce_q3d_layer_matrix(
+                path, d, plan, stack, core=cores[prm["core"]],
+                unit=None if prm["unit"] == units[0] else prm["unit"])
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Q3D layer matrix", str(exc), parent=self); return
+        return self._analysis_window(
+            "q3d", "Q3D layer matrix", [],
+            lambda fig, _p: render_q3d_layer_fig(fig, result),
+            lambda fig, shown, _p, _report: visuals.figure_q3d_layers(fig, shown, colors),
+            lambda shown, _p: visuals.summarize_q3d_layers(shown, plan, colors))
 
     def show_via_check(self):
         _, _, d, _ = self.coil_state

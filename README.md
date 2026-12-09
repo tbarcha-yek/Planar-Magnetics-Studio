@@ -1,8 +1,36 @@
-# Planar Magnetics Studio 7.8.0
+# Planar Magnetics Studio 7.9.0
 
-7.8.0 gives the LTspice export an energy-based capacitor network. The capacitors now hold the field energy of the stack for any set of winding voltages, so the charge that passes from one winding to another is right whichever winding ends are held quiet. The 7.7.0 capacitors stay available as an option. The exported test bench now lets the other windings float, and reads that charge directly once they are grounded. No value shown in the app, no other export and no settings file changes from 7.7.0.
+7.9.0 adds a way to check the winding capacitances against Ansys Q3D. The Q3D export can now build the model with one net per copper layer, and the app reads the capacitance matrix Q3D exports from that solve and reduces it to the capacitors between the winding terminals, the same network the LTspice export draws. The result is shown beside the app's own estimate. No value shown elsewhere in the app, no other export and no settings file changes from 7.8.0.
+
+## Q3D layer matrix
+
+A field solver holds each net at one potential. With one net per winding, its capacitance matrix gives the capacitance between windings and nothing about the voltage along a winding, so it cannot confirm the capacitor across a winding or how the capacitance between two windings splits over their four terminals. With one net per copper layer it gives the capacitance between every two layers, to the core and to ground, and those do reduce to the terminal capacitors.
+
+1. **Design review → Export → Q3D Extractor**, with **Nets** set to **one per layer**. The script builds every copper layer as its own conductor, named like its turn (`P1_t1_L02`). Each via barrel is cut between the layers it joins and each piece is joined to its layer. The core halves are a conductor. There are no sources or sinks and the setup solves capacitance only. Beside the script it writes `<name>_expected_layer_matrix.txt`: the app's estimate of the matrix, in the layout of a Q3D matrix export.
+2. Run the script in AEDT. After **AutoIdentifyNets** the net list must show one net per copper layer plus the core: 13 nets for an eleven-layer board whose core halves are separated by a bondline, 12 when they touch. Fewer copper nets means two layers still touch, and more means a piece of barrel or a pin did not join its layer. Leave the core a signal net. Add a chassis plate as a ground net if the winding-to-chassis terms matter.
+3. Solve, then export the capacitance matrix: **Results → Solution Data → Matrix → Export Matrix**.
+4. **Design review → Export → Read Q3D layer matrix**. Choose how to treat the core nets (left floating, or grounded) and the file.
+
+The window shows every adjacent copper pair from Q3D beside the app's estimate, the capacitors between the winding terminals, the barrier, pair and self capacitance, and the terms the app's estimate leaves out: coupling between layers that are not neighbours, to the core and to the reference.
+
+The terminal capacitors are given twice.
+
+| Reduction | What it assumes | Use |
+| --- | --- | --- |
+| Voltage rising around each turn | Each layer's capacitances are spread evenly around the turn and the voltage rises evenly from the slit | Compares value for value with the LTspice network, and can stand in for it |
+| Every layer at its mean voltage | Nothing beyond the matrix | The part of the result that is Q3D's alone |
+
+The two agree on every charge that passes between windings. They differ in the energy held inside a winding. For the ER23 part used below (5 turns against 2 turns × 3 sheets, eleven layers) the app's own layer matrix gives 134.0 and 138.3 pF between the winding terminals with the voltage rising around the turn, and 136.1 pF for all four with layer means. The self capacitance of the primary is 45.4 and 43.6 pF.
+
+A core net is removed by requiring that it carries no net charge, which is what a floating core does. Choosing **grounded** makes it part of the reference instead. A net named `CHASSIS` or `GND` is the reference.
+
+The reader takes the full Q3D export or just its table under any title line, with cells separated by tabs, commas or spaces, in the Maxwell form or the SPICE form. It takes the unit from the `C Units:` line. When the file states none it assumes pF, or farads when the numbers are plainly farads. If that puts the layers more than ten times off the app's own estimate, it takes the unit that fits instead. Either way the window says in red that the unit was not stated.
+
+Two limits. The reduction still assumes an even voltage rise around each turn, so what a slit, a tab or a via does to that profile is not in it, and a predicted cancellation between two windings is not confirmed by this check alone. And nothing here was run in Q3D: the script was replayed against a stand-in for the AEDT scripting interface, and the reader was checked on files laid out like Q3D exports. A file without a square table that has the net names across the top and down the side is refused, with a message that says what was not found.
 
 ## LTspice export
+
+7.8.0 gave the LTspice export an energy-based capacitor network. The capacitors hold the field energy of the stack for any set of winding voltages, so the charge that passes from one winding to another is right whichever winding ends are held quiet. The 7.7.0 capacitors stay available as an option. The exported test bench lets the other windings float, and reads that charge directly once they are grounded.
 
 **Design review → Export → LTspice schematic** writes a folder with the equivalent circuit of the design drawn as a native LTspice schematic, a schematic symbol for the part, a test bench and a netlist. It was added in 7.7.0.
 
@@ -166,6 +194,8 @@ A version 2 design with an R0.50 corner reopens with a 12.900 mm cut-out instead
 
 KiCad and DXF write the cut-out as lines and circular arcs. The Maxwell, Q3D and Maxwell Eddy scripts cut the board with the same contour and build each outer leg and plate as a swept profile of the nominal ferrite outline. The Allegro SKILL export approximates arcs with line segments to a maximum chord deviation of 0.0001 mm before coordinate rounding. In the solver export forms, an **Outline sampling step** of 1 retains every winding vertex.
 
+With **Nets: one per layer** the Q3D script cuts every via barrel between the layers it joins, by one dielectric thickness centred between the two copper faces, so no two layers touch. The default Q3D script is the same as in 7.8.0.
+
 The generated scripts were checked here by running them against a recording stand-in for the AEDT scripting interface. They have not been run in AEDT, and the KiCad and Allegro files have not been opened in those tools for this release.
 
 ## Command line and regression checks
@@ -186,4 +216,5 @@ For scripts that import the toolkit:
 - `CoreDims` gains `c_nom`, `c_mmc`, `r_outer`, `r_tip`, `cutout_radius_rec`, `geometry_basis` and `manufacturer`. Its defaults are the real ER23 values. `Margins` gains `pcb2core_c` and `conformal_coated`. `Derived` gains `c_pcb` and `slot_radius_basis`, and `core_leg_mmc_mm` is a six-value tuple.
 - New helpers: `core_leg_frame()`, `core_outline_mmc()`, `cutout_corner_radius()`.
 - New in 7.7.0: `export_ltspice()` writes the LTspice folder and `ltspice_model()` returns its element values without writing anything.
+- New in 7.9.0: `export_q3d_script(layers_as_nets=True)` writes the one-net-per-layer build and the expected layer matrix. `read_capacitance_matrix()` reads a Q3D matrix export, `reduce_layer_capacitance()` reduces a layer matrix to the winding terminals, and `reduce_q3d_layer_matrix()` does both and sets the result beside the toolkit's estimate (`layer_capacitance_matrix()`). `layer_capacitance_report()` and `render_q3d_layer_fig()` present it. `via_barrel_spans()` and `layer_net_name()` describe the build.
 - New in 7.8.0: `winding_capacitance_network()` returns the capacitance matrix between the winding terminals. `export_ltspice()` and `ltspice_model()` take `capacitance="network"` (the default) or `"lumped"`. A script that relied on the 7.7.0 capacitors must pass `capacitance="lumped"`.

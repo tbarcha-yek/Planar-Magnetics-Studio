@@ -189,6 +189,16 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
         entries["drive"].bind("<<ComboboxSelected>>", update_drive)
         update_drive()
 
+    if "nets" in entries and "sigma" in entries:
+        # One net per layer builds the core as a conductor: its conductivity is fixed.
+        by_layer = next(choices for key, _, _, choices in fields if key == "nets")[1]
+
+        def update_nets(_event=None):
+            entries["sigma"].configure(
+                state="disabled" if entries["nets"].get() == by_layer else "normal")
+        entries["nets"].bind("<<ComboboxSelected>>", update_nets)
+        update_nets()
+
     answer = {}
 
     def accept(_event=None):
@@ -339,6 +349,60 @@ def _report_data(kind, result):
                   ((f"L{v['layers'][0]} – L{v['layers'][1]}", " / ".join(v["pair"]),
                     _number(v["s_mm"], 4), _number(v["area_mm2"], 2),
                     _number(v["C_pF"])) for v in r["interfaces"]))
+    elif kind == "q3d":
+        fea, app = r["fea"], r["app"]
+
+        def change(a, b):
+            if not b:
+                return "—"
+            value = round(100 * (a / b - 1), 1)
+            return "0.0 %" if value == 0 else f"{value:+.1f} %"
+
+        def both(a, b):
+            return (_number(a), _number(b), change(a, b))
+
+        total = (sum(f["C_pF"] for f in fea["interfaces"]),
+                 sum(a["C_pF"] for a in app["interfaces"]))
+        metrics = [("Adjacent layers, Q3D", f"{total[0]:.1f} pF"),
+                   ("Adjacent layers, toolkit", f"{total[1]:.1f} pF")]
+        if "barrier" in fea["seen"]:
+            metrics.append(("P–S barrier, Q3D", f"{fea['seen']['barrier']:.1f} pF"))
+        table("Adjacent copper layers", ("Layers", "Turns", "Q3D (pF)", "Toolkit (pF)", "Difference"),
+              [(f"L{f['layers'][0]} – L{f['layers'][1]}",
+                f"{f['pair'][0]} T{f['turns'][0]} / {f['pair'][1]} T{f['turns'][1]}",
+                *both(f["C_pF"], a["C_pF"])) for f, a in zip(fea["interfaces"], app["interfaces"])]
+              + [("Sum", "", *both(*total))])
+        heads = ("Capacitor", "Between", "Q3D (pF)", "Toolkit (pF)", "Difference")
+        table("Capacitors between the winding terminals, voltage rising around each turn", heads,
+              ((f["name"], " – ".join(f["nodes"]), *both(f["pF"], a["pF"]))
+               for f, a in zip(fea["capacitors"], app["capacitors"])))
+        table("The same with every layer at its mean voltage", heads,
+              ((f["name"], " – ".join(f["nodes"]), *both(f["mean_pF"], a["mean_pF"]))
+               for f, a in zip(fea["capacitors"], app["capacitors"])))
+
+        def label(key):
+            if key == "barrier":
+                return "Primary to secondary barrier"
+            if isinstance(key, tuple):
+                return f"{key[0]} to {key[1]}, both shorted"
+            return f"{key} self, others shorted and floating"
+        table("Seen from outside", ("Quantity", "Q3D (pF)", "Toolkit (pF)", "Difference"),
+              ((label(key), *both(value, app["seen"][key])) for key, value in fea["seen"].items()))
+        only = [("Layers that are not neighbours, total", _number(fea["nonadjacent"]["total_pF"]))]
+        only += [(f"     L{a} – L{b}", _number(c)) for (a, b), c in fea["nonadjacent"]["largest"]
+                 if abs(c) >= 0.0005]
+        if fea["core"]:
+            state = "floating" if fea["core"]["treated_as"] == "floating" else "grounded"
+            only.append((f"Layers to the core ({state}), total", _number(fea["core"]["total_pF"])))
+            only += [(f"     L{n}", _number(c)) for n, c in sorted(
+                fea["core"]["layers_pF"].items(), key=lambda item: -item[1])[:2]]
+        only.append(("Layers to the reference, total", _number(fea["reference"]["total_pF"])))
+        reach = fea["to_reference_pF"]
+        if max(abs(c) for c in reach.values()) >= 0.0005:
+            # seen from the terminals this includes the path through a floating core
+            only.append(("Winding terminals to the reference, total", _number(sum(reach.values()))))
+            only += [(f"     {t}", _number(c)) for t, c in reach.items()]
+        table("In the Q3D matrix and not in the toolkit's estimate", ("Coupling", "pF"), only)
     elif kind == "coupling":
         names = r["names"]
         metrics = [("Primary inductance", f"{r['L_p_H'] * 1e6:.3f} µH"),
@@ -387,7 +451,7 @@ def _chart_only(fig, kind):
     for artist in fig.texts:
         artist.set_visible(False)
         artist.set_in_layout(False)
-    if kind in ("cap", "coupling", "op"):
+    if kind in ("cap", "coupling", "op", "q3d"):
         for axis in list(fig.axes):
             if not axis.axison and axis.texts:
                 notes.extend(t.get_text() for t in axis.texts if t.get_text())
@@ -739,6 +803,19 @@ class AnalysisWindow(tk.Toplevel):
                 self.status_label.configure(foreground=ERROR if warnings else MUTED)
             elif self.kind == "op":
                 self.status.set(result["flux_note"] + " Copper loss uses simultaneous fundamental RMS currents.")
+            elif self.kind == "q3d":
+                source, fea = result["source"], result["fea"]
+                assumed = source["unit_from"] in ("assumed", "fitted")
+                self.status.set(
+                    "%s  ·  %d nets, %s form, values in %s%s%s" % (
+                        source["file"], source["nets"], source["form"], source["unit"],
+                        {"assumed": " (assumed: the file does not state the unit)",
+                         "fitted": " (not stated in the file: the unit that fits the "
+                                   "toolkit's estimate)"}.get(source["unit_from"], ""),
+                        "" if not fea["core"] else "  ·  core %s" % (
+                            "left floating" if fea["core"]["treated_as"] == "floating"
+                            else "taken as grounded")))
+                self.status_label.configure(foreground=ERROR if assumed else MUTED)
             else:
                 self.status.set("Results updated." if self.fields else "")
         except (ValueError, RuntimeError, ArithmeticError, ImportError) as exc:

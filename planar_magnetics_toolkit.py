@@ -1,6 +1,61 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.8.0  (__version__ below)
+TOOLKIT VERSION v7.9.0  (__version__ below)
+  v7.9.0 Q3D LAYER MATRIX: ONE NET PER COPPER LAYER, AND ITS REDUCTION.
+        WHY: a field solver holds each net at one potential. With one net
+        per winding its capacitance matrix gives the barrier capacitance
+        and nothing about the voltage along a winding, so it cannot check
+        the capacitors of the LTspice network. With one net per copper
+        layer it gives the capacitance between every two layers, to the
+        core and to ground, and those reduce to the terminal capacitors.
+        export_q3d_script(layers_as_nets=True) writes that build: every
+        copper layer is its own conductor, named like its turn
+        (P1_t1_L02); each via barrel is cut between the layers it joins,
+        by one dielectric thickness centred between the two copper faces,
+        and each piece is united with its layer (via_barrel_spans());
+        terminal pins join the layer they stand on; the core halves are a
+        conductor (1e6 S/m), to be left floating; no sources or sinks; a
+        capacitance-only setup. Beside the script it writes
+        <name>_expected_layer_matrix.txt: this toolkit's estimate of the
+        same matrix in the layout of a Q3D matrix export
+        (layer_capacitance_matrix(), write_q3d_expected_layer_matrix()).
+        The default export (one net per winding) is unchanged.
+        read_capacitance_matrix() reads the matrix Q3D exports, or its
+        table pasted under any title: tabs, commas or spaces; Maxwell or
+        SPICE form; the unit from the file or an argument. A file that
+        states none is read as pF (or F), or, where that is more than ten
+        times off the toolkit's estimate, as the unit that fits; both
+        cases are reported as such.
+        reduce_layer_capacitance() turns a layer matrix into the matrix
+        between the winding terminals, two ways. "C_pF": the voltage
+        rising around each turn from the layer's slit, every capacitance
+        spread evenly around the turn - the definition of
+        winding_capacitance_network(), so the result compares with it
+        value for value and can stand in for it. "C_mean_pF": every layer
+        at its mean voltage, which is all the matrix itself supports. The
+        two agree on every charge that passes between windings and differ
+        in the energy held inside a winding. Core nets are removed by
+        requiring that they carry no net charge (core="floating", the
+        default) or taken as part of the reference (core="grounded");
+        CHASSIS / GND nets are the reference. Also returned: each adjacent
+        layer pair, the coupling between layers that are not neighbours,
+        to the core and to the reference - the terms the toolkit's own
+        estimate leaves out - and barrier, pair and self capacitance.
+        reduce_q3d_layer_matrix() does the reading and the reduction and
+        sets the result beside the toolkit's estimate;
+        layer_capacitance_report() and render_q3d_layer_fig() present it.
+        Reducing the toolkit's own layer matrix returns
+        winding_capacitance_network() to rounding.
+        LIMITS: the reduction still assumes the voltage rises evenly
+        around each turn and that a layer's couplings are spread evenly
+        around it; a slit, a via or a tab is in the layer capacitances but
+        not in that profile. NOT RUN IN Q3D: the script was replayed
+        against a stand-in for the AEDT editor (bodies, cuts, materials,
+        setup), and the reader was checked on files laid out like
+        published Q3D matrix exports and like the table exported in August
+        2026 from a hand-built 13-net model of the platform part. Check
+        the net count after AutoIdentifyNets before solving.
+        Every other result and export is unchanged.
   v7.8.0 CAPACITOR NETWORK FOR THE LTSPICE EXPORT.
         winding_capacitance_network() returns the capacitance matrix
         between the winding terminals, from the field energy of the
@@ -622,7 +677,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.8.0"
+__version__ = "7.9.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -2245,6 +2300,57 @@ def assemble_stack3d(d: Derived, plan: WindingPlan, stack: Stackup):
     return placements, vias, meta
 
 
+def layer_net_name(pl: "CoilPlacement") -> str:
+    """Name of the copper object of one layer in the AEDT builds, and of
+    its net when every layer is its own net: P1_t1_L02."""
+    return "%s_t%d_L%02d" % (pl.winding, pl.turn, pl.layer + 1)
+
+
+def via_barrel_spans(placements: list, vias: list, plan: WindingPlan,
+                     stack: Stackup) -> list:
+    """How each through via is shared out when every copper layer is its
+    own conductor (v7.9, the one-net-per-layer capacitance model).
+
+    A via site bonds the layers of the turn that ends there and of the turn
+    that starts there. Its barrels run the full board height, so left whole
+    they would join those layers. Each barrel is therefore cut between
+    every two consecutive bonded layers: a gap of one dielectric thickness,
+    centred between the facing copper faces, is left out. For layers that
+    are next to each other that is the whole dielectric between them. The
+    piece above the top cut runs to the top face of the board and the piece
+    below the bottom cut to the bottom face.
+
+    Returns, per via in the order of `vias`, a list of
+    (placement, z_bottom_mm, z_top_mm) from the top of the board down. Each
+    span contains the copper of its own layer.
+    """
+    t_cu = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
+    pitch = t_cu + stack.dielectric_mm
+    board_top = (len(stack.layer_windings) - 1) * pitch + t_cu
+    turns = {w.name: w.turns for w in plan.windings}
+    site_of, out = {}, []
+    for v in vias:
+        k = site_of.get(v.winding, 0)           # site 0 is IN, site n is OUT
+        site_of[v.winding] = k + 1
+        bonded = sorted((pl for pl in placements
+                         if pl.winding == v.winding and pl.turn in (k, k + 1)),
+                        key=lambda pl: -pl.z_mm)
+        if not bonded or not 0 <= k <= turns[v.winding]:
+            raise ValueError("via site %d of %s bonds no layer" % (k, v.winding))
+        if (abs(bonded[-1].z_mm - v.z0_mm) > 1e-9
+                or abs(bonded[0].z_mm - v.z1_mm) > 1e-9):
+            raise ValueError("via site %d of %s does not span its bonded layers"
+                             % (k, v.winding))
+        spans, top = [], board_top
+        for upper, lower in zip(bonded, bonded[1:]):
+            middle = 0.5 * (upper.z_mm + lower.z_mm + t_cu)
+            spans.append((upper, middle + 0.5 * stack.dielectric_mm, top))
+            top = middle - 0.5 * stack.dielectric_mm
+        spans.append((bonded[-1], 0.0, top))
+        out.append(spans)
+    return out
+
+
 def _rot2d(pts: np.ndarray, deg: float) -> np.ndarray:
     a = np.radians(deg)
     c, s_ = np.cos(a), np.sin(a)
@@ -3416,7 +3522,8 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
                           material_grade: str = None,
                           t_adh_um: float = 0.0,
                           pcb_bottom_clearance_mm: float = None,
-                          temp_C: float = None) -> str:
+                          temp_C: float = None,
+                          layer_bodies: bool = False) -> str:
     """Write an Ansys Electronics Desktop (Maxwell 3D) build script.
 
     Run inside AEDT: Tools -> Run Script. Builds NATIVE ACIS geometry:
@@ -3433,6 +3540,16 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     Units mm, true (non-exaggerated) z. The simulation region and
     excitations (terminal via end faces) are left to the user.
     Script is Python2/3 compatible for old (IronPython) and new AEDT.
+
+    layer_bodies=True (v7.9, used by export_q3d_script(layers_as_nets=True))
+    builds the capacitance model instead: ONE conductor object PER COPPER
+    LAYER, named like its turn (P1_t1_L02). Every via barrel is cut between
+    the layers it joins, so each layer keeps its own length of barrel and
+    no two layers touch; a terminal pin stays with the layer whose barrel
+    reaches that face of the board. The core is built from a conductor
+    material so that it is a body the field solver can float. The loop
+    jumpers and excitations written after the geometry still name the
+    windings: that block is only valid for the default build.
     """
     if core is None:
         core = CoreDims()
@@ -3550,6 +3667,16 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
           '["NAME:PhysicsTypes", "set:=", ["Electromagnetic"]], '
           '"conductivity:=", "%.9g", "permeability:=", "1"])' % sigma_cu)
 
+    if layer_bodies:
+        w("# Capacitance model: the ferrite is built as a conductor so that it is")
+        w("# a body of one potential, free to float. Its conductivity has no")
+        w("# other role in a capacitance solve.")
+        w('oDefinitionManager.AddMaterial(["NAME:PM_CORE_CONDUCTOR", '
+          '"CoordinateSystemType:=", "Cartesian", "BulkOrSurfaceType:=", 1, '
+          '["NAME:PhysicsTypes", "set:=", ["Electromagnetic"]], '
+          '"conductivity:=", "1e+06", "permeability:=", "1"])')
+        ferr_mat = "PM_CORE_CONDUCTOR"
+
     def attrs(name, color, material, solve_inside):
         if material == "copper" and temp_C is not None:
             material = "PM_COPPER"
@@ -3563,12 +3690,14 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
                 'False]' % (name, color, material, solve_inside))
 
     winding_parts = {wd.name: [] for wd in plan.windings}
+    layer_parts = {}                      # layer_bodies: turn object -> its parts
 
     for pl in sorted(placements, key=lambda q: q.layer):
         xy = _rot2d(outline, pl.rot_deg)
         z0 = pl.z_mm
         name = "%s_t%d_L%02d" % (pl.winding, pl.turn, pl.layer + 1)
         winding_parts[pl.winding].append(name)
+        layer_parts[name] = [name]
         pts, segs = [], []
         npt = len(xy)
         for i in range(npt):
@@ -3606,60 +3735,114 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
           % (d.via_drill_mm + 0.5))
         w("# frequency of interest, so the whole barrel conducts.")
     bore_tools = {wd.name: [] for wd in plan.windings}
-    for i, v in enumerate(vias):
-        cx = Rv * np.cos(np.radians(v.angle_deg))
-        cy = Rv * np.sin(np.radians(v.angle_deg))
-        if d.via_drill_mm is None:
-            name = "VIA_%s_%d" % (v.winding, i)
-            winding_parts[v.winding].append(name)
+    layer_bores = {name: [] for name in layer_parts}     # layer_bodies only
+    pin_owner = {}                                        # (winding, kind) -> (top, bottom) body
+    if layer_bodies:
+        w("# ONE CONDUCTOR PER LAYER: every barrel is cut between the layers it")
+        w("# joins (a gap of one dielectric thickness, centred between the facing")
+        w("# copper faces), so each layer keeps its own length of barrel.")
+
+        def barrel(name, x, y, radius, z0, height, material):
             w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
               '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
-              '"ZCenter:=", "0mm", "Radius:=", "%.6fmm", "Height:=", '
+              '"ZCenter:=", "%.6fmm", "Radius:=", "%.6fmm", "Height:=", '
               '"%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
-              % (cx, cy, rc, z_top))
-            w("    %s)" % attrs(name, rgb(v.winding), "copper", "True"))
-            continue
-        th = np.radians(v.angle_deg)
-        tx, ty = -np.sin(th), np.cos(th)
-        rx, ry = np.cos(th), np.sin(th)
-        r_o = d.via_drill_mm / 2.0
-        r_i = r_o - d.via_plating_um / 1000.0
-        for j, (ot, orr) in enumerate(via_cluster_offsets(d)):
-            bx = cx + ot * tx + orr * rx
-            by = cy + ot * ty + orr * ry
-            name = "VIA_%s_%d_%d" % (v.winding, i, j)
-            winding_parts[v.winding].append(name)
-            w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
-              '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
-              '"ZCenter:=", "0mm", "Radius:=", "%.6fmm", "Height:=", '
-              '"%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
-              % (bx, by, r_o, z_top))
-            w("    %s)" % attrs(name, rgb(v.winding), "copper", "True"))
-            w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
-              '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
-              '"ZCenter:=", "0mm", "Radius:=", "%.6fmm", "Height:=", '
-              '"%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
-              % (bx, by, r_i, z_top))
-            w("    %s)" % attrs(name + "_H", rgb(v.winding), "vacuum",
-                                "False"))
-            bore_tools[v.winding].append(name + "_H")
+              % (x, y, z0, radius, height))
+            w("    %s)" % attrs(name, rgb(v.winding), material,
+                                "True" if material == "copper" else "False"))
+
+        for i, (v, spans) in enumerate(zip(vias, via_barrel_spans(
+                placements, vias, plan, stack))):
+            cx = Rv * np.cos(np.radians(v.angle_deg))
+            cy = Rv * np.sin(np.radians(v.angle_deg))
+            owners = [layer_net_name(pl) for pl, _, _ in spans]
+            if v.kind in ("in", "out"):
+                pin_owner[(v.winding, v.kind)] = (owners[0], owners[-1])
+            th = np.radians(v.angle_deg)
+            tx, ty = -np.sin(th), np.cos(th)
+            rx, ry = np.cos(th), np.sin(th)
+            drilled = d.via_drill_mm is not None
+            r_o = d.via_drill_mm / 2.0 if drilled else rc
+            for j, (ot, orr) in enumerate(via_cluster_offsets(d)):
+                bx = cx + ot * tx + orr * rx
+                by = cy + ot * ty + orr * ry
+                stem = "VIA_%s_%d_%d" % (v.winding, i, j)
+                for owner, (pl, z_lo, z_hi) in zip(owners, spans):
+                    name = "%s_L%02d" % (stem, pl.layer + 1)
+                    layer_parts[owner].append(name)
+                    barrel(name, bx, by, r_o, z_lo, z_hi - z_lo, "copper")
+                if drilled:
+                    barrel(stem + "_H", bx, by, r_o - d.via_plating_um / 1000.0,
+                           0.0, z_top, "vacuum")
+                    bore_tools[v.winding].append(stem + "_H")
+                    for owner in owners:
+                        layer_bores[owner].append(stem + "_H")
+    else:
+        for i, v in enumerate(vias):
+            cx = Rv * np.cos(np.radians(v.angle_deg))
+            cy = Rv * np.sin(np.radians(v.angle_deg))
+            if d.via_drill_mm is None:
+                name = "VIA_%s_%d" % (v.winding, i)
+                winding_parts[v.winding].append(name)
+                w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
+                  '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
+                  '"ZCenter:=", "0mm", "Radius:=", "%.6fmm", "Height:=", '
+                  '"%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
+                  % (cx, cy, rc, z_top))
+                w("    %s)" % attrs(name, rgb(v.winding), "copper", "True"))
+                continue
+            th = np.radians(v.angle_deg)
+            tx, ty = -np.sin(th), np.cos(th)
+            rx, ry = np.cos(th), np.sin(th)
+            r_o = d.via_drill_mm / 2.0
+            r_i = r_o - d.via_plating_um / 1000.0
+            for j, (ot, orr) in enumerate(via_cluster_offsets(d)):
+                bx = cx + ot * tx + orr * rx
+                by = cy + ot * ty + orr * ry
+                name = "VIA_%s_%d_%d" % (v.winding, i, j)
+                winding_parts[v.winding].append(name)
+                w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
+                  '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
+                  '"ZCenter:=", "0mm", "Radius:=", "%.6fmm", "Height:=", '
+                  '"%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
+                  % (bx, by, r_o, z_top))
+                w("    %s)" % attrs(name, rgb(v.winding), "copper", "True"))
+                w('oEditor.CreateCylinder(["NAME:CylinderParameters", '
+                  '"XCenter:=", "%.6fmm", "YCenter:=", "%.6fmm", '
+                  '"ZCenter:=", "0mm", "Radius:=", "%.6fmm", "Height:=", '
+                  '"%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
+                  % (bx, by, r_i, z_top))
+                w("    %s)" % attrs(name + "_H", rgb(v.winding), "vacuum",
+                                    "False"))
+                bore_tools[v.winding].append(name + "_H")
     w("")
 
-    w("# unite all copper of each winding into one conductor object")
-    for wd in plan.windings:
-        parts = winding_parts[wd.name]
-        w('oEditor.Unite(["NAME:Selections", "Selections:=", "%s"],'
-          % ",".join(parts))
-        w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
-        w('oEditor.ChangeProperty(["NAME:AllTabs", ["NAME:Geometry3DAttributeTab",'
-          ' ["NAME:PropServers", "%s"], ["NAME:ChangedProps",'
-          ' ["NAME:Name", "Value:=", "%s"]]]])' % (parts[0], wd.name))
-        # Drill the entire united conductor. Hollowing only the barrel
-        # left discs of copper across its bore on every connected layer.
-        if bore_tools[wd.name]:
-            w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "%s", '
-              '"Tool Parts:=", "%s"], ["NAME:SubtractParameters", '
-              '"KeepOriginals:=", True])' % (wd.name, ",".join(bore_tools[wd.name])))
+    if layer_bodies:
+        w("# unite each layer with its own pieces of barrel: one conductor per layer")
+        for name, parts in layer_parts.items():
+            w('oEditor.Unite(["NAME:Selections", "Selections:=", "%s"],'
+              % ",".join(parts))
+            w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
+            if layer_bores[name]:
+                w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "%s", '
+                  '"Tool Parts:=", "%s"], ["NAME:SubtractParameters", '
+                  '"KeepOriginals:=", True])' % (name, ",".join(layer_bores[name])))
+    else:
+        w("# unite all copper of each winding into one conductor object")
+        for wd in plan.windings:
+            parts = winding_parts[wd.name]
+            w('oEditor.Unite(["NAME:Selections", "Selections:=", "%s"],'
+              % ",".join(parts))
+            w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
+            w('oEditor.ChangeProperty(["NAME:AllTabs", ["NAME:Geometry3DAttributeTab",'
+              ' ["NAME:PropServers", "%s"], ["NAME:ChangedProps",'
+              ' ["NAME:Name", "Value:=", "%s"]]]])' % (parts[0], wd.name))
+            # Drill the entire united conductor. Hollowing only the barrel
+            # left discs of copper across its bore on every connected layer.
+            if bore_tools[wd.name]:
+                w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "%s", '
+                  '"Tool Parts:=", "%s"], ["NAME:SubtractParameters", '
+                  '"KeepOriginals:=", True])' % (wd.name, ",".join(bore_tools[wd.name])))
     w("")
 
     h = g["half"]
@@ -3713,7 +3896,8 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     w("")
     w("# subtract windings + vias from the dielectric (copper is kept)")
     w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "PCB", '
-      '"Tool Parts:=", "%s"],' % ",".join(wd.name for wd in plan.windings))
+      '"Tool Parts:=", "%s"],' % ",".join(
+          layer_parts if layer_bodies else [wd.name for wd in plan.windings]))
     w('    ["NAME:SubtractParameters", "KeepOriginals:=", True])')
     bores = [name for group in bore_tools.values() for name in group]
     if bores:
@@ -3899,6 +4083,14 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
                   '"NumSides:=", "0"],'
                   % (cxp, cyp, zp, meta["via_cyl_r"], pin_h))
                 w("    %s)" % attrs(nm, "(200 170 0)", "copper", "True"))
+        if layer_bodies:
+            # each pin joins the layer whose barrel reaches that board face
+            for kind in ("in", "out"):
+                for tag, owner in zip(("TOP", "BOT"), pin_owner[(wd.name, kind)]):
+                    w('oEditor.Unite(["NAME:Selections", "Selections:=", '
+                      '"%s,PIN_%s_%s_%s"],' % (owner, wd.name, kind.upper(), tag))
+                    w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
+            continue
         w('oEditor.Unite(["NAME:Selections", "Selections:=", "%s,%s"],'
           % (wd.name, ",".join(pin_names)))
         w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
@@ -5030,6 +5222,569 @@ def winding_capacitance_network(d: Derived, plan: WindingPlan, stack: Stackup,
                 for i in range(len(terminals)) for j in range(i + 1, len(terminals))}
     return {"terminals": terminals, "C_pF": C, "branches_pF": branches,
             "interfaces": ifaces}
+
+
+# ------------------------------------------------------------------------------
+# 12b. LAYER CAPACITANCE MATRIX -> WINDING TERMINALS  (v7.9)
+# ------------------------------------------------------------------------------
+# A field solver that is given one net per copper layer returns the
+# capacitance between every two layers (and to the core, and to ground). The
+# functions below read such a matrix and reduce it to the capacitors between
+# the winding terminals - the network of winding_capacitance_network(), built
+# from extracted layer capacitances instead of the plate estimate.
+_CAP_UNIT_PF = {"f": 1e12, "farad": 1e12, "mf": 1e9, "uf": 1e6, "nf": 1e3,
+                "pf": 1.0, "ff": 1e-3, "af": 1e-6}
+
+
+def layer_capacitance_matrix(d: Derived, plan: WindingPlan, stack: Stackup,
+                             grid_mm: float = 0.05, palmer: bool = True) -> dict:
+    """The toolkit's own estimate as a layer-by-layer matrix: one net per
+    copper layer, named as the AEDT builds name them, in the Maxwell form
+    (diagonal = sum of the couplings of that layer, off-diagonal = minus
+    the coupling). Only adjacent copper layers couple in this estimate, and
+    nothing couples to the core or to ground, so every row sums to zero.
+
+    Returns {"names": [...], "C_pF": n x n array, "interfaces": [...]}.
+    """
+    ifaces = interface_capacitances(d, plan, stack, grid_mm, palmer)
+    placements, _, _ = assemble_stack3d(d, plan, stack)
+    order = sorted(placements, key=lambda pl: pl.layer)
+    row = {pl.layer + 1: k for k, pl in enumerate(order)}
+    C = np.zeros((len(order), len(order)))
+    for it in ifaces:
+        i, j = row[it["layers"][0]], row[it["layers"][1]]
+        C[i, i] += it["C_pF"]
+        C[j, j] += it["C_pF"]
+        C[i, j] -= it["C_pF"]
+        C[j, i] -= it["C_pF"]
+    return {"names": [layer_net_name(pl) for pl in order], "C_pF": C,
+            "interfaces": ifaces}
+
+
+def read_capacitance_matrix(path: str, unit: str = None) -> dict:
+    """Read a capacitance matrix written by Q3D (Results > Solution Data >
+    Matrix > Export Matrix) or pasted from its matrix table.
+
+    Accepted: the full export (header lines, "Capacitance Matrix", the
+    table, then other sections) or the table alone under any title line;
+    cells separated by tabs, commas or spaces; the Maxwell form (negative
+    off-diagonals) or the SPICE form (two-terminal values, all positive),
+    which is converted. The unit comes from `unit` when given, else from a
+    "C Units:" line in the file, else it is taken as pF unless the numbers
+    are plainly in farads; "unit_from" says which. (reduce_q3d_layer_matrix()
+    goes one step further for a file without a unit: see there.)
+
+    Returns {"names": [...], "C_pF": Maxwell-form array, "unit": str,
+    "unit_from": "argument" | "file" | "assumed", "form": "Maxwell" |
+    "SPICE"}. Raises ValueError when no square labelled table is found or
+    the table is not a capacitance matrix.
+    """
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = raw.decode("utf-16", errors="replace")
+    else:
+        text = raw.decode("utf-8-sig", errors="replace")
+    lines = [ln.rstrip("\r") for ln in text.split("\n")]
+
+    def cells(ln):
+        parts = ln.split("\t") if "\t" in ln else ln.split(",") if "," in ln else ln.split()
+        return [c.strip() for c in parts if c.strip()]
+
+    def number(token, decimal_comma):
+        if decimal_comma:
+            token = token.replace(",", ".")
+        value = float(token)
+        if not np.isfinite(value):
+            raise ValueError(token)
+        return value
+
+    def table_at(k):
+        names = cells(lines[k])
+        n = len(names)
+        if n < (1 if titles else 2) or len(set(names)) != n:
+            return None
+        rows, k2 = {}, k + 1
+        while len(rows) < n and k2 < len(lines):
+            ln = lines[k2]
+            k2 += 1
+            if not ln.strip():
+                continue
+            c = cells(ln)
+            if len(c) != n + 1 or c[0] not in names or c[0] in rows:
+                return None
+            try:
+                rows[c[0]] = [number(t, "\t" in ln) for t in c[1:]]
+            except ValueError:
+                return None
+        if len(rows) < n:
+            return None
+        return names, np.array([rows[nm] for nm in names])
+
+    titles = [k for k, ln in enumerate(lines)
+              if ln.strip().lower() == "capacitance matrix"]
+    starts = ([k for t in titles for k in range(t + 1, min(t + 4, len(lines)))]
+              if titles else range(len(lines)))
+    found = None
+    for k in starts:
+        if lines[k].strip():
+            found = table_at(k)
+            if found or titles:
+                break
+    if found is None:
+        raise ValueError(
+            "No capacitance matrix found in %s. Expected a square table with the "
+            "net names across the top and down the side, as Q3D's Export Matrix "
+            "writes it." % os.path.basename(str(path)))
+    names, M = found
+
+    stated = None
+    for ln in lines:
+        hit = re.search(r"\bC\s*Units?\s*:\s*([A-Za-z]+)", ln)
+        if hit:
+            stated = hit.group(1)
+            break
+    size = float(np.abs(M).max())
+    if size <= 0:
+        raise ValueError("The capacitance matrix holds only zeros.")
+    if unit is not None:
+        label, unit_from = unit, "argument"
+    elif stated is not None:
+        label, unit_from = stated, "file"
+    else:
+        label, unit_from = ("F" if size < 1e-6 else "pF"), "assumed"
+    if label.lower() not in _CAP_UNIT_PF:
+        raise ValueError("Capacitance unit %r is not one of F, mF, uF, nF, pF, fF, aF."
+                         % label)
+    M = M * _CAP_UNIT_PF[label.lower()]
+
+    if np.abs(M - M.T).max() > 1e-3 * np.abs(M).max():
+        raise ValueError("The table is not symmetric, so it is not a capacitance matrix.")
+    M = 0.5 * (M + M.T)
+    off = M[~np.eye(len(names), dtype=bool)]
+    stray = 1e-3 * np.abs(off).max() if off.size else 0.0
+    if not off.size or (off.sum() <= 0 and off.max() <= stray):
+        form = "Maxwell"
+    elif off.sum() > 0 and off.min() >= -stray:
+        form = "SPICE"                # two-terminal values: C[i][i] is to ground
+        M = np.diag(M.sum(axis=1)) - (M - np.diag(np.diag(M)))
+    else:
+        raise ValueError(
+            "The off-diagonal values have mixed signs: neither the Maxwell form "
+            "(all negative) nor the SPICE form (all positive) of a capacitance matrix.")
+    return {"names": names, "C_pF": M, "unit": label, "unit_from": unit_from,
+            "form": form}
+
+
+def _terminal_network(order: list, C: np.ndarray, plan: WindingPlan,
+                      profile: bool) -> np.ndarray:
+    """Terminal matrix (Maxwell form) of a net matrix C whose first
+    len(order) rows are the copper layers `order` (placements, top down)
+    and whose remaining rows are core nets, left floating.
+
+    Stored energy, with u the terminal voltages and V_p the potential of
+    net p:   W = 1/2 sum_{p<q} c_pq <(V_p - V_q)^2> + 1/2 sum_p c_p0 <V_p^2>
+    where c_pq = -C[p][q], c_p0 is the row sum (capacitance to the
+    reference) and <> averages around the turn. A layer's potential is
+    linear in u. profile=True lets it rise along the turn from the layer's
+    slit, as winding_capacitance_network() does, with every capacitance
+    spread evenly around the turn; profile=False holds each layer at its
+    mean, which is what the matrix alone supports. A core net has one
+    potential of its own; it is removed by requiring that it carries no
+    net charge."""
+    turns = {w.name: float(w.turns) for w in plan.windings}
+    terminals = [w.name + end for w in plan.windings for end in ("_IN", "_OUT")]
+    col = {t: k for k, t in enumerate(terminals)}
+    n_t, n_l = len(terminals), len(order)
+
+    def weights(pl, x):
+        a = np.zeros(n_t)
+        s = (pl.turn - 1 + x) / turns[pl.winding]            # 0 at IN, 1 at OUT
+        a[col[pl.winding + "_IN"]] = 1.0 - s
+        a[col[pl.winding + "_OUT"]] = s
+        return a
+
+    def moment(f, y0, y1):                # Simpson: exact, f is linear in y
+        out = np.zeros((n_t, n_t))
+        for y, weight in ((y0, 1.0), (0.5 * (y0 + y1), 4.0), (y1, 1.0)):
+            a = f(y)
+            out += (y1 - y0) / 6.0 * weight * np.outer(a, a)
+        return out
+
+    mean = [weights(pl, 0.5) for pl in order]
+    own = [moment(lambda y, pl=pl: weights(pl, y), 0.0, 1.0) if profile
+           else np.outer(m, m) for pl, m in zip(order, mean)]
+    T = np.zeros((n_t, n_t))
+    for i in range(n_l):
+        for j in range(i + 1, n_l):
+            c = -C[i, j]
+            if c == 0.0:
+                continue
+            if not profile:
+                T += c * np.outer(mean[i] - mean[j], mean[i] - mean[j])
+                continue
+            upper, lower = order[i], order[j]
+            g = ((lower.rot_deg - upper.rot_deg) / 360.0) % 1.0
+            # the lower layer's own turn position is y - g, wrapped into [0, 1)
+            for y0, y1, shift in ((0.0, g, 1.0 - g), (g, 1.0, -g)):
+                if y1 > y0:
+                    T += c * moment(lambda y: weights(upper, y) - weights(lower, y + shift),
+                                    y0, y1)
+        # what is left of the row among the layers: to the core and to the reference
+        T += C[i, :n_l].sum() * own[i]
+    if len(C) > n_l:
+        cross = sum(np.outer(mean[i], C[i, n_l:]) for i in range(n_l))
+        # pinv: a core net that couples to nothing has a zero row and no say
+        T -= cross @ np.linalg.pinv(C[n_l:, n_l:]) @ cross.T
+    return 0.5 * (T + T.T)
+
+
+def reduce_layer_capacitance(names: list, C_pF, d: Derived, plan: WindingPlan,
+                             stack: Stackup, core: str = "floating") -> dict:
+    """Reduce a layer-by-layer capacitance matrix to the winding terminals.
+
+    names / C_pF: the nets and their Maxwell-form matrix in pF, as
+    read_capacitance_matrix() returns them. The nets are told apart by
+    name: a copper layer ends in _L<number> (P1_t1_L02; when the name has
+    that toolkit form, winding and turn are checked against this design),
+    a core net starts with CORE, and CHASSIS / GND / GROUND / SHIELD /
+    CASE / EARTH nets are taken as the reference and dropped. Every
+    populated layer of the stack must be there exactly once.
+
+    core="floating" (default) removes the core nets by requiring that they
+    carry no net charge; core="grounded" makes them part of the reference.
+
+    Two reductions are returned, as Maxwell-form matrices over
+    "terminals" (P1_IN, P1_OUT, ...), in pF:
+      "C_pF"       the voltage rising around each turn - the definition of
+                   winding_capacitance_network(), so directly comparable
+                   with it and usable in its place
+      "C_mean_pF"  every layer at its mean voltage - what the matrix alone
+                   supports, each layer being one potential in the solve
+    The two agree on every charge that passes between windings and differ
+    in the energy held inside a winding. The capacitor between terminals i
+    and j is -C[i][j]; a row sum is that terminal's capacitance to the
+    reference (ground at infinity, a ground net, a grounded core).
+
+    Also returned: "capacitors" (the same values under the names the
+    LTspice export uses), "seen" (barrier, pair and self capacitance as
+    winding_capacitances() defines them, with the reference left open),
+    "interfaces", "nonadjacent", "core" and "reference".
+    """
+    if core not in ("floating", "grounded"):
+        raise ValueError('core must be "floating" or "grounded"')
+    C_pF = np.asarray(C_pF, dtype=float)
+    if C_pF.shape != (len(names), len(names)):
+        raise ValueError("The matrix must be square, one row per net.")
+    placements, _, _ = assemble_stack3d(d, plan, stack)
+    order = sorted(placements, key=lambda pl: pl.layer)
+    by_layer = {pl.layer + 1: pl for pl in order}
+    row_of, core_rows, ground, unknown, unchecked = {}, [], [], [], []
+    for k, nm in enumerate(names):
+        hit = re.search(r"_L0*(\d+)$", nm, re.I)
+        if hit:
+            no = int(hit.group(1))
+            if no in row_of:
+                raise ValueError("Two nets claim layer %d: %s and %s."
+                                 % (no, names[row_of[no]], nm))
+            row_of[no] = k
+            pl = by_layer.get(no)
+            own = re.match(r"(.+)_t(\d+)_L\d+$", nm, re.I)
+            if pl is not None and own is None:
+                unchecked.append(nm)
+            elif pl is not None and (own.group(1), int(own.group(2))) != (pl.winding, pl.turn):
+                raise ValueError(
+                    "Net %s does not belong to this design, where layer %d is turn %d "
+                    "of %s. The matrix comes from another stack."
+                    % (nm, no, pl.turn, pl.winding))
+        elif nm.upper().startswith("CORE"):
+            core_rows.append(k)
+        elif re.match(r"(CHASSIS|GND|GROUND|SHIELD|CASE|EARTH)", nm, re.I):
+            ground.append(nm)
+        else:
+            unknown.append(nm)
+    if unknown and set(unknown) <= {w.name for w in plan.windings}:
+        raise ValueError(
+            "This matrix has one net per winding (%s), which holds each winding at one "
+            "potential. The reduction needs one net per copper layer: export the Q3D "
+            "script with one net per layer and solve that model." % ", ".join(unknown))
+    if unknown:
+        raise ValueError(
+            "Nets not recognised: %s. A copper layer must end in _L<number>, a core "
+            "net start with CORE, a ground net be called CHASSIS or GND."
+            % ", ".join(unknown))
+    missing = sorted(set(by_layer) - set(row_of))
+    extra = sorted(set(row_of) - set(by_layer))
+    if missing or extra:
+        raise ValueError(
+            "The matrix does not hold one net for every copper layer of this design"
+            + ("; no net for layer %s" % ", ".join(map(str, missing)) if missing else "")
+            + ("; layer %s is not a copper layer here" % ", ".join(map(str, extra))
+               if extra else "")
+            + ". Two layers that still touch in the model share one net.")
+    layer_rows = [row_of[pl.layer + 1] for pl in order]
+    floating = core_rows if core == "floating" else []
+    keep = layer_rows + floating
+    C = C_pF[np.ix_(keep, keep)]
+    n_l = len(order)
+
+    terminals = [w.name + end for w in plan.windings for end in ("_IN", "_OUT")]
+    T = {flag: _terminal_network(order, C, plan, flag) for flag in (True, False)}
+
+    def seen(M):
+        """Barrier, pair and self values of a terminal matrix, reference open."""
+        lap = M - np.diag(M.sum(axis=1))
+        idx = {w.name: (2 * k, 2 * k + 1) for k, w in enumerate(plan.windings)}
+        out = {}
+        prim = [i for w in plan.of_role("primary") for i in idx[w.name]]
+        sec = [i for w in plan.of_role("secondary") for i in idx[w.name]]
+        if prim and sec:
+            out["barrier"] = float(-lap[np.ix_(prim, sec)].sum())
+        ws = [w.name for w in plan.windings]
+        for a in range(len(ws)):
+            for b in range(a + 1, len(ws)):
+                out[(ws[a], ws[b])] = float(-lap[np.ix_(idx[ws[a]], idx[ws[b]])].sum())
+        for nm in ws:
+            x = np.zeros(len(terminals))
+            x[idx[nm][0]] = 1.0
+            value = float(x @ lap @ x)
+            rest = [o for o in ws if o != nm]
+            if rest:
+                level = np.zeros((len(terminals), len(rest)))
+                for k, o in enumerate(rest):
+                    level[list(idx[o]), k] = 1.0
+                pull = level.T @ lap @ x
+                value -= float(pull @ np.linalg.lstsq(level.T @ lap @ level, pull,
+                                                      rcond=None)[0])
+            out[nm] = value
+        return out
+
+    capacitors = []
+    ends = {"_IN": "i", "_OUT": "o"}
+    for i, ti in enumerate(terminals):
+        for j in range(i + 1, len(terminals)):
+            tj = terminals[j]
+            wi, wj = ti.rsplit("_", 1)[0], tj.rsplit("_", 1)[0]
+            name = ("C_" + wi) if wi == wj else "C_%s%s_%s%s" % (
+                wi, ends[ti[len(wi):]], wj, ends[tj[len(wj):]])
+            capacitors.append({"name": name, "nodes": (ti, tj),
+                               "pF": float(-T[True][i, j]),
+                               "mean_pF": float(-T[False][i, j])})
+    adjacent = []
+    for a, b in zip(order, order[1:]):
+        adjacent.append({"layers": (a.layer + 1, b.layer + 1), "pair": (a.winding, b.winding),
+                         "turns": (a.turn, b.turn),
+                         "C_pF": float(-C[order.index(a), order.index(b)])})
+    far = [((order[i].layer + 1, order[j].layer + 1), float(-C[i, j]))
+           for i in range(n_l) for j in range(i + 2, n_l)]
+    to_core = None
+    if core_rows:
+        to_core = {"nets": [names[k] for k in core_rows], "treated_as": core,
+                   "layers_pF": {pl.layer + 1: float(-C_pF[row_of[pl.layer + 1], core_rows].sum())
+                                 for pl in order}}
+        to_core["total_pF"] = float(sum(to_core["layers_pF"].values()))
+    # to the reference: what is left of a layer's row among the layers and the
+    # core, which is its coupling to ground nets and to the solver's own reference
+    held = layer_rows + core_rows
+    reference = {pl.layer + 1: float(C_pF[row_of[pl.layer + 1], held].sum()) for pl in order}
+    return {
+        "terminals": terminals, "C_pF": T[True], "C_mean_pF": T[False],
+        "capacitors": capacitors,
+        "to_reference_pF": {t: float(T[True][k].sum()) for k, t in enumerate(terminals)},
+        "seen": seen(T[True]), "seen_mean": seen(T[False]),
+        "layers": [{"net": names[row_of[pl.layer + 1]], "layer": pl.layer + 1,
+                    "winding": pl.winding, "turn": pl.turn} for pl in order],
+        "interfaces": adjacent,
+        "nonadjacent": {"total_pF": float(sum(c for _, c in far)),
+                        "largest": sorted(far, key=lambda item: -abs(item[1]))[:3]},
+        "core": to_core,
+        "reference": {"nets": ground, "layers_pF": reference,
+                      "total_pF": float(sum(reference.values()))},
+        "unchecked_names": unchecked,
+    }
+
+
+def reduce_q3d_layer_matrix(matrix_path: str, d: Derived, plan: WindingPlan,
+                            stack: Stackup, core: str = "floating",
+                            unit: str = None, grid_mm: float = 0.05,
+                            palmer: bool = True) -> dict:
+    """Read a Q3D layer matrix, reduce it to the winding terminals and set
+    it beside this toolkit's own estimate of the same quantities.
+
+    Returns the reduction of reduce_layer_capacitance() under "fea", the
+    same reduction of layer_capacitance_matrix() under "app" (its "C_pF"
+    is the network of winding_capacitance_network()), what was read under
+    "source", and "report": the comparison as text.
+
+    A file that states no unit is read as pF (or F). When that puts the
+    neighbouring layers more than ten times off this toolkit's estimate,
+    the unit that fits is used instead and source["unit_from"] is "fitted".
+    """
+    source = read_capacitance_matrix(matrix_path, unit)
+    fea = reduce_layer_capacitance(source["names"], source["C_pF"], d, plan, stack, core)
+    estimate = layer_capacitance_matrix(d, plan, stack, grid_mm, palmer)
+    app = reduce_layer_capacitance(estimate["names"], estimate["C_pF"], d, plan, stack)
+    if source["unit_from"] == "assumed":
+        # No unit in the file. Units lie a thousand apart, so when the assumed one
+        # puts the neighbouring layers more than ten times off this toolkit's
+        # estimate, the unit that fits is taken instead, and reported as fitted.
+        theirs = sum(f["C_pF"] for f in fea["interfaces"])
+        mine = sum(a["C_pF"] for a in app["interfaces"])
+        if theirs > 0 and mine > 0 and not 0.1 < theirs / mine < 10:
+            was = _CAP_UNIT_PF[source["unit"].lower()]
+            ratio = lambda u: theirs * _CAP_UNIT_PF[u.lower()] / was / mine
+            best = min(("F", "mF", "uF", "nF", "pF", "fF", "aF"),
+                       key=lambda u: abs(np.log(ratio(u))))
+            if 0.1 < ratio(best) < 10:
+                source = dict(read_capacitance_matrix(matrix_path, best), unit_from="fitted")
+                fea = reduce_layer_capacitance(source["names"], source["C_pF"], d, plan,
+                                               stack, core)
+    result = {"fea": fea, "app": app,
+              "source": {"file": os.path.basename(str(matrix_path)), "unit": source["unit"],
+                         "unit_from": source["unit_from"], "form": source["form"],
+                         "nets": len(source["names"])}}
+    result["report"] = layer_capacitance_report(result)
+    return result
+
+
+def layer_capacitance_report(result: dict) -> str:
+    """The comparison of reduce_q3d_layer_matrix() as plain text."""
+    fea, app, src = result["fea"], result["app"], result["source"]
+
+    def pct(a, b):
+        if not b:
+            return ""
+        change = round(100.0 * (a / b - 1.0), 1)
+        return "0.0 %" if change == 0 else "%+.1f %%" % change
+
+    def pf(value):                       # three decimals, and no "-0.000"
+        return "%10.3f" % (round(value, 3) + 0.0)
+
+    L = ["Q3D layer matrix reduced to the winding terminals",
+         "%s: %d nets, %s form, values in %s (%s)" % (
+             src["file"], src["nets"], src["form"], src["unit"],
+             {"file": "stated in the file", "argument": "as given",
+              "assumed": "ASSUMED, the file does not state the unit",
+              "fitted": "NOT STATED in the file, taken as the unit that fits the "
+                        "toolkit's estimate"}[src["unit_from"]])]
+    if fea["core"]:
+        L.append("Core: %s, %s." % (", ".join(fea["core"]["nets"]),
+                                    "left floating" if fea["core"]["treated_as"] == "floating"
+                                    else "taken as grounded"))
+    if fea["reference"]["nets"]:
+        L.append("Reference: %s." % ", ".join(fea["reference"]["nets"]))
+    if fea["unchecked_names"]:
+        L.append("Layers taken from the _L<number> ending alone; winding and turn come "
+                 "from this design: %s." % ", ".join(fea["unchecked_names"]))
+    L += ["", "Adjacent copper layers, pF",
+          "  %-9s %-18s %10s %10s %9s" % ("layers", "turns", "Q3D", "toolkit", "")]
+    for f, a in zip(fea["interfaces"], app["interfaces"]):
+        L.append("  %-9s %-18s %s %s %9s" % (
+            "L%d-L%d" % f["layers"],
+            "%s T%d / %s T%d" % (f["pair"][0], f["turns"][0], f["pair"][1], f["turns"][1]),
+            pf(f["C_pF"]), pf(a["C_pF"]), pct(f["C_pF"], a["C_pF"])))
+    total_f = sum(f["C_pF"] for f in fea["interfaces"])
+    total_a = sum(a["C_pF"] for a in app["interfaces"])
+    L.append("  %-28s %s %s %9s" % ("sum", pf(total_f), pf(total_a), pct(total_f, total_a)))
+    L += ["", "In the Q3D matrix and not in the toolkit's estimate, pF",
+          "  %-44s %s" % ("layers that are not neighbours, total",
+                          pf(fea["nonadjacent"]["total_pF"]))]
+    for (la, lb), c in fea["nonadjacent"]["largest"]:
+        if abs(c) >= 0.0005:
+            L.append("  %-44s %s" % ("    L%d-L%d" % (la, lb), pf(c)))
+    if fea["core"]:
+        faces = sorted(fea["core"]["layers_pF"].items(), key=lambda item: -item[1])[:2]
+        L.append("  %-44s %s" % ("layers to the core, total", pf(fea["core"]["total_pF"])))
+        for no, c in faces:
+            L.append("  %-44s %s" % ("    L%d" % no, pf(c)))
+    L.append("  %-44s %s" % ("layers to the reference, total",
+                             pf(fea["reference"]["total_pF"])))
+    L += ["", "Capacitors between the winding terminals, pF",
+          "the voltage rising around each turn, as the LTspice network is defined",
+          "  %-12s %-18s %10s %10s %9s" % ("", "between", "Q3D", "toolkit", "")]
+    for f, a in zip(fea["capacitors"], app["capacitors"]):
+        L.append("  %-12s %-18s %s %s %9s" % (
+            f["name"], "%s, %s" % f["nodes"], pf(f["pF"]), pf(a["pF"]), pct(f["pF"], a["pF"])))
+    L += ["", "The same with every layer at its mean voltage, pF",
+          "what the matrix alone supports: each layer is one potential in the solve",
+          "  %-12s %-18s %10s %10s %9s" % ("", "between", "Q3D", "toolkit", "")]
+    for f, a in zip(fea["capacitors"], app["capacitors"]):
+        L.append("  %-12s %-18s %s %s %9s" % (
+            f["name"], "%s, %s" % f["nodes"], pf(f["mean_pF"]), pf(a["mean_pF"]),
+            pct(f["mean_pF"], a["mean_pF"])))
+    L += ["", "Seen from outside, pF",
+          "  %-44s %10s %10s %9s" % ("", "Q3D", "toolkit", "")]
+    for key, value in fea["seen"].items():
+        label = ("primary to secondary barrier" if key == "barrier" else
+                 "%s to %s, both shorted" % key if isinstance(key, tuple) else
+                 "%s self, others shorted and floating" % key)
+        L.append("  %-44s %s %s %9s" % (label, pf(value), pf(app["seen"][key]),
+                                        pct(value, app["seen"][key])))
+    if max(abs(v) for v in fea["to_reference_pF"].values()) >= 0.0005:
+        L += ["", "Each terminal to the reference, pF (Q3D only)"]
+        L += ["  %-44s %s" % (t, pf(v)) for t, v in fea["to_reference_pF"].items()]
+    L += ["", "The charge that passes between windings is the same in both reductions.",
+          "They differ in the energy held inside a winding, which the mean-voltage",
+          "reduction leaves out."]
+    return "\n".join(L)
+
+
+def render_q3d_layer_fig(fig, result: dict) -> dict:
+    """STANDARD DELIVERABLE: a Q3D layer matrix beside this toolkit's
+    estimate. Left: capacitance of every adjacent copper pair, Q3D and
+    toolkit. Right: the comparison of reduce_q3d_layer_matrix() as text.
+    Returns `result` unchanged."""
+    fea, app = result["fea"], result["app"]
+    ax1, ax2 = fig.subplots(1, 2, width_ratios=[3, 2])
+    xs = np.arange(len(fea["interfaces"]))
+    ax1.bar(xs - 0.2, [f["C_pF"] for f in fea["interfaces"]], width=0.4,
+            color="#1F3864", label="Q3D")
+    ax1.bar(xs + 0.2, [a["C_pF"] for a in app["interfaces"]], width=0.4,
+            color="#9DB7D8", label="toolkit")
+    ax1.set_xticks(xs)
+    ax1.set_xticklabels(["L%d-L%d\n%s-%s" % (*f["layers"], *f["pair"])
+                         for f in fea["interfaces"]], fontsize=7)
+    ax1.set_ylabel("C (pF)")
+    ax1.set_title("adjacent copper layers: Q3D beside the toolkit estimate",
+                  fontsize=10)
+    ax1.grid(True, axis="y", lw=0.3, alpha=0.4)
+    if len(xs):
+        ax1.legend(fontsize=8)
+    ax2.axis("off")
+    heading, _, body = result["report"].partition("\n")     # the heading is the title
+    ax2.text(0.0, 0.99, body, va="top", ha="left", fontsize=6.5,
+             family="monospace", transform=ax2.transAxes)
+    fig.suptitle(heading, fontsize=10)
+    return result
+
+
+def write_q3d_expected_layer_matrix(txt_path: str, d: Derived,
+                                    plan: WindingPlan, stack: Stackup) -> str:
+    """The toolkit's estimate of the one-net-per-layer capacitance matrix
+    in the layout of a Q3D matrix export, so the two compare cell by cell
+    and read_capacitance_matrix() reads either. Written beside the script
+    by export_q3d_script(layers_as_nets=True)."""
+    estimate = layer_capacitance_matrix(d, plan, stack)
+    names, C = estimate["names"], estimate["C_pF"]
+    net = reduce_layer_capacitance(names, C, d, plan, stack)
+    L = ["ANALYTIC EXPECTATION IN Q3D MATRIX FORMAT, ONE NET PER COPPER LAYER",
+         "planar_magnetics_toolkit v%s | %d layers, %s, %g mm dielectric (er=%g)"
+         % (__version__, len(stack.layer_windings), stack.cu_weight,
+            stack.dielectric_mm, stack.er),
+         "Adjacent copper layers only: this estimate has no coupling between layers",
+         "that are not neighbours, none to the core and none to ground.",
+         "Problem Type:C",
+         "C Units:pF",
+         "",
+         "Capacitance Matrix",
+         "\t" + "\t".join(names)]
+    L += [nm + "\t" + "\t".join("%.9g" % (v + 0.0) for v in row) for nm, row in zip(names, C)]
+    L += ["", "Capacitors between the winding terminals that this matrix reduces to (pF)"]
+    L += ["  %-12s %-18s %12.4f" % (c["name"], "%s, %s" % c["nodes"], c["pF"])
+          for c in net["capacitors"]]
+    with open(txt_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(L) + "\n")
+    return txt_path
 
 
 def render_cap_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
@@ -6372,7 +7127,8 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
                       core_conductivity_S_m: float = 0.0,
                       t_adh_um: float = 0.0,
                       pcb_bottom_clearance_mm: float = None,
-                      temp_C: float = 20.0) -> str:
+                      temp_C: float = 20.0,
+                      layers_as_nets: bool = False) -> str:
     """Ansys Q3D Extractor build script (Tools -> Run Script).
 
     Same verified geometry as the Maxwell export, transformed for Q3D:
@@ -6412,6 +7168,19 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
     Terminal/net naming conventions vary slightly across Q3D versions; if
     AssignSource complains about the net name, re-pick the two printed
     faces by hand - the coordinates are in the comments.
+
+    layers_as_nets=True (v7.9) writes the CAPACITANCE model instead: every
+    copper layer is its own conductor and so its own net, named like its
+    turn (P1_t1_L02). The via barrels are cut between the layers they join
+    (via_barrel_spans), the core is a conductor that the solve leaves
+    floating, there are no sources or sinks and the setup solves
+    capacitance only. A winding kept as one net is one potential, so its
+    matrix says nothing about the voltage along it; the layer matrix is
+    what reduce_layer_capacitance() turns into the capacitors between the
+    winding terminals. The companion file is
+    <name>_expected_layer_matrix.txt: the same matrix as this toolkit
+    estimates it, in the layout of a Q3D matrix export.
+    core_conductivity_S_m is not used in this mode.
     """
     import os
     import tempfile
@@ -6426,7 +7195,8 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
         export_maxwell_script(base, d, plan, stack, pcb_margin, decimate,
                               "planar_xfmr_q3d", core, gap_mm, mat,
                               material_grade, t_adh_um=t_adh_um, temp_C=temp_C,
-                              pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+                              pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
+                              **({"layer_bodies": True} if layers_as_nets else {}))
         src = base.read_text(encoding="utf-8")
 
     src = src.replace(
@@ -6447,7 +7217,10 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
 
     if core is None:
         core = CoreDims()
-    _, vias, meta = assemble_stack3d(d, plan, stack)
+    placements, vias, meta = assemble_stack3d(d, plan, stack)
+    if layers_as_nets:
+        return _write_q3d_layer_script(path, src[:a], src[b:], d, plan, stack,
+                                       placements, adaptive_freq_hz, include_core)
     Rv = meta["via_ring_r"]
     L = []
     w = L.append
@@ -6551,6 +7324,77 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
                 f_hz=adaptive_freq_hz, temp_C=temp_C, core=core,
                 t_adh_um=t_adh_um)
             os.replace(report, dest.with_name(dest.stem + "_expected_matrices.txt"))
+        os.replace(script, dest)
+    return path
+
+
+def _write_q3d_layer_script(path, head, tail, d, plan, stack, placements,
+                            adaptive_freq_hz, include_core) -> str:
+    """Finish the one-net-per-layer Q3D script: nets, capacitance-only
+    setup, and the expected layer matrix beside it."""
+    import os
+    import tempfile
+    from pathlib import Path
+
+    nets = [layer_net_name(pl) for pl in sorted(placements, key=lambda q: q.layer)]
+    dest = Path(path)
+    expected = dest.stem + "_expected_layer_matrix.txt"
+    L = []
+    w = L.append
+    w("# === Q3D NETS AND SETUP: ONE NET PER COPPER LAYER, CAPACITANCE ONLY ===")
+    w("# A winding kept as one net is one potential: its matrix cannot show")
+    w("# the voltage along the winding. Here every layer is its own net, so")
+    w("# the matrix holds the capacitance between every two layers, and the")
+    w("# toolkit reduces it to the capacitors between the winding terminals.")
+    w("# NET CHECK before trusting the result - %d copper nets%s:"
+      % (len(nets), " plus the core" if include_core else ""))
+    for k in range(0, len(nets), 6):
+        w("#   " + "  ".join(nets[k:k + 6]))
+    if include_core:
+        w("#   CORE_TOP / CORE_BOT: one net when the two halves touch, two when")
+        w("#   a bondline separates them. Leave it a signal net: it floats.")
+    w("# Fewer copper nets than that means two layers still touch somewhere;")
+    w("# more means a piece of barrel or a pin did not join its layer.")
+    w("# No sources or sinks: a capacitance solve needs none. If Q3D asks for")
+    w("# them, an RL solve is switched on in the setup - switch it off.")
+    if not include_core:
+        w('oEditor.Delete(["NAME:Selections", "Selections:=", '
+          '"CORE_TOP,CORE_BOT"])')
+    w('oModule = oDesign.GetModule("BoundarySetup")')
+    w("oModule.AutoIdentifyNets()")
+    w('oAnalysis = oDesign.GetModule("AnalysisSetup")')
+    w('oAnalysis.InsertSetup("Matrix", ["NAME:Setup1", '
+      '"AdaptiveFreq:=", "%gHz", "SaveFields:=", False, "Enabled:=", True,'
+      % adaptive_freq_hz)
+    w('    ["NAME:Cap", "MaxPass:=", 15, "MinPass:=", 2, '
+      '"MinConvPass:=", 2, "PerError:=", 0.5, "PerRefine:=", 30, '
+      '"AutoIncreaseSolutionOrder:=", True, "SolutionOrder:=", "High", '
+      '"Solver Type:=", "Iterative"]])')
+    w("# AFTER THE SOLVE: Results > Solution Data > Matrix, capacitance, the")
+    w("# Maxwell form of the matrix (not the SPICE form), Export Matrix to a")
+    w("# text file. Add a chassis plate as a ground net first if you want the")
+    w("# winding-to-chassis terms; the toolkit reads a ground net as the")
+    w("# reference. Then, in Planar Magnetics Studio: Design review > Export >")
+    w("# Read Q3D layer matrix, or reduce_q3d_layer_matrix() in a script.")
+    w("# The same export from the AEDT command window (not run by the toolkit;")
+    w("# if the call differs on your version, use the menu):")
+    w('#   oDesign.ExportMatrixData("C:/path/layer_matrix.txt", "C", "", '
+      '"Setup1:LastAdaptive", "Original", "ohm", "nH", "pF", "mSie", %g, '
+      '"Maxwell", 0, False)' % adaptive_freq_hz)
+    w("# Toolkit estimate of this matrix, same layout: " + expected)
+    # the shared closing comment speaks of excitations; this build has none
+    ready = ("# Model is solve-ready: cores, region, 1A excitations, matrix and\n"
+             "# setup are all created above.")
+    if ready in tail:
+        tail = tail.replace(ready, "# Model is ready to solve: conductors, nets and the capacitance\n"
+                                   "# setup are created above.")
+    out = head + "\n".join(L) + tail
+    with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
+        script = Path(scratch) / "build.py"
+        script.write_text(out, encoding="utf-8")
+        report = Path(scratch) / "matrix.txt"
+        write_q3d_expected_layer_matrix(report, d, plan, stack)
+        os.replace(report, dest.with_name(expected))
         os.replace(script, dest)
     return path
 
