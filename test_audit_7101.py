@@ -1251,9 +1251,6 @@ class KicadRuleTests(_ExportBench):
             self.assertEqual(rules["min_copper_edge_clearance_mm"], 0.29)
             self.assertLess(rules["min_copper_edge_clearance_mm"], min(rules["distances_mm"].values()))
             self.assertEqual(rules["as_drawn_mm"], rules["distances_mm"][rules["at"]])
-        probe = pm.kicad_design_rules(self.wide, *self.forward[:2], pcb_margin=3.0, test_points=True)
-        self.assertAlmostEqual(probe["distances_mm"]["probe pad to the board outline"], 0.45, places=12)
-        self.assertEqual(probe["min_copper_edge_clearance_mm"], 0.29)
         # tighter margins give a tighter rule: it follows the artwork
         close = pm.derive(self.core, pm.Margins(cu2cu=.6, slot_radius_mm=.5, cu2pcb_in=0.2))
         self.assertEqual(pm.kicad_design_rules(close, *self.forward[:2])["min_copper_edge_clearance_mm"], 0.19)
@@ -1305,8 +1302,10 @@ class KicadRuleTests(_ExportBench):
         bare = self.base / "bare.kicad_pcb"
         pm.export_kicad(str(bare), self.wide, plan, stack, project_rules=False)
         self.assertFalse((self.base / "bare.kicad_pro").exists())
-        pm.export_kicad_testboard(str(self.base / "probe.kicad_pcb"), self.wide, plan, stack)
-        self.assertTrue((self.base / "probe.kicad_pro").exists())
+        exposed = self.base / "exposed.kicad_pcb"
+        pm.export_kicad(str(exposed), self.wide, plan, stack, expose_winding_terminals=True)
+        exposed_rules = json.loads(exposed.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+        self.assertEqual(exposed_rules["board"], written["board"])
 
 
 # ------------------------------------------------------------------------------

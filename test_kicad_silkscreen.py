@@ -1,4 +1,4 @@
-"""Read both printable silhouettes from the actual KiCad exporters."""
+"""Read both printable silhouettes from KiCad boards with covered and exposed terminals."""
 import math
 import re
 import tempfile
@@ -33,13 +33,12 @@ class KiCadSilkscreenTests(unittest.TestCase):
                 plan = pm.WindingPlan("inductor" if len(windings) == 1 else "transformer", windings)
                 stack = pm.Stackup(layers, **copper)
                 _, sites, meta = pm.assemble_stack3d(d, plan, stack)
-                for probe in (False, True):
-                    with self.subTest(layers=layers, probe=probe):
+                for exposed in (False, True):
+                    with self.subTest(layers=layers, exposed=exposed):
                         path = Path(folder) / "case.kicad_pcb"
-                        exporter = pm.export_kicad_testboard if probe else pm.export_kicad
-                        exporter(str(path), d, plan, stack)
+                        pm.export_kicad(path, d, plan, stack, expose_winding_terminals=exposed)
                         board = path.read_text()
-                        g = pm.pcb_geometry(d, meta, 3.0 if probe else 1.5)
+                        g = pm.pcb_geometry(d, meta, 1.5)
                         surfaces = []
                         for fill in re.findall(r'^    \(filled_polygon \(layer "[FB]\.Cu"\) \(pts (.*)\)\)$', board, re.M):
                             vertices = re.findall(r'\(xy ([-.\d]+) ([-.\d]+)\)', fill)
@@ -47,23 +46,14 @@ class KiCadSilkscreenTests(unittest.TestCase):
                             xy[:, 1] *= -1  # Convert board Y to model Y.
                             surfaces.append(xy)
                         anchors, lands = [], []
-                        probe_pads = {int(pin): np.array([float(x), float(y)])
-                                      for pin, x, y in re.findall(
-                                          r'\(pad "(\d+)" thru_hole circle \(at ([-.\d]+) ([-.\d]+)\) \(size 2\.3 2\.3\)',
-                                          board)}
                         self.assertEqual(board.count("(gr_text "), 2*len(sites))
                         self.assertEqual(len(dot.findall(board)), 2*len(windings))
-                        for pin, site in enumerate(sites, 1):
+                        for site in sites:
                             angle = math.radians(site.angle_deg)
-                            external = probe and site.kind != "link"
-                            center = (probe_pads[pin] if external else
-                                      meta["via_ring_r"] * np.array([math.cos(angle), -math.sin(angle)]))
+                            center = meta["via_ring_r"] * np.array([math.cos(angle), -math.sin(angle)])
                             anchors.append(center)
-                            if external:
-                                lands.append((center, 1.15))
-                            else:
-                                lands.extend((np.array([x, -y]), r+.175)
-                                             for x, y, r in pm._site_barrels(d, site.angle_deg))
+                            lands.extend((np.array([x, -y]), r+.175)
+                                         for x, y, r in pm._site_barrels(d, site.angle_deg))
 
                         front = {}
                         for face in ("F", "B"):
@@ -114,10 +104,10 @@ class KiCadSilkscreenTests(unittest.TestCase):
                                               pm.Winding("S1", "secondary", 2)])
         stack = pm.Stackup(["P1"]*4 + ["S1"]*2, cu_weight="2 oz", dielectric_mm=.127, er=3.4, tan_d=.002)
         with tempfile.TemporaryDirectory() as folder:
-            for exporter in (pm.export_kicad, pm.export_kicad_testboard):
-                with self.subTest(exporter=exporter.__name__):
+            for exposed in (False, True):
+                with self.subTest(exposed=exposed):
                     path = Path(folder) / "compact.kicad_pcb"
-                    exporter(str(path), d, plan, stack)
+                    pm.export_kicad(path, d, plan, stack, expose_winding_terminals=exposed)
                     labels = re.findall(r'\(gr_text "(\d+)"', path.read_text())
                     self.assertCountEqual(labels, [str(n) for n in range(1, 9)]*2)
 

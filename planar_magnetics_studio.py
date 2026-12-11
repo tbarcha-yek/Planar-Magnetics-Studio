@@ -12,6 +12,8 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.12.0 The KiCad board export optionally opens the solder mask on both
+        faces of the winding terminals.
   v7.11.1 The KiCad test board continues each winding terminal straight
         to its external plated hole.
   v7.11.0 Winding artwork uses circular arcs and straight lines. The
@@ -230,7 +232,7 @@ from planar_magnetics_toolkit import (__version__, CoreDims, Margins, Winding, v
                                         CORE_MATERIALS, gapped_A_L_nH,
                                         render_coupling_fig, render_op_fig,
                                         export_dxf, export_kicad, kicad_design_rules,
-                                        export_kicad_testboard, kicad_stack_note,
+                                        kicad_stack_note,
                                         export_maxwell_script,
                                         export_q3d_script,
                                         export_maxwell_eddy_script,
@@ -761,6 +763,7 @@ class CoilApp(tk.Tk):
         self.pcb_h_var = tk.StringVar(value="")
         self.freq_var = tk.StringVar(value="350")
         self.temp_var = tk.StringVar(value="25")
+        self.expose_winding_terminals = tk.BooleanVar(master=self, value=False)
         self.pcb_c_bot_mm = None     # resolved on Continue (None=centered)
         self.default_f_khz = 350.0
         self.default_temp_C = 25.0
@@ -2248,10 +2251,12 @@ class CoilApp(tk.Tk):
         ttk.Label(analysis, text=details, style="Note.TLabel", justify="left",
                   wraplength=244).pack(anchor="w", pady=(4, 0))
 
-        for label, actions in (("PCB artwork", (("KiCad board", self.export_kicad_file),
-                                       ("KiCad test board", self.export_kicad_test_file),
-                                       ("DXF drawing", self.export_dxf_file))),
-                               ("Ansys scripts", (("Maxwell", self.export_maxwell_file),
+        ttk.Label(exports, text="PCB artwork", style="Section.TLabel").pack(anchor="w", pady=(4, 6))
+        ttk.Checkbutton(exports, text="Expose winding terminals for soldering",
+                        variable=self.expose_winding_terminals).pack(anchor="w", pady=(0, 2))
+        ttk.Button(exports, text="KiCad board", command=self.export_kicad_file).pack(fill="x", pady=2)
+        ttk.Button(exports, text="DXF drawing", command=self.export_dxf_file).pack(fill="x", pady=2)
+        for label, actions in (("Ansys scripts", (("Maxwell", self.export_maxwell_file),
                                         ("Q3D Extractor", self.export_q3d_file),
                                         ("Read Q3D layer matrix", self.show_q3d_layers),
                                         ("Maxwell Eddy Current", self.export_eddy_file))),
@@ -2509,28 +2514,6 @@ class CoilApp(tk.Tk):
             "dielectric properties in AEDT for a winding-to-core capacitance study.",
             parent=self)
 
-    def export_kicad_test_file(self):
-        path = filedialog.asksaveasfilename(
-            defaultextension=".kicad_pcb",
-            filetypes=[("KiCad board", "*.kicad_pcb")], parent=self)
-        if not path:
-            return
-        _, _, d, _ = self.coil_state
-        try:
-            had_project = os.path.exists(os.path.splitext(path)[0] + ".kicad_pro")
-            export_kicad_testboard(path, d, self.winding_plan,
-                                   self.stackup)
-            messagebox.showinfo(
-                "KiCad test-board export",
-                "Test board written. Each terminal arm continues straight on its winding layers "
-                "to a numbered 2.3 mm land with a 1.5 mm finished hole. "
-                "A dot identifies each winding start.\n\n"
-                + self._kicad_rule_note(d, had_project, pcb_margin=3.0, test_points=True)
-                + kicad_stack_note(len(self.stackup.layer_windings)),
-                parent=self)
-        except Exception as e:
-            messagebox.showerror("KiCad test export", str(e), parent=self)
-
     def export_kicad_file(self):
         path = filedialog.asksaveasfilename(
             defaultextension=".kicad_pcb",
@@ -2540,11 +2523,14 @@ class CoilApp(tk.Tk):
         _, _, d, _ = self.coil_state
         try:
             had_project = os.path.exists(os.path.splitext(path)[0] + ".kicad_pro")
-            export_kicad(path, d, self.winding_plan, self.stackup)
+            expose = self.expose_winding_terminals.get()
+            export_kicad(path, d, self.winding_plan, self.stackup, expose_winding_terminals=expose)
+            mask_note = ("The solder mask exposes the IN and OUT terminal pads on both faces."
+                         if expose else "The solder mask covers the winding terminal pads.")
             messagebox.showinfo(
                 "KiCad export",
                 "Board written in KiCad v8 format. Each winding has numbered "
-                "IN and OUT terminal pads. Vias join the intermediate turns. "
+                f"IN and OUT terminal pads. {mask_note}\n\n"
                 "Refill the zones and review DRC before plotting.\n\n"
                 + self._kicad_rule_note(d, had_project)
                 + kicad_stack_note(len(self.stackup.layer_windings)),
@@ -2552,9 +2538,9 @@ class CoilApp(tk.Tk):
         except Exception as e:
             messagebox.showerror("KiCad export", str(e), parent=self)
 
-    def _kicad_rule_note(self, d, had_project, **board):
+    def _kicad_rule_note(self, d, had_project):
         """v7.10.1: what a zone refill needs, and whether the project file carries it."""
-        rules = kicad_design_rules(d, self.winding_plan, self.stackup, **board)
+        rules = kicad_design_rules(d, self.winding_plan, self.stackup)
         value = rules["min_copper_edge_clearance_mm"]
         if had_project:
             return ("A project file of this name was already there and was left as it is. Before "

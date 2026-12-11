@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.11.1  (__version__ below)
+TOOLKIT VERSION v7.12.0  (__version__ below)
+  v7.12.0 A single KiCad export keeps the original device and optionally
+        opens both solder-mask layers at its IN and OUT terminal lands.
   v7.11.1 The KiCad test board lengthens each terminal arm along its own
         sides and centers the external plated hole on its new rounded end.
   v7.11.0 Native winding arcs for KiCad, DXF and Ansys. The KiCad test
@@ -962,7 +964,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.11.1"
+__version__ = "7.12.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -1383,12 +1385,11 @@ def winding_segments(d: Derived, rot_deg: float = 0.0, *, tab_extensions=(0., 0.
     return segments
 
 
-def _sample_winding(d: Derived, max_sagitta_mm: float, step: int = None,
-                    *, tab_extensions=(0., 0.)) -> np.ndarray:
+def _sample_winding(d: Derived, max_sagitta_mm: float, step: int = None) -> np.ndarray:
     if max_sagitta_mm is not None and (not np.isfinite(max_sagitta_mm) or max_sagitta_mm <= 0):
         raise ValueError("Maximum chord deviation must be finite and positive.")
     points = []
-    for kind, *data in _winding_primitives(d, tab_extensions):
+    for kind, *data in _winding_primitives(d):
         if kind == "line":
             start, end = data
             if max_sagitta_mm is None:
@@ -3338,11 +3339,10 @@ def _validate_outline_step(decimate: int) -> None:
         raise ValueError("Outline sampling step must be a positive integer")
 
 
-def _export_outline(d: Derived, decimate: int, *, max_sagitta_mm: float = 0.001,
-                    tab_extensions=(0., 0.)) -> np.ndarray:
+def _export_outline(d: Derived, decimate: int, *, max_sagitta_mm: float = 0.001) -> np.ndarray:
     """Polygon vertices with implicit closure, retaining joins and the sagitta bound."""
     _validate_outline_step(decimate)
-    return _sample_winding(d, max_sagitta_mm, min(decimate, 8), tab_extensions=tab_extensions)[:-1]
+    return _sample_winding(d, max_sagitta_mm, min(decimate, 8))[:-1]
 
 
 def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
@@ -3461,134 +3461,6 @@ def kicad_stack_note(n_layers: int) -> str:
     return ""
 
 
-def _kicad_test_terminals(d, plan, placements, sites, g, outline, pad_ring):
-    """Extend each terminal along its own two parallel walls and check its complete copper."""
-    from matplotlib.path import Path as MplPath
-
-    if d.via_drill_mm is None:
-        raise ValueError("KiCad test board: enter a physical via drill diameter for PCB artwork.")
-    cap_r, pad_r = d.r_cap, 1.15
-    cap_x, cap_y = d.half_slit + cap_r, d.y_tab_top - cap_r
-    if pad_ring <= via_ring_r(d):
-        raise ValueError("KiCad test board: increase PCB margin to place the terminals outside the winding caps.")
-    # In the unrotated frame both tab axes are vertical. Their centers have
-    # equal and opposite X, so a single length reaches the desired pin ring.
-    outer_y = np.sqrt(pad_ring**2 - cap_x**2)
-    gap_required = 2 * d.half_slit
-    edge_required = d.dout_pcb / 2 - d.r_out_win
-    boundary = []
-    for kind, start, *data in _winding_primitives(d):
-        if kind == "line":
-            if start != data[0]:
-                boundary.append((kind, start, data[0]))
-        else:
-            radius, first, last = data
-            if radius > 0 and first != last:
-                boundary.append((kind, start, radius, first, last - first))
-    winding_fill = MplPath(outline)
-    rows = {}
-
-    def require(actual, target, pin, feature):
-        if actual < target - 1e-6:
-            raise ValueError(f"KiCad test board: pin {pin} clearance to {feature} is "
-                             f"{actual:.3f} mm (minimum {target:.3f} mm) in this fixture layout. "
-                             "Increase terminal spacing or export the standard board.")
-
-    def arm_distance(row, point):
-        projection = np.clip(np.dot(point - row["start"], row["axis"]), 0., row["length"])
-        return np.linalg.norm(point - row["start"] - projection * row["axis"]) - cap_r
-
-    for pin, site in enumerate(sites, 1):
-        if site.kind == "link":
-            continue
-        turn = 1 if site.kind == "in" else plan.turns_of(site.winding)
-        sheets = [pl for pl in placements if pl.winding == site.winding and pl.turn == turn]
-        rotation = sheets[0].rot_deg
-        right = (site.kind == "in") == (plan.chi_sign > 0)
-        x = cap_x if right else -cap_x
-        start, opposite, axis = _rot2d(np.array([[x, cap_y], [-x, cap_y], [0., 1.]]), rotation)
-        length = outer_y - cap_y
-        # Large winding caps can require a setback greater than the probe
-        # annulus. Shorten along the same axis if the square edge limits it.
-        limit = g["half"] - edge_required - max(cap_r, pad_r)
-        for coordinate, direction in zip(start, axis):
-            if abs(direction) > 1e-12:
-                length = min(length, (np.copysign(limit, direction) - coordinate) / direction)
-        if length <= 0.:
-            raise ValueError(f"KiCad test board: increase PCB margin to extend pin {pin} along the winding arm.")
-        end = start + length * axis
-        layers = tuple(pl.layer for pl in sheets)
-        row = dict(start=start, end=end, axis=axis, length=length, layers=layers,
-                   side=0 if right else 1)
-        rows[pin] = row
-
-        # The external land is present on every sheet, even where it does not
-        # connect. A single KiCad net can contain distinct series turn nodes.
-        for pl in placements:
-            if pl.layer in layers:
-                require(min(arm_distance(row, opposite), np.linalg.norm(end-opposite)-pad_r) - cap_r,
-                        gap_required, pin, f"opposite tab on L{pl.layer + 1}")
-            else:
-                local = _rot2d(end[None, :], -pl.rot_deg)
-                dist = (0. if winding_fill.contains_point(local[0]) else
-                        min(np.linalg.norm(local - _project_points(local, part)) for part in boundary))
-                require(dist - pad_r, gap_required, pin, f"{pl.winding} turn {pl.turn} on L{pl.layer + 1}")
-
-        for other in sites:
-            if other.kind == "link":
-                for vx, vy, barrel_r in _site_barrels(d, other.angle_deg):
-                    at = np.array([vx, vy])
-                    dist = min(arm_distance(row, at), np.linalg.norm(at-end) - pad_r)
-                    require(dist - barrel_r - .175, gap_required, pin, f"{other.winding} link land")
-        reach = max(np.max(np.abs(start)) + cap_r, np.max(np.abs(end)) + max(cap_r, pad_r))
-        require(g["half"] - reach, edge_required, pin, "board edge")
-        center_gap = min(arm_distance(row, np.zeros(2)), np.linalg.norm(end) - pad_r)
-        require(center_gap - g["hole_r"], edge_required, pin, "center hole")
-        centers = np.array([start, end])
-        signed, _ = _point_slot_distance(g, centers)
-        require(min(-signed[0]-cap_r, -signed[1]-max(cap_r, pad_r)), edge_required, pin, "core-leg slot")
-        for side in (-1, 1):
-            gap, _, _ = _polygon_route_distance(centers, g, side)
-            require(gap - cap_r, edge_required, pin, "core-leg slot")
-
-        for other_pin, other in rows.items():
-            if other_pin == pin:
-                continue
-            if site.winding == sites[other_pin-1].winding and plan.turns_of(site.winding) == 1 and cap_r < pad_r - 1e-6:
-                # Both walls of this horseshoe are prolonged. Regardless of
-                # which pad is nearer, the farther pin's parallel arm passes
-                # alongside it. Axially staggering the holes cannot fix that gap.
-                best_gap = 2*cap_x - cap_r - pad_r
-                raise ValueError(f"KiCad test board: pins {other_pin} and {pin} on {site.winding} have at most "
-                                 f"{best_gap:.3f} mm pad-to-arm clearance (minimum {gap_required:.3f} mm). "
-                                 "For two straight one-turn arms, increase the winding terminal land diameter "
-                                 "to at least 2.30 mm to match the external pads, or export the standard board.")
-            require(np.linalg.norm(end-other["end"]) - 2*pad_r, gap_required, pin, f"pin {other_pin} pad")
-            require(arm_distance(other, end) - pad_r, gap_required, pin, f"pin {other_pin} extension")
-            require(arm_distance(row, other["end"]) - pad_r, gap_required, pin, f"pin {other_pin} pad")
-            if set(layers).intersection(other["layers"]):
-                # Two straight capsules meet at their nearest centerline
-                # points. In the interior of both lines they can only cross
-                # or be parallel; the latter is covered by endpoint tests.
-                between = min(arm_distance(other, point) for point in centers)
-                between = min(between, arm_distance(row, other["start"]), arm_distance(row, other["end"]))
-                other_centers = np.array([other["start"], other["end"]])
-                if MplPath(centers).intersects_path(MplPath(other_centers), filled=False):
-                    between = -cap_r
-                require(between - cap_r, gap_required, pin, f"pin {other_pin} extension")
-    return rows
-
-
-def export_kicad_testboard(path: str, d: Derived, plan: WindingPlan,
-                           stack: Stackup) -> str:
-    """Board with a 3 mm margin and a 1.5 mm finished probe hole
-    on a 2.3 mm plated-through pad at each winding terminal.
-    Every physical sheet of a terminal turn connects directly to its external hole.
-    """
-    return export_kicad(path, d, plan, stack, pcb_margin=3.0,
-                        test_points=True)
-
-
 def kicad_design_rules(d: Derived, plan: WindingPlan, stack: Stackup,
                        pcb_margin: float = 1.5, test_points: bool = False) -> dict:
     """The board-setup rule a KiCad zone refill needs to leave this artwork
@@ -3606,6 +3478,9 @@ def kicad_design_rules(d: Derived, plan: WindingPlan, stack: Stackup,
     Returns {"min_copper_edge_clearance_mm", "as_drawn_mm": the smallest
     distance, "at": which pair it is, "distances_mm": every pair measured}.
     """
+    if test_points:
+        raise ValueError("The separate KiCad test board was removed in 7.12.0. "
+                         "Use the device board and its original winding terminal clusters.")
     _placements, _vias, meta = assemble_stack3d(d, plan, stack)
     g = pcb_geometry(d, meta, pcb_margin)
     check = via_geometry_check(d, plan, meta["axes_deg"], decimate=1)
@@ -3615,8 +3490,6 @@ def kicad_design_rules(d: Derived, plan: WindingPlan, stack: Stackup,
              "via land to a leg cut-out": check["via_slot_clearance_mm"],
              "winding copper to the centre hole": d.r_in_win - g["hole_r"],
              "copper to the board outline": g["half"] - reach}
-    if test_points:
-        found["probe pad to the board outline"] = 1.6 - 2.3 / 2.0
     found = {k: float(v) for k, v in found.items() if v is not None and np.isfinite(v)}
     at = min(found, key=found.get)
     rule = max(0.01, np.floor((found[at] - 0.01) * 1000.0 + 1e-9) / 1000.0)
@@ -3659,7 +3532,7 @@ def _kicad_zone_boundary(segments) -> str:
     return " ".join(items)
 
 
-def _kicad_pin_marks(d, sites, g, surface_polygons, test_terminals, *, refine=False):
+def _kicad_pin_marks(d, sites, g, surface_polygons, *, refine=False):
     """Place both faces' marks in board XY. Each mark stays nearest its own pin.
 
     Reserve the entire glyph bounding circle (including stroke), the physical
@@ -3671,16 +3544,10 @@ def _kicad_pin_marks(d, sites, g, surface_polygons, test_terminals, *, refine=Fa
     # Allow 1 µm for coordinate rounding on top of 0.20 mm clear ink.
     clearance, dot_radius = 0.201, 0.35
     anchors, lands = [], []
-    for pin, site in enumerate(sites, 1):
+    for site in sites:
         angle = np.radians(site.angle_deg)
-        ray = np.array([np.cos(angle), np.sin(angle)])
-        if pin in test_terminals:
-            terminal = test_terminals[pin]
-            center = np.asarray(terminal["end"])
-            lands.append((*center, 1.15))  # 2.30 mm exposed test pad
-        else:
-            center = via_ring_r(d) * ray
-            lands.extend((x, y, r + 0.175) for x, y, r in _site_barrels(d, site.angle_deg))
+        center = via_ring_r(d) * np.array([np.cos(angle), np.sin(angle)])
+        lands.extend((x, y, r + 0.175) for x, y, r in _site_barrels(d, site.angle_deg))
         anchors.append(center)
     anchors = np.asarray(anchors)
     # Keep the bounding disk of each mark clear of every visible foil edge.
@@ -3798,14 +3665,15 @@ def _kicad_pin_marks(d, sites, g, surface_polygons, test_terminals, *, refine=Fa
         if len(marks) == len(sites):
             return marks
     if not refine:
-        return _kicad_pin_marks(d, sites, g, surface_polygons, test_terminals, refine=True)
+        return _kicad_pin_marks(d, sites, g, surface_polygons, refine=True)
     raise ValueError("KiCad silkscreen: pin numbers and polarity dots need more room. "
                      "Increase the PCB margin or the spacing between winding terminals.")
 
 
 def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
                  pcb_margin: float = 1.5, decimate: int = 2,
-                 test_points: bool = False, project_rules: bool = True) -> str:
+                 test_points: bool = False, project_rules: bool = True, *,
+                 expose_winding_terminals: bool = False) -> str:
     """Write a KiCad board file (.kicad_pcb, v8 format - KiCad 9 opens
     and migrates it on save).
 
@@ -3819,9 +3687,10 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
       boundary preserves the circular arcs and straight tangents. The
       cached fill samples the same boundary to at most 0.001 mm chord
       deviation. KiCad applies its own tolerances on subsequent fills.
-    - Each winding terminal is a numbered pin. On a standard board its
-      plated holes share that pin. On a test board each terminal sheet
-      reaches a single external PTH instead. Internal turn links are vias.
+    - Each winding terminal is a numbered pin. All holes in its original
+      cluster share that pin. expose_winding_terminals=True adds front and
+      back solder-mask openings at each IN/OUT land. Intermediate turn-link
+      vias stay tented. The retired test_points mode must be False.
     - Edge.Cuts: board square, centre hole, and both leg slots
       (internal closed contours = cutouts).
     - Physical stackup table carries the copper / dielectric build.
@@ -3851,15 +3720,6 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     net_no = {w.name: i + 1 for i, w in enumerate(plan.windings)}
     zthick = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
 
-    r_tp = g["half"] - 1.6  # probe pad centre radius; 0.45 mm minimum edge setback
-    test_terminals = (_kicad_test_terminals(d, plan, placements, vias, g, outline, r_tp)
-                      if test_points else {})
-
-    extensions_by_layer = {}
-    for terminal in test_terminals.values():
-        for layer in terminal["layers"]:
-            pair = extensions_by_layer.setdefault(layer, [0., 0.])
-            pair[terminal["side"]] = terminal["length"]
     surface_polygons = []
 
     L = []
@@ -3873,9 +3733,6 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
       'winding sense (chirality): %s")' % (__version__, meta["chirality"]))
     if kicad_stack_note(nl):
         a('    (comment 2 "%s")' % kicad_stack_note(nl))
-    if test_points:
-        a('    (comment 3 "External winding pins: 1.5 mm finished hole in a 2.3 mm pad. '
-          'Every physical sheet of its terminal turn connects to the pin.")')
     # v7.10.1: the rule a zone refill needs, carried in the board file as well
     rules = kicad_design_rules(d, plan, stack, pcb_margin, test_points)
     a('    (comment 4 "Before a zone refill: Board Setup, Constraints, copper to edge '
@@ -3910,16 +3767,13 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     a('  (net 0 "")')
     for w in plan.windings:
         a('  (net %d "%s")' % (net_no[w.name], w.name))
-    # KiCad's editable contour, cached fill and silkscreen clearance all use
-    # the same physical sheet, including either elongated terminal arm.
+    # The editable boundary, cached fill and legend follow the same winding geometry.
     for pl in sorted(placements, key=lambda q: q.layer):
-        extensions = extensions_by_layer.get(pl.layer, (0., 0.))
-        profile = _export_outline(d, decimate, tab_extensions=extensions) if any(extensions) else outline
-        xy = _rot2d(profile, pl.rot_deg)
+        xy = _rot2d(outline, pl.rot_deg)
         if pl.layer in (0, nl-1):
             surface_polygons.append(xy)
         lay = names[pl.layer]
-        boundary = _kicad_zone_boundary(winding_segments(d, pl.rot_deg, tab_extensions=extensions))
+        boundary = _kicad_zone_boundary(winding_segments(d, pl.rot_deg))
         pts = " ".join("(xy %.6f %.6f)" % (x, -y) for x, y in xy)
         a('  (zone (net %d) (net_name "%s") (layer "%s") (uuid "%s")'
           % (net_no[pl.winding], pl.winding, lay,
@@ -3936,25 +3790,18 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
         raise ValueError("Enter a physical via drill diameter for PCB artwork. The solid-column model has no drill size.")
     via_sz = d.via_drill_mm + 0.35
     drill = d.via_drill_mm - 2 * d.via_plating_um / 1000.0
+    terminal_layers = '"*.Cu" "*.Mask"' if expose_winding_terminals else '"*.Cu"'
     terminal_pads = []
     for i, v in enumerate(vias):
-        if i + 1 in test_terminals:
-            x, y = test_terminals[i + 1]["end"]
-            terminal_pads.append(
-                '    (pad "%d" thru_hole circle (at %.9f %.9f) (size 2.3 2.3) '
-                '(drill 1.5) (layers "*.Cu" "*.Mask") (net %d "%s") (pinfunction "%s_%s") '
-                '(uuid "%s"))' % (i + 1, x, -y, net_no[v.winding], v.winding,
-                                   v.winding, v.kind.upper(), _uid(("external_terminal", i))))
-            continue
         for j, (x, y, _) in enumerate(_site_barrels(d, v.angle_deg)):
             if v.kind != "link":
                 # A terminal is a pin, even when several barrels share its land.
                 # Use the existing silk site number for every hole in that pin.
                 terminal_pads.append(
                     '    (pad "%d" thru_hole circle (at %.6f %.6f) (size %.3f %.3f) '
-                    '(drill %.3f) (layers "*.Cu") (net %d "%s") (pinfunction "%s_%s") '
+                    '(drill %.3f) (layers %s) (net %d "%s") (pinfunction "%s_%s") '
                     '(uuid "%s"))'
-                    % (i + 1, x, -y, via_sz, via_sz, drill, net_no[v.winding],
+                    % (i + 1, x, -y, via_sz, via_sz, drill, terminal_layers, net_no[v.winding],
                        v.winding, v.winding, v.kind.upper(), _uid(("terminal_pad", i, j))))
             else:
                 a('  (via (at %.6f %.6f) (size %.3f) (drill %.3f) '
@@ -3971,7 +3818,7 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
         a('  )')
     # Physical pin identities stay the same from either face. The back
     # lettering reads normally when the manufactured board is turned over.
-    marks = _kicad_pin_marks(d, vias, g, surface_polygons, test_terminals)
+    marks = _kicad_pin_marks(d, vias, g, surface_polygons)
     for pin in sorted(marks):
         (x, y), dot = marks[pin]
         for face in ("F", "B"):

@@ -1,4 +1,4 @@
-# Three rehearsal designs for Planar Magnetics Studio 7.11.1
+# Three rehearsal designs for Planar Magnetics Studio 7.12.0
 
 These are provisional teaching examples. All three use the same ER23/3.6/13 core set so a change in center-post gap or winding turns has a visible effect on inductance. Voltages, currents, gaps and targets are illustrative assumptions for the presentation.
 
@@ -8,6 +8,8 @@ These are provisional teaching examples. All three use the same ER23/3.6/13 core
 2. Select **Continue →** to review **Windings**, then **Continue →** to inspect the layer assignments in **Stackup**. Another **Continue →** opens **Design review**. **Coupling / inductance matrix** shows terminal inductance. Close that window and open **Operating point**.
 3. Enter the temporary fields from the second table, select **Recompute**, and read **Results**. A copied report includes the input values. **Save settings…** records the physical design and default frequency and temperature. The pulse voltage and width, load currents, starting flux, current-density limit, 3D AC factor and the **Winding currents** choice must be reentered each time the Operating point window opens.
 4. To change examples, close any open analysis window. Select **← Back** three times to reach **Coil**, then select **Load settings…**.
+
+For a board you can solder bench leads to, open **Design review → Export**, select **Expose winding terminals for soldering**, and choose **KiCad board**. The original terminal clusters are exposed on both faces.
 
 ## What the files contain
 

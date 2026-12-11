@@ -113,40 +113,19 @@ class WindingContourTests(unittest.TestCase):
             path = Path(root) / 'winding.kicad_pcb'
             for sense in ('CW', 'CCW'):
                 plan = pm.WindingPlan('transformer', windings, chirality=sense)
-                placements, sites, meta = pm.assemble_stack3d(self.d, plan, stack)
+                placements, _, _ = pm.assemble_stack3d(self.d, plan, stack)
                 placements.sort(key=lambda pl: pl.layer)
-                for export in (pm.export_kicad, pm.export_kicad_testboard):
-                    with self.subTest(sense=sense, export=export.__name__):
-                        export(path, self.d, plan, stack)
+                for exposed in (False, True):
+                    with self.subTest(sense=sense, exposed=exposed):
+                        pm.export_kicad(path, self.d, plan, stack, expose_winding_terminals=exposed)
                         board = path.read_text()
                         zones = re.findall(r'^    \(polygon \(pts (.*)\)\)$', board, re.M)
                         fills = re.findall(r'^    \(filled_polygon .* \(pts (.*)\)\)$', board, re.M)
                         self.assertEqual(len(zones), len(placements))
                         self.assertEqual(len(fills), len(placements))
-                        terminals = {}
-                        if export == pm.export_kicad_testboard:
-                            for pin, x, y in re.findall(r'\(pad "(\d+)" thru_hole circle \(at ([-.\d]+) ([-.\d]+)\)', board):
-                                terminals[int(pin)] = np.array([float(x), -float(y)])
                         for pl, zone, fill in zip(placements, zones, fills):
                             triplets = np.array([s[1:] for s in pm.winding_segments(self.d, pl.rot_deg)
                                                  if s[0] == 'arc'])
-                            for pin, pad in terminals.items():
-                                site = sites[pin - 1]
-                                turn = 1 if site.kind == 'in' else plan.turns_of(site.winding)
-                                if (pl.winding, pl.turn) != (site.winding, turn):
-                                    continue
-                                # The cap is a semicircle. Elongation translates its
-                                # three points along the original outward normal.
-                                angle = np.radians(site.angle_deg)
-                                start = meta['via_ring_r'] * np.array([np.cos(angle), np.sin(angle)])
-                                centers = (triplets[:, 0] + triplets[:, 2]) / 2
-                                cap = np.argmin(np.linalg.norm(centers - start, axis=1))
-                                np.testing.assert_allclose(centers[cap], start, atol=1e-9)
-                                direction = unit(triplets[cap, 1] - centers[cap])
-                                length = (pad - start) @ direction
-                                self.assertGreater(length, 0)
-                                np.testing.assert_allclose(start + length*direction, pad, atol=2e-8, rtol=0)
-                                triplets[cap] += length*direction
                             points = re.findall(r'\((?:start|mid|end) ([-\d.]+) ([-\d.]+)\)', zone)
                             points = np.asarray(points, dtype=float).reshape(-1, 3, 2)
                             points[:, :, 1] *= -1  # KiCad Y points down

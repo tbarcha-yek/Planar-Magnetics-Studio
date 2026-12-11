@@ -1,20 +1,16 @@
-"""Portable exporter regressions. Run with python -m unittest discover -s tests.
+"""Portable exporter regressions. Run with python -m unittest discover.
 
 These tests inspect generated artifacts without requiring a display or native CAD.
 Optional native connectivity checks run when the KiCad CLI is installed.
 """
 import ast
 import json
-import math
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
-
-import numpy as np
-from matplotlib.path import Path as PolygonPath
 
 import planar_magnetics_toolkit as tk
 
@@ -81,127 +77,91 @@ class ExportAuditTests(unittest.TestCase):
                          encoding="utf-8")
         self.assertTrue(self.kicad_drc(board)["unconnected_items"])
 
-    @unittest.skipUnless(shutil.which("kicad-cli"), "requires the KiCad command line")
-    def test_kicad_single_layer_probe_has_connected_terminal_pads(self):
-        plan = tk.WindingPlan("inductor", [tk.Winding("P1", "primary", 1)])
-        board = self.base / "probe.kicad_pcb"
-        tk.export_kicad_testboard(board, self.d, plan, tk.Stackup(["P1"]))
-        result = self.kicad_drc(board)
-        self.assertFalse(result["unconnected_items"])
-        self.assertFalse({"isolated_copper", "via_dangling"} &
-                         {v["type"] for v in result["violations"]})
-
-    @staticmethod
-    def read_fixture_copper(board):
-        """Read generated pad centers and cached winding copper, in board coordinates."""
-        pads = {}
-        for x, y, function in re.findall(
-                r'\(pad "\d+" thru_hole circle \(at ([-.\d]+) ([-.\d]+)\) '
-                r'\(size 2\.3 2\.3\) \(drill 1\.5\) \(layers "\*\.Cu" "\*\.Mask"\).*?'
-                r'\(pinfunction "([^"]+)"\)', board):
-            pads[function] = np.array([float(x), float(y)])
-        sheets = {}
-        for layer, points in re.findall(r'^    \(filled_polygon \(layer "([^"]+)"\) \(pts (.*)\)\)$', board, re.M):
-            sheets[layer] = np.asarray(re.findall(r'\(xy ([-.\d]+) ([-.\d]+)\)', points), dtype=float)
-        return pads, sheets
-
-    def test_fixture_keeps_arm_width_for_smaller_and_larger_winding_terminals(self):
-        plan, stack = self.transformer(3, 3)
-        for diameter in (1.2, 2.9):
-            with self.subTest(winding_terminal_diameter=diameter):
-                m = tk.Margins(via_area_dia=diameter, cu2cu=.2, via_drill_mm=.5,
-                               vias_per_site=1, slot_radius_mm=.5)
-                d = tk.derive(self.core, m)
-                board = self.base / "probe.kicad_pcb"
-                tk.export_kicad_testboard(board, d, plan, stack)
-                rendered = board.read_text()
-                pads, sheets = self.read_fixture_copper(rendered)
-                self.assertEqual(set(pads), {"P1_IN", "P1_OUT", "S1_IN", "S1_OUT"})
-                self.assertEqual(rendered.count(" thru_hole "), 4)
-                self.assertEqual(rendered.count('(via (at'), 4)
-                self.assertNotIn("TP", rendered)
-                self.assertNotIn("(segment ", rendered)
-                placements, sites, meta = tk.assemble_stack3d(d, plan, stack)
-                layers = ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "B.Cu"]
-                for site in sites:
-                    if site.kind == 'link':
-                        continue
-                    name = f"{site.winding}_{site.kind.upper()}"
-                    turn = 1 if site.kind == 'in' else plan.turns_of(site.winding)
-                    pl = next(p for p in placements if (p.winding, p.turn) == (site.winding, turn))
-                    angle = math.radians(site.angle_deg)
-                    start = meta["via_ring_r"] * np.array([math.cos(angle), -math.sin(angle)])
-                    # Project the plotted zone onto the horseshoe's native axes.
-                    # Both sidewalls must remain parallel to the slit and keep
-                    # exactly the original width, even for a larger external pad.
-                    axis_angle = math.radians(pl.rot_deg + 90)
-                    axis = np.array([math.cos(axis_angle), -math.sin(axis_angle)])
-                    across = np.array([-axis[1], axis[0]])
-                    distance = pads[name] - start
-                    self.assertGreater(distance @ axis, 0)
-                    self.assertAlmostEqual(distance @ across, 0, places=7)
-                    xy = sheets[layers[pl.layer]] - start
-                    along, transverse = xy @ axis, xy @ across
-                    ends, sides = np.roll(along, -1), np.roll(transverse, -1)
-                    for fraction in (.15, .5, .85):
-                        cut = fraction*(distance @ axis)
-                        edges = (along < cut) != (ends < cut)
-                        t = (cut - along[edges]) / (ends[edges] - along[edges])
-                        hits = transverse[edges] + t*(sides[edges] - transverse[edges])
-                        self.assertAlmostEqual(max(hits[hits < 0]), -diameter/2, places=5)
-                        self.assertAlmostEqual(min(hits[hits > 0]), diameter/2, places=5)
-
-    def test_fixture_extends_only_the_buried_and_parallel_terminal_sheets(self):
+    def test_only_existing_terminal_pad_mask_layers_change(self):
         plan = tk.WindingPlan("transformer", [tk.Winding("P1", "primary", 2),
                                               tk.Winding("S1", "secondary", 1, 2)])
         stack = tk.Stackup(["-", "S1", "P1", "P1", "S1", "-", "-"],
                            layer_turns=[None, 1, 1, 2, 1, None, None])
-        board = self.base / "buried.kicad_pcb"
-        tk.export_kicad_testboard(board, self.d, plan, stack)
-        rendered = board.read_text()
-        pads, sheets = self.read_fixture_copper(rendered)
-        self.assertEqual(set(pads), {"P1_IN", "P1_OUT", "S1_IN", "S1_OUT"})
-        actual = []
-        for layer, xy in sheets.items():
-            copper = PolygonPath(np.vstack((xy, xy[0])), closed=True)
-            for name, center in pads.items():
-                if copper.contains_point(center):
-                    actual.append((name, layer))
-        self.assertCountEqual(actual, [("P1_IN", "In2.Cu"), ("P1_OUT", "In3.Cu"),
-                                       ("S1_IN", "In1.Cu"), ("S1_IN", "In4.Cu"),
-                                       ("S1_OUT", "In1.Cu"), ("S1_OUT", "In4.Cu")])
-        self.assertEqual(rendered.count(" thru_hole "), 4)
-        self.assertEqual(rendered.count('(via (at'), 4)
+        board = self.base / "winding.kicad_pcb"
+        masked = '(layers "*.Cu")'
+        exposed = '(layers "*.Cu" "*.Mask")'
+        for count in (1, 2, 3, 4):
+            with self.subTest(vias_per_site=count):
+                diameter = 2.9 if count == 3 else 2.3
+                d = tk.derive(self.core, tk.Margins(vias_per_site=count, via_area_dia=diameter,
+                                                    via_drill_mm=.50, cu2cu=.6, slot_radius_mm=.5))
+                tk.export_kicad(board, d, plan, stack)
+                covered = board.read_text()
+                self.assertNotIn(exposed, covered)
+                # Includes a buried winding, two parallel secondary sheets,
+                # blank outer layers and an intermediate primary turn link.
+                self.assertEqual(covered.count('(via (at'), count)
+                self.assertEqual(covered.count(' thru_hole circle '), 4*count)
+                for name in ("P1_IN", "P1_OUT", "S1_IN", "S1_OUT"):
+                    self.assertEqual(covered.count(f'(pinfunction "{name}")'), count)
 
-    def test_probe_clearance_failure_is_test_board_only(self):
-        m = tk.Margins(via_area_dia=1.2, cu2cu=.2, via_drill_mm=.5, vias_per_site=1,
-                       slot_radius_mm=.5)
-        d = tk.derive(self.core, m)
-        # At 1.4 mm center spacing, even staggering two 2.3 mm lands
-        # leaves at least 0.35 mm of overlap with the opposite 1.2 mm arm.
-        plan = tk.WindingPlan("inductor", [tk.Winding("P1", "primary", 1, axis_deg=75)])
-        stack = tk.Stackup(["P1"])
-        board = self.base / "board.kicad_pcb"
-        tk.export_kicad(board, d, plan, stack)
-        before = board.read_bytes()
-        project = board.with_suffix(".kicad_pro")
-        prior_rules = project.read_bytes()
-        with self.assertRaisesRegex(ValueError, r"pins 1 and 2 on P1 .*?-0\.350 mm pad-to-arm clearance .*minimum 0\.200 mm"):
-            tk.export_kicad_testboard(board, d, plan, stack)
-        self.assertEqual(before, board.read_bytes())
-        self.assertEqual(prior_rules, project.read_bytes())
+                tk.export_kicad(board, d, plan, stack, expose_winding_terminals=True)
+                solderable = board.read_text()
+                terminal_lines = [line for line in solderable.splitlines() if '(pinfunction ' in line]
+                self.assertEqual(len(terminal_lines), 4*count)
+                self.assertTrue(all(exposed in line for line in terminal_lines))
+                self.assertEqual(solderable.count(exposed), 4*count)
+                self.assertEqual(solderable.replace(exposed, masked), covered)
 
-    def test_two_windings_with_close_external_pads_preserve_prior_board(self):
-        d = tk.derive(self.core, tk.Margins(via_area_dia=1.2, cu2cu=.2, vias_per_site=1))
-        plan = tk.WindingPlan("transformer", [tk.Winding("P1", "primary", 2, axis_deg=75),
-                                              tk.Winding("S1", "secondary", 2, axis_deg=98.5)])
-        stack = tk.Stackup(["P1", "P1", "S1", "S1"])
-        path = self.base / "multi.kicad_pcb"
-        tk.export_kicad(path, d, plan, stack)
+                tk.export_kicad(board, d, plan, stack, expose_winding_terminals=False)
+                self.assertEqual(board.read_text(), covered)
+
+    def test_retired_test_board_flag_preserves_files_and_standard_positional_options(self):
+        plan, stack = self.transformer(2, 1)
+        path = self.base / "winding.kicad_pcb"
+        project = path.with_suffix(".kicad_pro")
+        # Existing positional arguments for an ordinary board still write
+        # the standard artwork and honor project_rules=False.
+        tk.export_kicad(path, self.d, plan, stack, 1.5, 2, False, False)
+        self.assertFalse(project.exists())
         before = path.read_bytes()
-        with self.assertRaisesRegex(ValueError, r"pin 4 clearance to pin 3 pad .*minimum 0\.200 mm"):
-            tk.export_kicad_testboard(path, d, plan, stack)
-        self.assertEqual(before, path.read_bytes())
+        project.write_text('{"mine": true}\n')
+        with self.assertRaisesRegex(ValueError, "test.board.*removed"):
+            tk.export_kicad(path, self.d, plan, stack, test_points=True)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(project.read_text(), '{"mine": true}\n')
+
+    @unittest.skipUnless(shutil.which("kicad-cli"), "requires the KiCad command line")
+    def test_mask_plots_contain_only_terminal_apertures_on_both_faces(self):
+        # Gerber coordinates are in model XY (the board writer negates Y).
+        plan, stack = self.transformer(2, 1)
+        board = self.base / "part.kicad_pcb"
+        _, sites, _ = tk.assemble_stack3d(self.d, plan, stack)
+        centers = [(round(x*1e6), round(y*1e6)) for site in sites if site.kind != "link"
+                   for x, y, _ in tk._site_barrels(self.d, site.angle_deg)]
+        self.assertEqual(len(centers), 16)
+        for exposed in (False, True):
+            with self.subTest(exposed=exposed):
+                tk.export_kicad(board, self.d, plan, stack, expose_winding_terminals=exposed)
+                out_dir = self.base / str(exposed)
+                subprocess.run(["kicad-cli", "pcb", "export", "gerbers", "--layers", "F.Mask,B.Mask",
+                                "--no-protel-ext", "--precision", "6", "-o", str(out_dir), str(board)],
+                               check=True, capture_output=True)
+                for face in ("F", "B"):
+                    gerber = (out_dir / f"part-{face}_Mask.gbr").read_text()
+                    flashes = [(int(x), int(y)) for x, y in re.findall(r'X(-?\d+)Y(-?\d+)D03\*', gerber)]
+                    self.assertCountEqual(flashes, centers if exposed else [])
+                    self.assertNotIn("G36*", gerber)  # no extra drawn windows over the winding
+                    if exposed:
+                        diameters = re.findall(r'%ADD\d+C,([.\d]+)\*%', gerber)
+                        self.assertEqual([float(size) for size in diameters], [.85])
+
+    @unittest.skipUnless(shutil.which("kicad-cli"), "requires the KiCad command line")
+    def test_single_turn_inductor_terminals_remain_connected_with_either_mask(self):
+        plan = tk.WindingPlan("inductor", [tk.Winding("P1", "primary", 1)])
+        stack = tk.Stackup(["P1"])
+        board = self.base / "one-turn.kicad_pcb"
+        for exposed in (False, True):
+            with self.subTest(exposed=exposed):
+                tk.export_kicad(board, self.d, plan, stack, expose_winding_terminals=exposed)
+                drc = self.kicad_drc(board)
+                self.assertFalse(drc["unconnected_items"])
+                self.assertFalse(drc["violations"])
 
     def test_q3d_reference_matches_selected_topology(self):
         plan, stack = self.transformer(1, 1)
