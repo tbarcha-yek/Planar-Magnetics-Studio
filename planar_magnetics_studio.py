@@ -12,6 +12,17 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.10.1 Corrections from the independent audit of v7.10.0 (toolkit
+        header). Read Q3D layer matrix asks whether the core is left
+        floating or is part of the reference, and whether the reference
+        floats or is grounded; a file that states no unit needs one, and
+        the toolkit's own expected file is shown as such. Operating
+        point puts currents that do not fit the volt-seconds ahead of
+        any pass. The KiCad exports write the copper-to-edge rule of the
+        artwork to a project file when there is none and say so. The
+        clearance screen and the via check show the core fit as routed
+        beside the fit as drawn. The LTspice message says when three
+        windings went out in the matrix form.
   v7.10.0 AC resistance: the drive beside every number, and the copper
         resistance matrix (toolkit header). A current field per winding
         sets the drive: blank is the normalized balanced set (1 A in an
@@ -190,7 +201,7 @@ Run:  python planar_magnetics_studio.py
 ================================================================================
 """
 
-__version__ = "7.10.0"
+__version__ = "7.10.1"
 
 import json
 import math
@@ -217,7 +228,7 @@ from planar_magnetics_toolkit import (CoreDims, Margins, Winding, validate_cente
                                         render_cap_fig, DIELECTRICS,
                                         CORE_MATERIALS, gapped_A_L_nH,
                                         render_coupling_fig, render_op_fig,
-                                        export_dxf, export_kicad,
+                                        export_dxf, export_kicad, kicad_design_rules,
                                         export_kicad_testboard, kicad_stack_note,
                                         export_allegro_skill,
                                         export_maxwell_script,
@@ -1186,7 +1197,9 @@ class CoilApp(tk.Tk):
                                    ("Leg opening", "c_pcb"),
                                    ("Corner radius", "slot_radius_mm"))),
             ("Core fit at MMC (mm)", (("Minimum core to cut-out", "core_fit_clearance_mm"),
-                                      ("Target", "core_fit_target_mm"))),
+                                      ("Target", "core_fit_target_mm"),
+                                      # v7.10.1: the flat-to-arc junction as a cutter leaves it
+                                      ("As routed, corner-radius cutter", "core_fit_routed_mm"))),
             ("Winding (mm)", (("Inner radius", "r_in_win"), ("Outer radius", "r_out_win"),
                               ("Track width", "track"))),
             ("Tabs (mm)", (("Inner x  (±)", "half_slit"), ("Outer x  (±)", "x_tab"),
@@ -1342,11 +1355,14 @@ class CoilApp(tk.Tk):
             messagebox.showerror("Invalid parameters", str(exc)); return
         self.coil_state = (core, m, d, outline)
         self._refresh_coil_figure()
+        routed = ("" if d.core_fit_routed_mm is None else
+                  f" As routed with an R{d.slot_radius_mm:.2f} cutter: {d.core_fit_routed_mm:.3f} mm "
+                  f"at the {d.core_fit_routed_at}.")
         self.fit_status.configure(
             text=(f"Core fits: {d.core_fit_clearance_mm:.3f} mm minimum at the {d.core_fit_at}."
                   if d.core_fit_ok else
                   f"Core-to-cut-out clearance {d.core_fit_clearance_mm:.3f} mm is below the "
-                  f"{d.core_fit_target_mm:.3f} mm target (at the {d.core_fit_at})."),
+                  f"{d.core_fit_target_mm:.3f} mm target (at the {d.core_fit_at}).") + routed,
             foreground="#1E8E3E" if d.core_fit_ok else "#C62828")
         auto = m.slot_radius_mm is None
         small = auto and d.slot_radius_mm < MIN_ROUTED_RADIUS
@@ -2327,7 +2343,12 @@ class CoilApp(tk.Tk):
         model = result["model"]
         switched = ""
         if model["requested_form"] == "inductors" and model["form"] == "coupling":
-            if model.get("leakage_form") == "matrix":
+            if model.get("leakage_fallback"):
+                # v7.10.1: three windings whose leakage star is not passive here
+                switched = ("\n\nThe leakage star of this stack is not passive at this inductance, "
+                            "so the window-field energy matrix is used and the leakage is carried "
+                            "by coupling factors instead of separate inductors.")
+            elif model.get("leakage_form") == "matrix":
                 # v7.9.1: four windings have six pair leakages, more than four inductors hold
                 switched = ("\n\n%d windings have more pair leakages than one inductor per "
                             "winding can hold, so the leakage is carried by coupling factors "
@@ -2517,6 +2538,7 @@ class CoilApp(tk.Tk):
             return
         _, _, d, _ = self.coil_state
         try:
+            had_project = os.path.exists(os.path.splitext(path)[0] + ".kicad_pro")
             export_kicad_testboard(path, d, self.winding_plan,
                                    self.stackup)
             messagebox.showinfo(
@@ -2524,6 +2546,7 @@ class CoilApp(tk.Tk):
                 "Characterization board written with a labeled probe pad at each "
                 "winding terminal. The 1.5 mm finished holes and 2.3 mm pads "
                 "connect to the outer winding artwork.\n\n"
+                + self._kicad_rule_note(d, had_project, pcb_margin=3.0, test_points=True)
                 + kicad_stack_note(len(self.stackup.layer_windings)),
                 parent=self)
         except Exception as e:
@@ -2537,16 +2560,32 @@ class CoilApp(tk.Tk):
             return
         _, _, d, _ = self.coil_state
         try:
+            had_project = os.path.exists(os.path.splitext(path)[0] + ".kicad_pro")
             export_kicad(path, d, self.winding_plan, self.stackup)
             messagebox.showinfo(
                 "KiCad export",
                 "Board written in KiCad v8 format. Winding polygons carry their "
                 "winding net, and plated barrels are through vias. "
                 "Refill the zones and review DRC before plotting.\n\n"
+                + self._kicad_rule_note(d, had_project)
                 + kicad_stack_note(len(self.stackup.layer_windings)),
                 parent=self)
         except Exception as e:
             messagebox.showerror("KiCad export", str(e), parent=self)
+
+    def _kicad_rule_note(self, d, had_project, **board):
+        """v7.10.1: what a zone refill needs, and whether the project file carries it."""
+        rules = kicad_design_rules(d, self.winding_plan, self.stackup, **board)
+        value = rules["min_copper_edge_clearance_mm"]
+        if had_project:
+            return ("A project file of this name was already there and was left as it is. Before "
+                    "a zone refill set Board Setup > Constraints > copper to edge clearance to "
+                    "%.3f mm: the copper is drawn %.3f mm from its cut-outs, and KiCad's default "
+                    "of 0.5 mm takes copper off every winding.\n\n" % (value, rules["as_drawn_mm"]))
+        return ("A project file of the same name was written beside it with the copper to edge "
+                "clearance of this artwork, %.3f mm (as drawn %.3f mm). Keep the two files "
+                "together: under KiCad's default of 0.5 mm a zone refill takes copper off every "
+                "winding.\n\n" % (value, rules["as_drawn_mm"]))
 
     def export_dxf_file(self):
         path = filedialog.asksaveasfilename(
@@ -2779,16 +2818,23 @@ class CoilApp(tk.Tk):
         """v7.9: a Q3D one-net-per-layer capacitance matrix, reduced to the
         winding terminals and set beside the toolkit's own estimate."""
         units = ["as the file says", "pF", "fF", "nF", "F"]
-        cores = {"left floating": "floating", "grounded": "grounded"}
+        # v7.10.1: a core is floating or part of the reference, and the reference itself
+        # (ground nets, the solver's far boundary) floats or is grounded
+        cores = {"left floating": "floating", "part of the reference": "grounded"}
+        references = {"left floating": "floating", "grounded": "grounded"}
         prm = self._param_dialog(
             "Read Q3D layer matrix - parameters",
             [("core", "Core nets", "left floating", list(cores)),
+             ("reference", "Reference", "left floating", list(references)),
              ("unit", "Values in", units[0], units)],
             note="Reads the capacitance matrix of a Q3D solve with one net per copper "
                  "layer (Q3D Extractor export, Nets: one per layer) and reduces it to the "
                  "capacitors between the winding terminals, beside the toolkit's own "
                  "estimate. In Q3D: Results → Solution Data → Matrix → Export Matrix. "
-                 "The matrix must come from this design.",
+                 "The matrix must come from this design. The reference is the ground nets "
+                 "and the solver's far boundary: left floating it carries no net charge, "
+                 "as around a part on a bench; grounded it is held at zero. A grounded "
+                 "core is a core that is part of a grounded reference.",
             accept_label="Choose matrix file…")
         if not prm:
             return
@@ -2805,7 +2851,8 @@ class CoilApp(tk.Tk):
             result = reduce_q3d_layer_matrix(
                 path, d, plan, stack, core=cores[prm["core"]],
                 unit=None if prm["unit"] == units[0] else prm["unit"],
-                core_dims=core_dims, pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
+                core_dims=core_dims, pcb_bottom_clearance_mm=self.pcb_c_bot_mm,
+                reference=references[prm["reference"]], unit_required=True)
         except (ValueError, OSError) as exc:
             messagebox.showerror("Q3D layer matrix", str(exc), parent=self); return
         return self._analysis_window(

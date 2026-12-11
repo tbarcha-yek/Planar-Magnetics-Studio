@@ -1133,7 +1133,7 @@
    "name": "EEQ 25 (EQ 25/5.6/18 x2)",
    "vendor": "TDK / EPCOS",
    "family": "EQ planar",
-   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "notes": "Dimensions and effective parameters as in the EPCOS Product Brief 2019 (planar cores); the data sheet of the part gives the same. v7.10.1: A_L of the set from the TDK Electronics data sheet \"EQ 25/5.6/18 with I 25/2.3/18\", series B66481G / B66481K, edition 10/22 (October 2022), ungapped, +/-25 %. The 2019 brief listed lower values (N49 3600, N87 4700, N92 3650, N97 4800 nH), which this catalog carried up to v7.10.0. N95 added from the same table. ",
    "assembly": {
     "type": "EQ+EQ",
     "gap_location": "center_post",
@@ -1176,7 +1176,7 @@
      "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
      "spec": "15.2 ±0.7 (Ferroxcube EQ25/LP); G 14.4 min (Fair-Rite EQ25/5.6/18)",
      "basis": "same shape, other maker",
-     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube EQ25/LP data sheet 2008 Sep 01 (MFP004) and Fair-Rite EQ25/5.6/18 (G min, the smaller minimum is used)"
+     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube EQ25/LP data sheet 2008 Sep 01 (MFP004) and Fair-Rite EQ25/5.6/18 (G min, the smaller minimum is used). The TDK data sheet of 10/22 lists \"14.5 min\" among its dimensions, without a label in its text; the 14.4 of the Fair-Rite sheet is kept, the smaller of the two"
     },
     "corner_radius": {
      "outer": 1.0,
@@ -1205,23 +1205,27 @@
     "A_min_mm2": 86.4,
     "V_e_mm3": 3082,
     "le_over_Ae_mm-1": 0.352,
-    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set); the same values in the TDK data sheet of 10/22"
    },
    "materials": {
     "N49": {
-     "A_L_nH": 3600,
+     "A_L_nH": 4100,
      "tol_pct": 25
     },
     "N87": {
-     "A_L_nH": 4700,
+     "A_L_nH": 5400,
      "tol_pct": 25
     },
     "N92": {
-     "A_L_nH": 3650,
+     "A_L_nH": 4100,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 5600,
      "tol_pct": 25
     },
     "N97": {
-     "A_L_nH": 4800,
+     "A_L_nH": 5600,
      "tol_pct": 25
     },
     "PC200": {
@@ -1231,7 +1235,7 @@
    },
    "manufacturer": "TDK",
    "datasheet": {
-    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table; A_L table: TDK Electronics data sheet \"EQ 25/5.6/18 with I 25/2.3/18\", series B66481G / B66481K, edition 10/22 (October 2022)",
     "dimensions_mm": {
      "A (length)": "25.00 ±0.40",
      "B (half height)": "5.60 ±0.05",
@@ -1242,18 +1246,25 @@
      "leg opening": "15.2 ±0.7 (Ferroxcube EQ25/LP); G 14.4 min (Fair-Rite EQ25/5.6/18)"
     },
     "sources": [
+     "https://www.tdk-electronics.tdk.com/inf/80/db/fer/eq_25_5_6_18.pdf",
      "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
      "https://static.chipdip.ru/lib/355/DOC011355614.pdf",
      "https://dtsheet.com/model/1620506",
      "https://fair-rite.com/print_product.php?pid=32824"
-    ]
+    ],
+    "A_L_document": {
+     "title": "EQ 25/5.6/18 with I 25/2.3/18",
+     "series": "B66481G, B66481K",
+     "edition": "10/22",
+     "read": "2026-12-11"
+    }
    }
   },
   {
    "name": "EIQ 25 (EQ 25/5.6/18 + I 25/2.3/18)",
    "vendor": "TDK / EPCOS",
    "family": "EQ planar",
-   "notes": "EPCOS Product Brief 2019 (planar cores). ",
+   "notes": "Dimensions and effective parameters as in the EPCOS Product Brief 2019 (planar cores); the data sheet of the part gives the same. v7.10.1: A_L of the set from the TDK Electronics data sheet \"EQ 25/5.6/18 with I 25/2.3/18\", series B66481G / B66481K, edition 10/22 (October 2022), ungapped, +/-25 %. The 2019 brief listed lower values (N49 4200, N87 5100, N92 4150, N97 5300 nH), which this catalog carried up to v7.10.0. N95 added from the same table. ",
    "assembly": {
     "type": "EQ+I",
     "gap_location": "center_post",
@@ -1296,7 +1307,7 @@
      "about": "leg opening: distance between the inner flats of the two outer-leg tips (dim C on Ferroxcube ER sheets, G on EQ sheets); mmc = smallest. null = no tip flat is listed and the window arc runs to the leg edge",
      "spec": "15.2 ±0.7 (Ferroxcube EQ25/LP); G 14.4 min (Fair-Rite EQ25/5.6/18)",
      "basis": "same shape, other maker",
-     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube EQ25/LP data sheet 2008 Sep 01 (MFP004) and Fair-Rite EQ25/5.6/18 (G min, the smaller minimum is used)"
+     "source": "not in the TDK text tables; taken from the same IEC shape: Ferroxcube EQ25/LP data sheet 2008 Sep 01 (MFP004) and Fair-Rite EQ25/5.6/18 (G min, the smaller minimum is used). The TDK data sheet of 10/22 lists \"14.5 min\" among its dimensions, without a label in its text; the 14.4 of the Fair-Rite sheet is kept, the smaller of the two"
     },
     "corner_radius": {
      "outer": 1.0,
@@ -1330,23 +1341,27 @@
     "A_min_mm2": 82.8,
     "V_e_mm3": 2370,
     "le_over_Ae_mm-1": 0.294,
-    "source": "EPCOS Product Brief 2019, magnetic characteristics (set)"
+    "source": "EPCOS Product Brief 2019, magnetic characteristics (set); the same values in the TDK data sheet of 10/22"
    },
    "materials": {
     "N49": {
-     "A_L_nH": 4200,
+     "A_L_nH": 4600,
      "tol_pct": 25
     },
     "N87": {
-     "A_L_nH": 5100,
+     "A_L_nH": 5900,
      "tol_pct": 25
     },
     "N92": {
-     "A_L_nH": 4150,
+     "A_L_nH": 4600,
+     "tol_pct": 25
+    },
+    "N95": {
+     "A_L_nH": 6000,
      "tol_pct": 25
     },
     "N97": {
-     "A_L_nH": 5300,
+     "A_L_nH": 5750,
      "tol_pct": 25
     },
     "PC200": {
@@ -1357,7 +1372,7 @@
    },
    "manufacturer": "TDK",
    "datasheet": {
-    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table",
+    "document": "TDK Electronics (EPCOS) planar cores product brief, 2019, dimension table; A_L table: TDK Electronics data sheet \"EQ 25/5.6/18 with I 25/2.3/18\", series B66481G / B66481K, edition 10/22 (October 2022)",
     "dimensions_mm": {
      "A (length)": "25.00 ±0.40",
      "B (half height)": "5.60 ±0.05",
@@ -1373,11 +1388,18 @@
      "C (depth)": "18.00 ±0.30"
     },
     "sources": [
+     "https://www.tdk-electronics.tdk.com/inf/80/db/fer/eq_25_5_6_18.pdf",
      "https://www.tdk-electronics.tdk.com/download/2527778/1e429cb7ad3fd0be062bcfe03f8ed498/ferrites-planar-cores-pb.pdf",
      "https://static.chipdip.ru/lib/355/DOC011355614.pdf",
      "https://dtsheet.com/model/1620506",
      "https://fair-rite.com/print_product.php?pid=32824"
-    ]
+    ],
+    "A_L_document": {
+     "title": "EQ 25/5.6/18 with I 25/2.3/18",
+     "series": "B66481G, B66481K",
+     "edition": "10/22",
+     "read": "2026-12-11"
+    }
    }
   },
   {

@@ -1,5 +1,12 @@
 """Native analysis windows and export forms for Planar Magnetics Studio.
 
+v7.10.1 Operating point: currents that do not fit the volt-seconds stand first
+        in the status line and the Results, the DC part of each current is
+        shown with its sign, and the share of the AC current inside the
+        harmonic sum has its own row. Copy after a refused input says that
+        the values belong to the earlier inputs, in the clipboard and on the
+        status line. A verdict too long to stand beside the title takes the
+        line below it (the via check at 510 px).
 v7.10.0 AC resistance has two views, Winding losses and R matrix. A view can
         bring its own KPI tiles (summarize() returns them under "views"),
         so what belongs to one drive is not shown beside a matrix that no
@@ -296,15 +303,20 @@ def _report_data(kind, result):
         via_gap = r["via_slot_clearance_mm"]
         layers = ", ".join(f"L{i}" for i in r["minimum_layers"])
         opening = r.get("leg_opening_mm")
+        routed = r.get("core_fit_routed_mm")
         table("Clearance to the outer-leg cut-outs",
               ("Geometry", "Actual (mm)", "Target (mm)", "Status", "Minimum location"),
               [("Winding copper", f"{edge:.4f}", f"{target:.4f}", copper_status,
                 f"{name}, turn {turn} ({layers})"),
                ("MMC core", f"{fit:.4f}", f"{fit_target:.4f}", fit_status,
-                r["core_fit_at"]),
-               ("Via land", f"{via_gap:.4f}", f"{target:.4f}",
-                "Meets target" if via_gap + 1e-9 >= target else "Below target",
-                f"{via_winding}, site {site}, barrel {barrel}")])
+                r["core_fit_at"])]
+              # v7.10.1: the junction of leg-tip flat and window arc as a cutter leaves it
+              + ([(f"MMC core, routed with an R{r['slot_radius_mm']:.2f} cutter", f"{routed:.4f}", "—",
+                   "Clear" if routed > 0 else "Touches", r["core_fit_routed_at"])]
+                 if routed is not None else [])
+              + [("Via land", f"{via_gap:.4f}", f"{target:.4f}",
+                  "Meets target" if via_gap + 1e-9 >= target else "Below target",
+                  f"{via_winding}, site {site}, barrel {barrel}")])
         lands = []
         for which, label in (("other", "Another winding (isolation)"),
                              ("same", "Another turn of its own winding")):
@@ -424,6 +436,10 @@ def _report_data(kind, result):
                   rows)
     elif kind == "q3d":
         fea, app = r["fea"], r["app"]
+        # v7.10.1: the read column is named for what it is, and the reference for what it does
+        replay = r["source"].get("origin") == "expected"
+        col = "Expected file" if replay else "Q3D"
+        floats = fea["reference"].get("treated_as", "floating") == "floating"
 
         def change(a, b):
             if not b:
@@ -436,16 +452,19 @@ def _report_data(kind, result):
 
         total = (sum(f["C_pF"] for f in fea["interfaces"]),
                  sum(a["C_pF"] for a in app["interfaces"]))
-        metrics = [("Adjacent layers, Q3D", f"{total[0]:.1f} pF"),
+        metrics = [(f"Adjacent layers, {col.lower() if replay else col}", f"{total[0]:.1f} pF"),
                    ("Adjacent layers, toolkit", f"{total[1]:.1f} pF")]
         if "barrier" in fea["seen"]:
-            metrics.append(("P–S barrier, Q3D", f"{fea['seen']['barrier']:.1f} pF"))
-        table("Adjacent copper layers", ("Layers", "Turns", "Q3D (pF)", "Toolkit (pF)", "Difference"),
+            metrics.append((f"P–S barrier, {col.lower() if replay else col}",
+                            f"{fea['seen']['barrier']:.1f} pF"))
+        if replay:
+            metrics.insert(0, ("Source", "Toolkit's own file, not a solve"))
+        table("Adjacent copper layers", ("Layers", "Turns", f"{col} (pF)", "Toolkit (pF)", "Difference"),
               [(f"L{f['layers'][0]} – L{f['layers'][1]}",
                 f"{f['pair'][0]} T{f['turns'][0]} / {f['pair'][1]} T{f['turns'][1]}",
                 *both(f["C_pF"], a["C_pF"])) for f, a in zip(fea["interfaces"], app["interfaces"])]
               + [("Sum", "", *both(*total))])
-        heads = ("Capacitor", "Between", "Q3D (pF)", "Toolkit (pF)", "Difference")
+        heads = ("Capacitor", "Between", f"{col} (pF)", "Toolkit (pF)", "Difference")
         table("Capacitors between the winding terminals, voltage rising around each turn", heads,
               ((f["name"], " – ".join(f["nodes"]), *both(f["pF"], a["pF"]))
                for f, a in zip(fea["capacitors"], app["capacitors"])))
@@ -459,7 +478,8 @@ def _report_data(kind, result):
             if isinstance(key, tuple):
                 return f"{key[0]} to {key[1]}, both shorted"
             return f"{key} self, others shorted and floating"
-        table("Seen from outside", ("Quantity", "Q3D (pF)", "Toolkit (pF)", "Difference"),
+        table("Seen from outside, reference " + ("left floating" if floats else "grounded"),
+              ("Quantity", f"{col} (pF)", "Toolkit (pF)", "Difference"),
               ((label(key), *both(value, app["seen"][key])) for key, value in fea["seen"].items()))
         mine = app if r.get("app_strays") else None      # v7.9.1: the toolkit's own estimate
 
@@ -472,7 +492,8 @@ def _report_data(kind, result):
         only += [pair(f"     L{a} – L{b}", c, mine and mine["nonadjacent"]["pairs_pF"].get((a, b)))
                  for (a, b), c in fea["nonadjacent"]["largest"] if abs(c) >= 0.0005]
         if fea["core"]:
-            state = "floating" if fea["core"]["treated_as"] == "floating" else "grounded"
+            state = ("floating" if fea["core"]["treated_as"] == "floating"
+                     else "part of the reference")
             own_core = mine["core"] if mine else None
             only.append(pair(f"Layers to the core ({state}), total", fea["core"]["total_pF"],
                              own_core and own_core["total_pF"]))
@@ -486,9 +507,10 @@ def _report_data(kind, result):
             only.append(pair("Winding terminals to the reference, total", sum(reach.values()), None))
             only += [pair(f"     {t}", c, None) for t, c in reach.items()]
         if mine:
-            table("Beside the adjacent plates", ("Coupling", "Q3D (pF)", "Toolkit (pF)", "Difference"), only)
+            table("Beside the adjacent plates", ("Coupling", f"{col} (pF)", "Toolkit (pF)", "Difference"), only)
         else:
-            table("In the Q3D matrix and not in the toolkit's estimate", ("Coupling", "pF"), only)
+            table(f"In the {col if not replay else 'expected'} matrix and not in the toolkit's estimate",
+                  ("Coupling", "pF"), only)
     elif kind == "coupling":
         names = r["names"]
         metrics = [("Primary inductance", f"{r['L_p_H'] * 1e6:.3f} µH"),
@@ -507,8 +529,19 @@ def _report_data(kind, result):
             table(title, ("Winding", *names), ((name, *(_number(x, digits, scale) for x in row))
                   for name, row in zip(names, matrix)))
         if r["leakage_pairs_H"]:
-            table("Pairwise leakage, referred to the first winding", ("Reference", "Partner", "Leakage (nH)"),
+            # v7.10.1: the termination is in the title
+            table("Pairwise leakage, equal and opposite ampere-turns, referred to the first winding",
+                  ("Reference", "Partner", "Leakage (nH)"),
                   ((a, b, _number(x, 2, 1e9)) for (a, b), x in r["leakage_pairs_H"].items()))
+        band = r.get("tolerance")
+        if band:
+            # v7.10.1: the mated set's own tolerance, varied as a set through the gap
+            basis = ("catalog A_L of the set" if band["basis"] == "set" else "material µ_i")
+            sign = "" if isinstance(band["tol"], str) else "±"
+            table(f"Magnetizing inductance N²·A_L over the tolerance, {basis} {sign}{band['tol']} %",
+                  ("Winding", "Low (µH)", "Nominal (µH)", "High (µH)"),
+                  [(band["winding"], _number(band["L_low_H"], 4, 1e6), _number(band["L_H"], 4, 1e6),
+                    _number(band["L_high_H"], 4, 1e6))])
     else:  # operating point
         B, B_ok = r["B_utilization"], r["B_ok"]
         comparison = "Zero-start estimate" if r["flux_basis"] == "assumed_zero" else "On-pulse peak / reference"
@@ -518,10 +551,15 @@ def _report_data(kind, result):
                    ("Copper + core estimate", "Unavailable" if r["P_total_W"] is None
                     else f"{r['P_total_W']:.3f} W")]
         wave = r["waveform"]
+        if not r.get("currents_ok", True):         # v7.10.1: inputs that cannot occur together
+            metrics.insert(1, ("Currents and volt-seconds", "Do not agree"))
+        # v7.10.1: the DC part keeps its sign (secondaries against primaries), so the
+        # ampere-turns entered can be added up from the table
         table("Copper loss: the DC part on the DC resistance, the AC part on the 1-D layer model",
               ("Winding", "RMS (A)", "DC (A)", "AC RMS (A)", "R dc (mΩ)", "R ac, effective (mΩ)",
                "DC loss (W)", "AC loss (W)", "Loss (W)"),
-              ((n, _number(w["I_rms"]), _number(abs(w["I_dc"])), _number(w["I_ac_rms"]),
+              ((n, _number(w["I_rms"]), "0" if not w["I_dc"] else f"{w['I_dc']:+.3f}",
+                _number(w["I_ac_rms"]),
                 _number(w["R_dc_ohm"], 4, 1e3), _number(w["R_ac_ohm"], 4, 1e3),
                 _number(w["P_dc_W"], 4), _number(w["P_ac_W"], 4), _number(w["P_cu_W"], 4))
                for n, w in r["windings"].items()))
@@ -551,6 +589,10 @@ def _report_data(kind, result):
             ("Copper loss", _number(r["P_cu_W"], 4), "W"),
             ("Core loss", _number(r["core_loss"]["P_W"], 4), "W"),
             ("Harmonics summed", str(wave["harmonics"]), f"to {wave['f_top_hz'] / 1e6:.3g} MHz"),
+            # v7.10.1: how much of the AC current the sum holds, and what the rest was billed
+            ("AC current squared inside the sum", f"{100 * wave.get('ac_resolved', 1.0):.2f}", "%"),
+            ("Copper loss billed for the rest, in the AC part", _number(wave.get("P_rest_W", 0.0), 4),
+             "W, a lower estimate"),
             ("Net ampere-turns, DC", _number(r["net_dc_At"]), "A·turn"),
             ("Net ampere-turns, AC RMS", _number(r["net_ac_rms_At"]), "A·turn")]
         near = r["core_loss"].get("near_join")
@@ -713,6 +755,7 @@ class AnalysisWindow(tk.Toplevel):
         self.context = context
         self.entries = {}
         self.result = None
+        self._rejected = None               # v7.10.1: why the fields as they stand were not solved
         self.canvas = self.toolbar = None
         self.report_text = ""
         self._running = False
@@ -723,10 +766,28 @@ class AnalysisWindow(tk.Toplevel):
         header.pack(fill="x")
         heading = tk.Frame(header, bg=PAPER)
         heading.pack(fill="x")
-        _label(heading, title, 17, NAVY, PAPER, True).pack(side="left")
+        heading.columnconfigure(0, weight=1)
+        name = _label(heading, title, 17, NAVY, PAPER, True)
+        name.grid(row=0, column=0, sticky="w")
         self.badge = tk.Label(heading, font=_face(self, 9, True), foreground="white",
                               background=PAPER, padx=10, pady=4)
-        self.badge.pack(side="right")
+        self.badge.grid(row=0, column=1, sticky="e")
+        self._badge_below = False
+
+        def place_badge(_event=None):
+            # v7.10.1: a long verdict beside a long title lost its margins and met the
+            # title in the narrowest window (510 px, the via check). Without room for
+            # both on one line the verdict takes the line below.
+            width = heading.winfo_width()
+            below = width > 1 and name.winfo_reqwidth() + self.badge.winfo_reqwidth() + 8 > width
+            if below != self._badge_below:
+                self._badge_below = below
+                if below:
+                    self.badge.grid(row=1, column=0, columnspan=2, sticky="w", pady=(3, 0))
+                else:
+                    self.badge.grid(row=0, column=1, columnspan=1, sticky="e", pady=0)
+        self._place_badge = place_badge
+        heading.bind("<Configure>", place_badge)
         design = _label(header, context, 10, MUTED, PAPER, justify="left")
         design.pack(anchor="w", pady=(1, 0))
         header.bind("<Configure>", lambda e: design.configure(wraplength=max(e.width - 40, 180)))
@@ -926,6 +987,7 @@ class AnalysisWindow(tk.Toplevel):
                         for labels in self.metric_values:
                             labels[metric].configure(foreground=ERROR)
             self.result = result
+            self._rejected = None
             if self.kind == "via":
                 name, turn = result["pcb_edge_at"]
                 edge = result["pcb_edge_clearance_mm"]
@@ -955,16 +1017,20 @@ class AnalysisWindow(tk.Toplevel):
                 over = [name for name, passed in result["checks"] if passed is False]
                 notes = [result["flux_note"], "Copper: " + result["waveform"]["text"] + "."]
                 notes += result["waveform"]["notes"]
+                mismatch = result["waveform"].get("mismatch") or []
                 if result["gap_fringe_excluded"]:
                     notes.append("Gapped core: the AC copper loss leaves out the gap-fringe field. "
                                  "Enter a 3D AC factor from a field solve to include it.")
                 elif result["gap_fringe_in_factor"]:
                     notes.append("Gapped core: the 3D AC factor entered has to stand for the "
                                  "gap-fringe field.")
+                # v7.10.1: currents that cannot go with the volt-seconds are said first
+                notes = mismatch + notes
                 if over:
                     notes.insert(0, "Over limit: " + ", ".join(over) + ".")
                 self.status.set(" ".join(notes))
-                self.status_label.configure(foreground=ERROR if over else MUTED)
+                self.status_label.configure(
+                    foreground=ERROR if over else TONES["warn"] if mismatch else MUTED)
             elif self.kind == "acr":
                 drive = result["drive"]
                 said = []
@@ -986,16 +1052,33 @@ class AnalysisWindow(tk.Toplevel):
             elif self.kind == "q3d":
                 source, fea = result["source"], result["fea"]
                 assumed = source["unit_from"] in ("assumed", "fitted")
+                # v7.10.1: a file the toolkit wrote itself is said to be one, first
+                replay = source.get("origin") == "expected"
                 self.status.set(
-                    "%s  ·  %d nets, %s form, values in %s%s%s" % (
+                    "%s%s  ·  %d nets, %s form, values in %s%s%s  ·  reference %s" % (
+                        "This is the toolkit's own expected file, not a solve: the comparison "
+                        "sets the estimate beside itself.  ·  " if replay else "",
                         source["file"], source["nets"], source["form"], source["unit"],
                         {"assumed": " (assumed: the file does not state the unit)",
                          "fitted": " (not stated in the file: the unit that fits the "
                                    "toolkit's estimate)"}.get(source["unit_from"], ""),
                         "" if not fea["core"] else "  ·  core %s" % (
                             "left floating" if fea["core"]["treated_as"] == "floating"
-                            else "taken as grounded")))
-                self.status_label.configure(foreground=ERROR if assumed else MUTED)
+                            else "part of the reference"),
+                        "left floating" if fea["reference"].get("treated_as", "floating") == "floating"
+                        else "grounded"))
+                self.status_label.configure(
+                    foreground=ERROR if assumed else TONES["warn"] if replay else MUTED)
+            elif self.kind == "coupling" and (result.get("leakage_fallback")
+                                              or result.get("sweep_end_mm") is not None):
+                # v7.10.1: three windings whose leakage star stops being passive
+                self.status.set(
+                    "The three-leg leakage star of this stack is not passive at this inductance, "
+                    "so the window-field energy matrix is used. The pair leakages are the same."
+                    if result.get("leakage_fallback") else
+                    "The gap sweep ends at %.3f mm: beyond it the three-leg leakage star is not "
+                    "passive and the window-field energy matrix takes over." % result["sweep_end_mm"])
+                self.status_label.configure(foreground=MUTED)
             else:
                 self.status.set("Results updated." if self.fields else "")
         except (ValueError, RuntimeError, ArithmeticError, ImportError) as exc:
@@ -1045,6 +1128,8 @@ class AnalysisWindow(tk.Toplevel):
     def _error(self, message):
         self.status_label.configure(foreground=ERROR)
         retained = " Displaying the previous result." if self.result is not None else ""
+        # v7.10.1: remembered, so that copying what is shown does not pass it off as current
+        self._rejected = message if self.result is not None else None
         self.status.set(message + retained)
 
     def _install(self, fig, metrics, tables, notes, values, summary=None):
@@ -1054,6 +1139,7 @@ class AnalysisWindow(tk.Toplevel):
         badge = summary.get("badge") if summary else None
         self.badge.configure(text=badge[0] if badge else "",
                              background=TONES[badge[1]] if badge else PAPER)
+        self._place_badge()
         self.metric_values = []
         if summary:
             tile_row(self.metric_bar, self._view_tiles(summary))
@@ -1116,6 +1202,17 @@ class AnalysisWindow(tk.Toplevel):
 
     def copy(self):
         self.clipboard_clear()
+        if self._rejected:
+            # v7.10.1: what is shown belongs to earlier inputs. The copy says so, and the
+            # warning stays on the status line (it was replaced by "Results copied").
+            self.clipboard_append(
+                "PREVIOUS RESULT. The inputs now in the window were not accepted (%s). The values "
+                "below belong to the inputs listed below, the last ones solved.\n\n"
+                % self._rejected + self.report_text)
+            self.status_label.configure(foreground=ERROR)
+            self.status.set("%s Displaying the previous result; it was copied with that note."
+                            % self._rejected)
+            return
         self.clipboard_append(self.report_text)
         self.status_label.configure(foreground=MUTED)
         self.status.set("Results copied as tab-separated text.")

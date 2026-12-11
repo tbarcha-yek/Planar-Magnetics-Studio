@@ -399,7 +399,16 @@ class WaveformTests(_Bench):
                 single = pm.ac_resistance(self.wide, plan, stack, k * 350e3, 25.0, core=self.core,
                                           R_turn_dc=r_turn, gap_mm=0.3, mat=self.mat, mmf_return=mode)
                 want += 2 * abs(c) ** 2 * single["windings"]["P1"]["R_ac"]
-            self.assertAlmostEqual(got["windings"]["P1"]["P_W"] / want, 1.0, places=11, msg=mode)
+            row = got["windings"]["P1"]
+            # v7.10.1: the AC current above the twelfth harmonic is billed too, at the
+            # resistance of the top harmonics; the twelve themselves are as before
+            self.assertAlmostEqual((row["P_W"] - row["P_ac_rest_W"]) / want, 1.0, places=11, msg=mode)
+            above = row["I_ac_rms"] ** 2 - 2 * float(np.sum(np.abs(spectrum["c"]) ** 2))
+            self.assertAlmostEqual(row["P_ac_rest_W"] / (above * row["R_top_ohm"]), 1.0, places=9, msg=mode)
+            tenth = pm.ac_resistance(self.wide, plan, stack, 10 * 350e3, 25.0, core=self.core,
+                                     R_turn_dc=r_turn, gap_mm=0.3, mat=self.mat, mmf_return=mode)
+            self.assertGreater(row["R_top_ohm"], tenth["windings"]["P1"]["R_ac"], msg=mode)
+            self.assertLess(row["R_top_ohm"], single["windings"]["P1"]["R_ac"], msg=mode)
             self.assertAlmostEqual(got["net_dc_At"], 3 * spectrum["mean"], places=12)
         self.assertEqual((got["harmonics"], got["f_top_hz"]), (12, 12 * 350e3))
         with self.assertRaises(ValueError):
@@ -426,10 +435,15 @@ class WaveformTests(_Bench):
                                                   R_turn_dc=r_turn, mmf_return="face")["R_ohm"])
             phasor = math.sqrt(2.0) * np.array([spectra[n]["c"][k - 1] for n in ("P1", "S1")])
             want += (phasor.conj() @ matrix @ phasor).real
-        total = sum(w["P_W"] for w in got["windings"].values())
+        # v7.10.1: ten harmonics hold nine tenths of these edges; the rest is billed on top
+        total = sum(w["P_W"] - w["P_ac_rest_W"] for w in got["windings"].values())
         self.assertAlmostEqual(total / want, 1.0, places=11)
         # the figure of the independent audit for this example: DC plus ten harmonics, 58.68 mW
         self.assertAlmostEqual(total * 1e3, 58.68, delta=0.01)
+        self.assertAlmostEqual(got["P_ac_rest_W"], sum(w["P_ac_rest_W"] for w in got["windings"].values()),
+                               places=15)
+        self.assertGreater(got["P_ac_rest_W"], 0.05 * total)
+        self.assertLess(got["ac_resolved"], 0.95)
         # treating the whole RMS as one balanced sine, as v7.9.0 did, misses it
         sine = pm.ac_resistance(self.wide, plan, stack, 350e3, 25.0, core=self.core, R_turn_dc=r_turn)
         as_sine = sum(sine["windings"][n]["R_ac"] * i * i for n, i in (("P1", 1.2573), ("S1", 2.5146)))
@@ -831,7 +845,9 @@ class StrayCapacitanceTests(_Bench):
             # without the core's dimensions the toolkit side is the adjacent plates, as in v7.9.0
             plain = pm.reduce_q3d_layer_matrix(path, self.d, plan, stack)
             self.assertIsNone(plain["app_strays"])
-            self.assertIn("In the Q3D matrix and not in the toolkit's estimate", plain["report"])
+            # v7.10.1: the file read here is the toolkit's own, and the report says so
+            self.assertEqual(plain["source"]["origin"], "expected")
+            self.assertIn("In the expected matrix and not in the toolkit's estimate", plain["report"])
 
 
 if __name__ == "__main__":

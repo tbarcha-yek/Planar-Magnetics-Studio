@@ -21,6 +21,28 @@ Contents
   polish_legacy()     applies the palette to a figure drawn by the toolkit
 
 VERSION HISTORY
+  v7.10.1 _responsive(what=...): a chart set out in fractions of its figure
+         (operating point, DC resistance, capacitance, Q3D comparison,
+         coupling) kept type at 0.70 of its size in a figure smaller than
+         that, and lines ran into each other and off the edge at 510 x 420.
+         Below 0.70 the type now takes the largest size, down to SMALL_TYPE,
+         at which no line leaves the figure or lies on anything it does not
+         lie on at the size the chart was set out for (_collisions()); the
+         tick marks and the gaps of an axis follow the type, and so do the
+         halo of the design-gap label and its distance from its point (at
+         its full width the halo of one line took half of the line above);
+         with the smallest type all of these are the same pixels at any
+         display scaling, so the same canvas gets the same chart at 100 %
+         and at 150 %; and a figure too small even so, or one that would be
+         drawn with a line cut at its edge, says "Make the window larger to
+         show ..." (_too_small()). Figures of 0.70 and above are drawn as
+         before, with two exceptions: the minor tick labels of a log axis
+         take the size and colour of the major ones, and the right-hand
+         axis of the Q3D comparison has the room below it that the
+         capacitance chart has. Operating point: the flux bar reads on the
+         section its percentage is for; cautions for currents that do not
+         fit and for a harmonic sum that holds too little. The R matrix
+         line says it is for signed RMS currents.
   v7.10.0 figure_acr(view="losses" | "matrix"). Winding losses sets the drive
          that produced the numbers above the charts: signed RMS current, DC
          resistance, watts and effective resistance of every winding, and
@@ -51,7 +73,8 @@ from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.colors import LinearSegmentedColormap, PowerNorm, to_rgb
 from matplotlib.figure import FigureBase
 from matplotlib.lines import Line2D
-from matplotlib.patches import Polygon, Rectangle
+from matplotlib.patches import Patch, Polygon, Rectangle
+from matplotlib.text import Annotation, Text
 
 from planar_magnetics_toolkit import (AC_MATRIX_CONVENTION, AC_MATRIX_DIAGONAL,
                                         BLANK_LAYER, CU_WEIGHTS_UM,
@@ -124,6 +147,8 @@ def _prep(fig, pal):
     fig.clear()
     fig.set_facecolor(pal["bg"])
     fig._pm_text, fig._pm_ticks = [], []
+    fig._pm_pal, fig._pm_small, fig._pm_gaps = pal, None, 1.0     # v7.10.1: _responsive()
+    fig._pm_marks, fig._pm_axis, fig._pm_follow = None, (1.0, 1.0), []
     return fig
 
 
@@ -141,6 +166,9 @@ def _note(owner, art, size):
 
 def _ticks(ax, size=10, pal=LIGHT):
     ax.tick_params(labelsize=size, colors=pal["muted"], length=3)
+    # v7.10.1: the minor labels of a log axis kept the default size and colour, whatever
+    # the window (matplotlib 3.11 prints them on the gap chart of the coupling view)
+    ax.tick_params(which="minor", labelsize=size, labelcolor=pal["muted"])
     ax.figure._pm_ticks.append((ax, size))
 
 
@@ -260,13 +288,235 @@ def _follow_size(fig, draw, step=0.02):
     fig._pm_layout_cid = fig.canvas.mpl_connect("resize_event", resized)
 
 
-def _responsive(fig, ref=(10.9, 3.8), lo=0.70, hi=1.55, scale=None):
+# The smallest type scale of a chart set out in fractions of its figure, at 100 dpi.
+# The smallest analysis window, 510 px wide, gives the chart 0.44 of the width it was
+# set out for, and matplotlib 3.11 sets type of that size up to a tenth wider than
+# its outlines: the floor leaves that room under 0.44. Its smallest line, 9 pt, is
+# then 3.6 pt, 5 px.
+SMALL_TYPE = 0.40
+
+
+def _collisions(fig, slack=1.5):
+    """What the figure's own lines run into at the sizes they have now
+    (v7.10.1): how many of them leave the figure, and the set of pairs
+    (line, what it overlaps). That is another line; an axes that is not the
+    line's own, which is its frame with the tick labels and axis labels
+    when it has axes, and the extent of what is drawn in it when it has
+    none (a table, a strip, a map); or a patch or rule set on the figure
+    itself. Measured on Agg without a draw: the axes take their final boxes
+    and the axis labels their final places first, as a draw would give them."""
+    dpi = round(float(fig.dpi), 1)
+    renderer = _AGG.get(dpi)
+    if renderer is None:
+        renderer = _AGG[dpi] = RendererAgg(8, 8, dpi)
+    blocks, place = [], {}                       # (name, box, the frame of the axes it is)
+    for k, ax in enumerate(fig.axes):
+        if not ax.get_visible():
+            continue
+        ax.apply_aspect()
+        x0, y0, x1, y1 = ax.bbox.extents
+        inner = (round(x0), round(y0), round(x1), round(y1))
+        place[id(ax)] = place[id(ax.xaxis.label)] = place[id(ax.yaxis.label)] = inner
+        if ax.axison:
+            for axis in (ax.xaxis, ax.yaxis):
+                box = axis.get_tightbbox(renderer)       # also places the axis label
+                if box is not None and box.width > 0 and box.height > 0:
+                    x0, y0 = min(x0, box.x0), min(y0, box.y0)
+                    x1, y1 = max(x1, box.x1), max(y1, box.y1)
+        else:
+            # no frame: the block is what is drawn, which a table or a strip need not fill
+            data = ax.dataLim
+            if not (np.isfinite(data.extents).all() and data.width > 0 and data.height > 0):
+                continue
+            x0, y0, x1, y1 = ax.transData.transform_bbox(data).extents
+        blocks.append((("axes", k), (x0, y0, x1, y1), inner))
+    marks = list(fig.patches) + list(fig.lines) + [art for art in fig.artists
+                                                   if isinstance(art, (Line2D, Patch))]
+    for k, art in enumerate(marks):
+        if art.get_visible():
+            x0, y0, x1, y1 = art.get_window_extent(renderer).extents
+            blocks.append((("mark", k), (x0 - 1, y0 - 1, x1 + 1, y1 + 1), None))   # a rule has no height
+    lines = []
+    for n, (art, _) in enumerate(fig._pm_text):
+        if not art.get_visible() or not art.get_text().strip():
+            continue
+        if isinstance(art, Annotation):          # the label, without its leader
+            art.update_positions(renderer)
+            box = Text.get_window_extent(art, renderer)
+        else:
+            box = art.get_window_extent(renderer)
+        if box.width > 0 and box.height > 0:
+            lines.append((n, box.extents, place.get(id(art.axes), place.get(id(art)))))
+    width, height = fig.bbox.width, fig.bbox.height
+    outside, pairs = 0, set()
+
+    def meet(a, b):
+        return (min(a[2], b[2]) - max(a[0], b[0]) > slack
+                and min(a[3], b[3]) - max(a[1], b[1]) > slack)
+
+    for i, (n, box, home) in enumerate(lines):
+        if box[0] < -slack or box[1] < -slack or box[2] > width + slack or box[3] > height + slack:
+            outside += 1
+        for m, other, _ in lines[i + 1:]:
+            if meet(box, other):
+                pairs.add((n, m))
+        for name, other, inner in blocks:
+            # a line of an axes lies on that axes, and on a twin of it
+            if (inner is None or inner != home) and meet(box, other):
+                pairs.add((n, name))
+    return outside, pairs
+
+
+def _too_small(fig, small, what):
+    """One line in place of a chart too small for its type, and the chart
+    back when the figure has grown (v7.10.1). Hidden, not cleared: nothing
+    is computed again when the window grows."""
+    held = getattr(fig, "_pm_small", None)
+    if not small:
+        if held is not None:
+            state, note = held
+            for art, visible in state:
+                art.set_visible(visible)
+            try:
+                note.remove()
+            except (ValueError, NotImplementedError):    # the figure was cleared meanwhile
+                pass
+            fig._pm_small = None
+        return
+    line = "Make the window larger to show %s." % what
+    width, height = fig.get_size_inches()
+    scale = min(_type_scale(fig), 0.80 * width / _text_in(line, 9.5), height / 0.20)
+    if held is None:
+        arts = [art for art in fig.get_children() if art is not fig.patch]
+        state = [(art, art.get_visible()) for art in arts]
+        for art in arts:
+            art.set_visible(False)
+        note = fig.text(0.5, 0.5, line, color=getattr(fig, "_pm_pal", LIGHT)["muted"],
+                        ha="center", va="center")
+        held = fig._pm_small = (state, note)
+    held[1].set_fontsize(9.5 * max(scale, 0.05))
+    held[1].set_visible(scale >= 0.25)
+
+
+def _responsive(fig, ref=(10.9, 3.8), lo=0.70, hi=1.55, scale=None, what=None):
     """Scale type with the window so a maximised window on a projector reads
     from the back of the room and a small window does not collide. `ref` is
     the figure size in inches that the point sizes in this module were set
     for; inches keep the result independent of display scaling. `scale`
-    fixes the factor for a figure that sets its own and redraws on resize."""
+    fixes the factor for a figure that sets its own and redraws on resize.
+
+    v7.10.1: `what` names the chart of a figure set out in fractions of
+    itself. Type stopped following such a figure at `lo`, so in a figure
+    smaller than that the lines kept a size the layout had no room for:
+    they ran into each other and off the edge (510 x 420, the smallest
+    analysis window). Below `lo` the type now takes the largest size, down
+    to SMALL_TYPE, at which no line leaves the figure or meets another; a
+    figure too small even for that says so in one line (_too_small()), and
+    so does one that would be drawn with a line cut at its edge. SMALL_TYPE,
+    the tick marks, the gaps of an axis and what a label has in points
+    (fig._pm_follow) come to the same pixels at any display scaling: a
+    canvas of the same pixels gets the same chart."""
     token = fig._pm_scale_token = object()
+    fitted = {}
+    rc = matplotlib.rcParams
+    room, step = 1.04, 0.03      # a fit is measured 4 % large and kept until the figure moves by 3 %
+    # the gaps of an axis at their least, for a figure with no room left: the same
+    # pixels at any display scaling, as the smallest type is
+    tight = 0.25 * min(1.0, 100.0 / fig.dpi)
+
+    def put(s, gaps=None):
+        for art, size in fig._pm_text:
+            art.set_fontsize(size * s)
+        for ax, size in fig._pm_ticks:
+            ax.tick_params(which="both", labelsize=size * s)
+        # The tick marks of an axis and the gaps between it, its tick labels and
+        # its label are in points. Under type below `lo` they follow it; left
+        # alone they took the room of a flat figure and pushed the axis label
+        # off its edge, sooner the higher the display scaling. The marks follow
+        # the type itself, the gaps `gaps`.
+        if gaps is None:
+            return
+        marks = min(1.0, s / lo)
+        if (gaps, marks) != getattr(fig, "_pm_axis", (1.0, 1.0)):
+            fig._pm_gaps, fig._pm_axis = gaps, (gaps, marks)
+            if getattr(fig, "_pm_marks", None) is None:        # the lengths as the chart set them
+                fig._pm_marks = [tuple(ticks[0].tick1line.get_markersize()
+                                       for ticks in (ax.xaxis.majorTicks, ax.xaxis.minorTicks,
+                                                     ax.yaxis.majorTicks, ax.yaxis.minorTicks))
+                                 for ax, _ in fig._pm_ticks]
+            for (ax, _), (x_major, x_minor, y_major, y_minor) in zip(fig._pm_ticks, fig._pm_marks):
+                ax.tick_params(axis="x", which="major", length=x_major * marks,
+                               pad=rc["xtick.major.pad"] * gaps)
+                ax.tick_params(axis="x", which="minor", length=x_minor * marks,
+                               pad=rc["xtick.minor.pad"] * gaps)
+                ax.tick_params(axis="y", which="major", length=y_major * marks,
+                               pad=rc["ytick.major.pad"] * gaps)
+                ax.tick_params(axis="y", which="minor", length=y_minor * marks,
+                               pad=rc["ytick.minor.pad"] * gaps)
+                ax.xaxis.labelpad = ax.yaxis.labelpad = rc["axes.labelpad"] * gaps
+            for follow in getattr(fig, "_pm_follow", ()):      # what a label has in points
+                follow(marks)
+
+    def fit(natural):
+        """(type scale, too small, gaps) for a figure below `lo`: the largest
+        type at which no line leaves the figure and none overlaps anything
+        it does not overlap in the layout as it was set, at the size `ref`.
+        Sizes are tried on a grid of 0.02: a window being dragged asks for
+        the same fonts again."""
+        floor = min(lo, SMALL_TYPE * min(1.0, 100.0 / fig.dpi))
+        if natural < 0.25 * floor:               # a canvas with next to no area
+            return floor, True, floor / lo
+        allowed = []
+
+        def designed():
+            """What the lines lie on by design: the figure at `ref`, with the
+            type a tenth under its own size, so that two lines which only
+            touch there (the headers of the capacitance chart do, as
+            matplotlib 3.11 sets them) are not taken for a pair that may
+            overlap."""
+            size = fig.get_size_inches()
+            fig.set_size_inches(ref, forward=False)
+            try:
+                put(0.9, 1.0)
+                return _collisions(fig)[1]
+            finally:
+                fig.set_size_inches(size, forward=False)
+
+        def faults(s, gaps=None):
+            # measured a little large: the fit then holds while the window moves by `step`
+            gaps = s / lo if gaps is None else gaps
+            put(room * s, gaps)
+            outside, pairs = _collisions(fig)
+            if pairs and not allowed:
+                allowed.append(designed())
+                put(room * s, gaps)
+            return outside + (len(pairs - allowed[0]) if pairs else 0)
+
+        own = max(natural, floor)
+        try:
+            if faults(lo) == 0:
+                return lo, False, 1.0
+            if faults(floor) > 0:                # not even the smallest type that reads
+                if faults(floor, tight) == 0:    # unless the axis labels move in against their ticks
+                    return floor, False, tight
+                # No type fits. A figure with room for type above the floor is drawn in its own
+                # proportion all the same, as it always was, unless a line would then leave it:
+                # that line would be cut at the edge with nothing to show for it.
+                put(room * own, own / lo)
+                cut = _collisions(fig)[0] > 0
+                return own, cut or natural < 0.98 * floor, own / lo
+            steps = [floor] + [0.02 * k for k in range(1, int(round(lo / 0.02)))
+                               if floor + 1e-9 < 0.02 * k]
+            good, bad = 0, len(steps)            # steps[good] fits; past the end stands `lo`, which does not
+            while bad - good > 1:
+                middle = (good + bad) // 2
+                if faults(steps[middle]) == 0:
+                    good = middle
+                else:
+                    bad = middle
+            return steps[good], False, steps[good] / lo
+        except Exception:                        # no measure: the layout's own proportion
+            return own, natural < 0.98 * floor, own / lo
 
     def apply(_event=None):
         # A redraw inside a resize event (_follow_size) replaces this callback
@@ -274,11 +524,24 @@ def _responsive(fig, ref=(10.9, 3.8), lo=0.70, hi=1.55, scale=None):
         # put its old scale on the artists that were drawn after it.
         if getattr(fig, "_pm_scale_token", None) is not token:
             return
-        s = scale if scale is not None else _type_scale(fig, ref, lo, hi)
-        for art, size in fig._pm_text:
-            art.set_fontsize(size * s)
-        for ax, size in fig._pm_ticks:
-            ax.tick_params(labelsize=size * s)
+        if scale is not None:
+            put(scale)
+            return
+        width, height = (float(v) for v in fig.get_size_inches())
+        natural = min(width / ref[0], height / ref[1])
+        if what is None or natural >= lo:
+            if what is not None:
+                _too_small(fig, False, what)
+            put(min(max(natural, lo), hi), None if what is None else 1.0)
+            return
+        last = fitted.get("size")
+        if (last is None or last[2] != fig.dpi
+                or max(abs(width / last[0] - 1), abs(height / last[1] - 1)) > step):
+            _too_small(fig, False, what)         # measured as drawn, not as hidden
+            fitted["size"] = (width, height, fig.dpi)
+            fitted["scale"], fitted["small"], fitted["gaps"] = fit(natural)
+        put(fitted["scale"], fitted["gaps"])
+        _too_small(fig, fitted["small"], what)
 
     apply()
     previous = getattr(fig, "_pm_resize_cid", None)
@@ -339,7 +602,8 @@ def summarize_op(res, plan, colors):
     else:
         copper_sub = "DC %s  +  AC %s" % (eng(res["P_cu_dc_W"], "W"), eng(res["P_cu_ac_W"], "W"))
     # v7.9.1: on a gapped part the 1-D AC loss has no gap-fringe field in it
-    bound = res["gap_fringe_excluded"]
+    # v7.10.1: nor is it more than a lower estimate when the harmonic sum misses AC current
+    bound = res["gap_fringe_excluded"] or res.get("copper_lower_estimate")
     tiles = [
         _kpi("Flux swing ΔB", "%.1f mT" % res["dB_mT"], sub, badge=badge),
         _kpi("Magnetizing L", eng(res["L_m_H"], "H", 4),
@@ -359,8 +623,13 @@ def summarize_op(res, plan, colors):
     vias = any(w["via_ok"] is not None for w in res["windings"].values())
     if over:
         badge = ("%d CHECK%s OVER LIMIT" % (len(over), "" if len(over) == 1 else "S"), "bad")
+    elif not res.get("currents_ok", True):
+        # v7.10.1: RMS currents that the volt-seconds entered do not allow: no pass on those
+        badge = ("CURRENTS DO NOT FIT THE VOLT-SECONDS", "warn")
     elif ok is None:
         badge = ("FLUX PEAK NOT CHECKED", "warn")
+    elif res.get("copper_lower_estimate"):
+        badge = ("COPPER LOSS IS A LOWER ESTIMATE", "warn")
     else:
         badge = ("FLUX, FOIL AND VIA CHECKS PASS" if vias else "FLUX AND FOIL CHECKS PASS", "ok")
     return {"tiles": tiles, "badge": badge, "over": over}
@@ -507,13 +776,16 @@ def _difference(a, b, space=" "):
 
 def summarize_q3d_layers(res, plan, colors):
     fea, app = res["fea"], res["app"]
+    # v7.10.1: the toolkit's own expected file read back is not shown as a solve
+    replay = res["source"].get("origin") == "expected"
+    col = "expected file" if replay else "Q3D"
 
     def beside(a, b):
         return "toolkit %.1f pF" % b + ("" if not b else "  ·  " + _difference(a, b))
 
     tiles = []
     if "barrier" in fea["seen"]:
-        tiles.append(_kpi("P–S barrier, Q3D", "%.1f pF" % fea["seen"]["barrier"],
+        tiles.append(_kpi("P–S barrier, %s" % col, "%.1f pF" % fea["seen"]["barrier"],
                           beside(fea["seen"]["barrier"], app["seen"]["barrier"])))
     pairs = [(f["C_pF"], a["C_pF"], f["layers"]) for f, a in
              zip(fea["interfaces"], app["interfaces"]) if a["C_pF"]]
@@ -522,14 +794,16 @@ def summarize_q3d_layers(res, plan, colors):
         tiles.append(_kpi("Largest layer difference", _difference(f, a),
                           "L%d–L%d  ·  %.1f against %.1f pF" % (*layers, f, a)))
     for w in plan.windings[:5 - len(tiles) - bool(fea["core"])]:
-        tiles.append(_kpi("%s self, Q3D" % w.name, "%.1f pF" % fea["seen"][w.name],
+        tiles.append(_kpi("%s self, %s" % (w.name, col), "%.1f pF" % fea["seen"][w.name],
                           beside(fea["seen"][w.name], app["seen"][w.name]),
                           accent=colors[w.name]))
     if fea["core"]:
         tiles.append(_kpi("Layers to the core", "%.1f pF" % fea["core"]["total_pF"],
                           "core left floating" if fea["core"]["treated_as"] == "floating"
-                          else "core taken as grounded"))
-    return {"tiles": tiles, "badge": None}
+                          else "core part of the reference"))
+    # a comparison is not a verdict; a replay of the toolkit's own file is said to be one
+    return {"tiles": tiles,
+            "badge": ("TOOLKIT'S OWN EXPECTED FILE, NOT A SOLVE", "warn") if replay else None}
 
 
 def summarize_coupling(res, plan, colors):
@@ -575,8 +849,13 @@ def summarize_via(res):
         _kpi("Copper to cut-out", "%.3f mm" % res["pcb_edge_clearance_mm"],
              "target %.3f mm  ·  %s turn %d" % (res["pcb_edge_target_mm"], name, turn),
              badge=("MEETS", "ok") if edge_ok else ("BELOW", "bad")),
+        # v7.10.1: with the value a cutter of the corner radius leaves at the junction
+        # (in mm like the value above it; with the unit the line was too long for its tile)
         _kpi("MMC core to cut-out", "%.4f mm" % res["core_fit_clearance_mm"],
-             "target %.4f mm  ·  %s" % (res["core_fit_target_mm"], res["core_fit_at"]),
+             "target %.4f mm  ·  %s" % (res["core_fit_target_mm"], res["core_fit_at"])
+             if res.get("core_fit_routed_mm") is None else
+             "target %.4f  ·  as routed %.4f" % (res["core_fit_target_mm"],
+                                                 res["core_fit_routed_mm"]),
              badge=("MEETS", "ok") if fit_ok else ("BELOW", "bad")),
         _kpi("Via land to cut-out", "%.3f mm" % res["via_slot_clearance_mm"],
              "%s, site %s" % tuple(res["via_slot_at"][:2])),
@@ -599,8 +878,12 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
     rows = []
     util = res["B_utilization"]
     if util is not None:
+        # v7.10.1: the peak beside the percentage is the one it is a percentage of, at the
+        # smallest core section (the A_e value stood here: 108 % beside 485 / 510 mT)
+        necked = res["A_min_mm2"] < res["A_e_mm2"] * (1 - 1e-9)
         rows.append(("Flux  peak / reference", util,
-                     "%.0f / %.0f mT" % (res["B_peak_mT"], res["B_limit_mT"]), res["B_ok"]))
+                     "%.0f / %.0f mT%s" % (res["B_peak_min_mT"], res["B_limit_mT"],
+                                           " at A_min" if necked else ""), res["B_ok"]))
     elif res["flux_basis"] == "unknown":
         rows.append(("Flux  peak / reference", None,
                      "swing only  ·  enter a start flux", None))
@@ -698,7 +981,12 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
     else:
         how = ("Copper: %s. DC on the DC resistance, %d harmonics to %.0f MHz on the 1-D "
                "layer model." % (wave["text"], wave["harmonics"], wave["f_top_hz"] / 1e6))
-    cautions = []
+    # v7.10.1: currents that the volt-seconds do not allow come first, then a harmonic sum
+    # that holds too little of the AC current
+    cautions = list(wave.get("mismatch_short") or [])
+    if res.get("copper_lower_estimate"):
+        cautions.append("the %d harmonics hold %.0f %% of the AC current squared: the copper loss "
+                        "is a lower estimate" % (wave["harmonics"], 100 * wave["ac_resolved"]))
     closs = res["core_loss"]
     if res.get("gap_fringe_excluded"):
         cautions.append("gapped core: the AC copper loss leaves out the gap-fringe field, "
@@ -734,7 +1022,7 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
     _txt(fig, 0.035, rows[1], how, 9, pal["muted"], va="center")
     for y, caution in zip(rows[2:], shown):
         _txt(fig, 0.035, y, "▲  " + caution, 9, pal["warn"], va="center")
-    _responsive(fig)
+    _responsive(fig, what="the margins and the loss split")
     return fig
 
 
@@ -926,7 +1214,7 @@ def figure_dcr(fig, fields, res, d, plan, colors, cu_weight, analytic=None, pal=
     fig.add_artist(Line2D([0.645, 0.97], [0.225, 0.225], color=pal["rule"], lw=1))
     for k, text in enumerate(lines):
         _txt(fig, 0.645, 0.170 - 0.062 * k, text, 9, pal["muted"], va="center")
-    _responsive(fig)
+    _responsive(fig, what="the copper map and the resistance split")
     return fig
 
 
@@ -1274,8 +1562,12 @@ def _acr_matrix(fig, res, plan, colors, pal):
     units = "mΩ  ·  %g kHz  ·  %g °C" % (res["f_hz"] / 1e3, res["temp_C"])
     note = (AC_MATRIX_DIAGONAL if n > 1 else
             "One winding: the cell is its resistance at this frequency, driven alone.")
-    formula = (("Copper loss of any drive at this frequency: P = Σ R(i,j) · I(i) · I(j)." if n > 1
-                else "Copper loss at this frequency: P = R · I².") + " Amperes RMS and mΩ give mW.")
+    # v7.10.1: the product of two currents is the whole of it for signed currents, in phase
+    # or opposed, which is what this window takes. Phasors need the real part of I(i)* · I(j):
+    # matrix_copper_loss() takes them, and the line no longer reads as if this form did.
+    formula = (("Copper loss of any drive of signed RMS currents at this frequency: "
+                "P = Σ R(i,j) · I(i) · I(j)." if n > 1
+                else "Copper loss at this frequency: P = R · I².") + " Amperes and mΩ give mW.")
     row_in = {1: 0.44, 2: 0.40, 3: 0.34}.get(n, 0.29)
     low_in, term_low_in = 0.20, 1.2 * term_size / 72  # the shortest rows that still read
     foot_in = 0.14 + 0.28 + 0.06                      # the model band with the space around it
@@ -1376,7 +1668,7 @@ def figure_acr(fig, res, sweep, plan, stack, colors, pal=LIGHT, view="losses"):
     if not res.get("drive"):
         _prep(fig, pal)
         _acr_charts(fig, res, sweep, plan, stack, colors, pal)
-        _responsive(fig)
+        _responsive(fig, what="the AC charts")
         return fig
 
     def draw():
@@ -1468,7 +1760,7 @@ def figure_cap(fig, res, plan, stack, colors, pal=LIGHT):
     _ticks(bx, 10, pal)
     for label in bx.get_yticklabels():
         label.set_color(pal["ink"])
-    _responsive(fig)
+    _responsive(fig, what="the capacitance charts")
     return fig
 
 
@@ -1480,10 +1772,15 @@ def figure_q3d_layers(fig, res, colors, pal=LIGHT):
     fea, app = res["fea"], res["app"]
     faces = list(zip(fea["interfaces"], app["interfaces"]))
     dark, pale = pal["navy"], _mix(pal["navy"], pal["bg"], 0.62)
+    replay = res["source"].get("origin") == "expected"       # v7.10.1
+    col = "expected" if replay else "Q3D"
 
     _section(fig, 0.035, 0.925, "CAPACITANCE OF EACH ADJACENT COPPER PAIR", pal)
-    _txt(fig, 0.375, 0.925, "dark = Q3D     light = toolkit estimate", 9.5, pal["muted"],
-         va="center")
+    # the note for a replay has the room of the other one: a longer line ran into the
+    # heading to its right, and the badge says whose file it is
+    _txt(fig, 0.375, 0.925, ("dark = expected file     light = toolkit estimate"
+                             if replay else "dark = Q3D     light = toolkit estimate"),
+         9.5, pal["warn"] if replay else pal["muted"], va="center")
     if faces:
         n = len(faces)
         small = n > 8
@@ -1502,8 +1799,11 @@ def figure_q3d_layers(fig, res, colors, pal=LIGHT):
         ax.grid(True, axis="y", lw=0.5, color=pal["rule"])
         _note(fig, ax.set_ylabel("pF", fontsize=10, color=pal["ink"]), 10)
         _ticks(ax, 9.5, pal)
+        # "expected (pF)" is wider than the margin this label has (it left the figure as
+        # matplotlib 3.11 sets it): the header above says which file it is
         strip = _strip(fig, [0.085, 0.05, 0.50, 0.33], n,
-                       ("layers", "windings", "Q3D (pF)", "toolkit (pF)"), pal)
+                       ("layers", "windings", "%s (pF)" % ("file" if replay else col),
+                        "toolkit (pF)"), pal)
         for i, (f, a) in enumerate(faces):
             _txt(strip, i + 0.5, 3.5, "L%d–L%d" % f["layers"], 9 if small else 10, pal["ink"],
                  "bold", ha="center", va="center")
@@ -1528,7 +1828,9 @@ def figure_q3d_layers(fig, res, colors, pal=LIGHT):
              "voltage rising around each turn" + (
                  "" if len(rows) == len(caps) else
                  "  ·  the %d largest of %d" % (len(rows), len(caps))))
-    bx = fig.add_axes([0.775, 0.10, 0.195, 0.70])
+    # v7.10.1: the room under this axis that the capacitance chart gives its own. With a
+    # tenth of the height the "pF" under it left the figure in a window under about 750 px.
+    bx = fig.add_axes([0.775, 0.13, 0.195, 0.67])
     values = [v for f, a in rows for v in (f["pF"], a["pF"])] + [0.0]
     low, high = min(values), max(values)
     span = max(high - low, 1e-9)
@@ -1551,7 +1853,7 @@ def figure_q3d_layers(fig, res, colors, pal=LIGHT):
     _ticks(bx, 9.5, pal)
     for label in bx.get_yticklabels():
         label.set_color(pal["ink"])
-    _responsive(fig)
+    _responsive(fig, what="the capacitance comparison")
     return fig
 
 
@@ -1598,8 +1900,11 @@ def figure_coupling(fig, res, gap_curve, k_curve, gap_mm, colors, pal=LIGHT):
         _txt(fig, 0.27, 0.40, "%s terminal inductance  ·  single winding" % names[0], 10.5,
              pal["muted"], ha="center", va="center")
 
-    _section(fig, 0.60, 0.925, "SENSITIVITY TO THE CENTRE-POST GAP", pal)
-    ax = fig.add_axes([0.655, 0.17, 0.265, 0.64])
+    # v7.10.1: a star that stops being passive ends the sweep, and the chart says where
+    ends = res.get("sweep_end_mm")
+    _section(fig, 0.60, 0.925, "SENSITIVITY TO THE CENTRE-POST GAP", pal,
+             None if ends is None else "to %.3f mm, where the leakage star stops being passive" % ends)
+    ax = fig.add_axes([0.655, 0.17, 0.265, 0.64] if ends is None else [0.655, 0.17, 0.265, 0.60])
     if gap_curve is not None and len(gap_curve[0]) > 1:
         g, y = np.asarray(gap_curve[0], float), np.asarray(gap_curve[1], float)
         ax.plot(g, y, color=pal["navy"], lw=2.2)
@@ -1612,14 +1917,22 @@ def figure_coupling(fig, res, gap_curve, k_curve, gap_mm, colors, pal=LIGHT):
         right = gap_mm < g[0] + 0.6 * (g[-1] - g[0])
         high = here > (math.sqrt(y.max() * y.min()) if ax.get_yscale() == "log"
                        else (y.max() + y.min()) / 2)
-        _note(ax, ax.annotate("design gap %.3g mm\n%.3f µH" % (gap_mm, here),
-                              xy=(gap_mm, here),
-                              xytext=(14 if right else -14, -12 if high else 12),
-                              textcoords="offset points", fontsize=10, color=pal["ink"],
-                              ha="left" if right else "right",
-                              va="top" if high else "bottom", zorder=6,
-                              path_effects=[patheffects.withStroke(
-                                  linewidth=3.5, foreground=pal["bg"])]), 10)
+        dx, dy = 14 if right else -14, -12 if high else 12
+        label = _note(ax, ax.annotate("design gap %.3g mm\n%.3f µH" % (gap_mm, here),
+                                      xy=(gap_mm, here), xytext=(dx, dy),
+                                      textcoords="offset points", fontsize=10, color=pal["ink"],
+                                      ha="left" if right else "right",
+                                      va="top" if high else "bottom", zorder=6), 10)
+
+        def follow(k, label=label, dx=dx, dy=dy, ground=pal["bg"]):
+            # v7.10.1: the halo of this label and its distance from the point are set in
+            # points. With type below 0.70 they follow it (_responsive()): at its full
+            # width the halo of the second line took the lower half of the first.
+            label.xyann = (dx * k, dy * k)
+            label.set_path_effects([patheffects.withStroke(linewidth=3.5 * k, foreground=ground)])
+
+        follow(1.0)
+        fig._pm_follow.append(follow)
         ax.grid(True, which="major", lw=0.5, color=pal["rule"])
         _note(fig, ax.set_xlabel("centre-post gap (mm)", fontsize=10, color=pal["ink"]), 10)
         _note(fig, ax.set_ylabel("%s inductance (µH)" % names[0], fontsize=10,
@@ -1636,7 +1949,7 @@ def figure_coupling(fig, res, gap_curve, k_curve, gap_mm, colors, pal=LIGHT):
             _ticks(twin, 9, pal)
     else:
         ax.set_axis_off()
-    _responsive(fig)
+    _responsive(fig, what="the coupling charts")
     return fig
 
 

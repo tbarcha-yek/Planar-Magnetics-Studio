@@ -671,7 +671,7 @@ class ReductionTests(_Design):
         self.assertEqual(report, tk.layer_capacitance_report(result))
         grounded = tk.reduce_q3d_layer_matrix(str(path), self.d, plan, stack, core="grounded",
                                               unit="pF")
-        self.assertIn("taken as grounded", grounded["report"])
+        self.assertIn("made part of the reference", grounded["report"])      # v7.10.1 wording
         self.assertNotIn("ASSUMED", grounded["report"])
         # the same table in fF with no unit stated: read as the unit that fits, and said so
         other = self.base / "in_fF.txt"

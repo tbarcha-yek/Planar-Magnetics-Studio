@@ -1,4 +1,4 @@
-# Three rehearsal designs for Planar Magnetics Studio 7.10.0
+# Three rehearsal designs for Planar Magnetics Studio 7.10.1
 
 These are provisional teaching examples. All three use the same ER23/3.6/13 core set so a change in center-post gap or winding turns has a visible effect on inductance. Voltages, currents, gaps and targets are illustrative assumptions for the presentation.
 
@@ -17,7 +17,7 @@ These are provisional teaching examples. All three use the same ER23/3.6/13 core
 | `02_flyback_gapped.json` | Transformer, P1 4 turns × 1 sheet, S1 2 turns × 1 sheet | 0.20 mm | P1:T1, P1:T2, S1:T1, S1:T2, P1:T3, P1:T4 | 1.055 mm |
 | `03_inductor_gapped.json` | Inductor, P1 3 turns × 2 sheets per turn | 0.30 mm | P1:T1, P1:T1, P1:T2, P1:T2, P1:T3, P1:T3 | 1.055 mm |
 
-All use model `3F36_simple`, a 0 µm adhesive bondline, clockwise windings, centered PCB placement, 2 oz copper and 5 mil (0.127 mm) polyimide between adjacent sheets. The saved defaults are 350 kHz and 25 °C. All three keep the 0.6 mm uncoated copper spacing they were built with, so **Conformal coating** opens unticked. The board cut-outs use the 0.15 mm **Global margin** and the automatic 0.60 mm corner radius, which is the cut-out radius recommended on the ER23/3.6/13 datasheet. Each outer-leg cut-out is 12.900 mm high with a 17.350 mm leg opening, leaving 0.0750 mm minimum modeled ferrite clearance and 0.3000 mm minimum modeled copper clearance. These clearances apply to the finished analytical profile before routing-process variation.
+All use model `3F36_simple`, a 0 µm adhesive bondline, clockwise windings, centered PCB placement, 2 oz copper and 5 mil (0.127 mm) polyimide between adjacent sheets. The saved defaults are 350 kHz and 25 °C. All three keep the 0.6 mm uncoated copper spacing they were built with, so **Conformal coating** opens unticked. The board cut-outs use the 0.15 mm **Global margin** and the automatic 0.60 mm corner radius, which is the cut-out radius recommended on the ER23/3.6/13 datasheet. Each outer-leg cut-out is 12.900 mm high with a 17.350 mm leg opening, leaving 0.0750 mm minimum modeled ferrite clearance and 0.3000 mm minimum modeled copper clearance. These clearances apply to the finished analytical profile before routing-process variation. **Dimensions** also lists the ferrite clearance as routed: a cutter of the 0.60 mm corner radius leaves a fillet where the leg-tip flat meets the window arc, and the core clears that fillet by 0.0595 mm.
 
 The **Layer-by-layer via check** opens with an amber badge on all three. A via land sits 0.575 mm from the next turn of its own winding, 0.025 mm inside the 0.6 mm copper spacing. The smallest gap from a via land to the other winding is 0.711 mm, which meets it. A gap inside one winding carries only the voltage of a turn or two; decide for your fabricator whether to keep it.
 
@@ -37,6 +37,8 @@ The **Layer-by-layer via check** opens with an amber badge on all three. A via l
 | 3D AC factor | 1.0 | 1.0 | 1.0 |
 
 **A useful live comparison.** In the flyback or inductor window, clear **Start flux (mT)** and select **Recompute**. The volt-second swing stays the same. The absolute on-pulse peak becomes unavailable until a starting flux is supplied. Restore the table value to reproduce the results below.
+
+**A second one, new in 7.10.1.** In the inductor window enter 1.0 for **P1 RMS current (A)** and select **Recompute**. The badge turns amber and reads **CURRENTS DO NOT FIT THE VOLT-SECONDS**: 7 V for 1.190476 µs ramps the current by 4.641 A, and a ramp of that size is 1.730 A RMS even when it starts from zero. The numbers are still shown, for a waveform scaled to the 1.0 A entered. Restore 3.2856.
 
 ## AC resistance: the drive and the R matrix
 
@@ -61,6 +63,7 @@ The matrix is the one-dimensional layer model for every drive at once. A cell fo
 |---|---:|---:|---:|
 | A_L used (nH/turn²) | 2,500.000, the catalog value | 291.584 | 199.499 |
 | Magnetizing inductance L_m (µH) | 62.5000 | 4.66534 | 1.79550 |
+| L_m over the ±25 % tolerance of the set (µH) | 46.875 to 78.125 | 4.549 to 4.738 | 1.765 to 1.815 |
 | Terminal primary inductance L_PP in the matrix (µH) | 62.5033 | 4.67536 | 1.79550 |
 | Pairwise leakage, primary-referred (nH) | 6.6488 | 20.0285 | Single winding |
 | On-pulse flux swing ΔB (mT) | 111.554 | 95.618 | 55.334 |
@@ -70,10 +73,12 @@ The matrix is the one-dimensional layer model for every drive at once. A cell fo
 | Peak at A_min relative to 520 mT material reference | 21.5% | 18.5% | 12.2% |
 | P1 / S1 DC resistance at 25 °C (mΩ) | 12.9116 / 2.6274 | 10.2842 / 5.0939 | 3.8928 / — |
 | Copper loss, DC part (mW) | 3.70 | 10.18 | 35.04 |
-| Copper loss, AC part, one-dimensional (mW) | 7.06 | 49.83, a lower bound | 7.68, a lower bound |
-| Copper loss (mW) | 10.76 | 60.01 | 42.71 |
+| AC current squared inside the 57 harmonics | 99.22% | 98.81% | 100.00% |
+| Copper loss, AC part, one-dimensional (mW) | 7.21 | 53.05, a lower bound | 7.68, a lower bound |
+| of which billed for the current beyond the harmonics (mW) | 0.14 | 3.22 | 0.00 |
+| Copper loss (mW) | 10.90 | 63.23 | 42.71 |
 | Core loss (mW) | 70.91 | 42.85 | 7.18 |
-| Copper + core (mW) | **81.67** | **102.87** | **49.89** |
+| Copper + core (mW) | **81.81** | **106.08** | **49.89** |
 | Via barrel current against the 10 °C chart value | 12% | 20% | 26% |
 
 For a hand calculation, use the app catalog’s effective core area of 50.2 mm², center-post area of 50.27 mm², effective path length of 26.6 mm, and relative initial permeability of 1,600. With zero adhesive thickness, the reluctance is `R = le/(µ0·µi·Ae) + g/(µ0·Apost)` in SI units. The gap term uses the **total center-post gap in the assembled magnetic path**. The outer legs touch in these exercises. A real bondline would add separation at the post and at the outer legs.
@@ -96,7 +101,7 @@ Assume an ideal 12 V to 5 V continuous-conduction buck with 3.0 A DC output. Dur
 
 The material reference is a catalog-model value at 25 °C. Each percentage compares that reference with the pulse endpoints under the stated initial condition. The comparison covers one on-pulse. Startup, flux walking, bias-dependent permeability and the assembled part’s hot behavior require separate inputs or measurements.
 
-The copper calculation gives each winding a textbook waveform with the RMS current entered, chosen by **Winding currents**. **by design type** takes flat on-time pulses for the forward transformer, the two ramps of a discontinuous flyback for the flyback, and DC with a triangular ripple for the inductor. The DC part of each current meets the DC resistance. The harmonics, 57 of them up to 20 MHz here, meet the one-dimensional layer model each at its own frequency and with its own phase, so the flyback’s primary and secondary, which never conduct together, do not cancel each other. Parallel sheets are taken to share current equally. Choosing **sine** treats the whole RMS as one sine at 350 kHz, as earlier versions did: 10.59, 49.44 and 45.48 mW. The inductor’s figure was 58.53 mW in 7.9.0, where its ampere-turns were returned below the stack and not at the gap.
+The copper calculation gives each winding a textbook waveform with the RMS current entered, chosen by **Winding currents**. **by design type** takes flat on-time pulses for the forward transformer, the two ramps of a discontinuous flyback for the flyback, and DC with a triangular ripple for the inductor. The DC part of each current meets the DC resistance. The harmonics, 57 of them up to 20 MHz here, meet the one-dimensional layer model each at its own frequency and with its own phase, so the flyback’s primary and secondary, which never conduct together, do not cancel each other. The 57 harmonics hold 99.2 %, 98.8 % and all but a millionth of the AC current squared. From 7.10.1 what they do not hold is billed at the resistance of the top harmonics, which adds 0.14, 3.22 and 0.0001 mW; 7.10.0 left it out. Parallel sheets are taken to share current equally. Choosing **sine** treats the whole RMS as one sine at 350 kHz, as earlier versions did: 10.59, 49.44 and 45.48 mW. The inductor’s figure was 58.53 mW in 7.9.0, where its ampere-turns were returned below the stack and not at the gap.
 
 The flyback and the inductor are gapped, and their copper-loss tile carries a **LOWER BOUND** badge. The field a gap throws sideways through the copper is outside the layer model and can multiply the AC part several times. Enter a **3D AC factor** from a field solve to include it; the factor multiplies the AC part only. Real converter currents also differ from these shapes in their edges and ringing. Core loss uses an ordinary Steinmetz estimate with AC amplitude ΔB/2.
 

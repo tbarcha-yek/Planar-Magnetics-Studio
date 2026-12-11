@@ -1,6 +1,124 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.10.0  (__version__ below)
+TOOLKIT VERSION v7.10.1  (__version__ below)
+  v7.10.1 CORRECTIONS FROM THE INDEPENDENT ENGINEERING AUDIT OF v7.10.0.
+        No new analysis. Every item started from a fixture of the audit,
+        and each fixture is now a test (test_audit_7101.py).
+        COPPER LOSS OF A WAVEFORM. copper_loss_waveforms() summed the
+        harmonics up to 20 MHz, 200 at most, and stopped. A narrow pulse
+        has most of its AC current beyond them, and that part cost
+        nothing: forward pulses of 5.7 ns at 350 kHz, 1 A and 2.5 A RMS,
+        showed 12.47 mW where the same RMS dissipates 29.33 mW in the DC
+        resistance alone. The AC current squared that the sum does not
+        hold is now billed at the resistance of its top harmonics (the
+        larger of the loss-weighted resistance of the top tenth and the
+        skin-only resistance at the top harmonic). The result carries the
+        share resolved ("ac_resolved") and the watts billed for the rest
+        ("P_ac_rest_W"). Below 95 % resolved the copper loss is a lower
+        estimate ("copper_lower_estimate"): amber badge, a caution, a
+        note. The three guide points resolve 98.8 % or more and rise by
+        0.14, 3.22 and 0.0001 mW.
+        CURRENTS AND VOLT-SECONDS. A winding's waveform was scaled to any
+        RMS entered. ideal_winding_waveforms() returns "mismatch": an
+        inductor, or a flyback primary, whose RMS is below the least its
+        own volt-second ramp allows, ripple * sqrt(D / 3); and a
+        continuous flyback whose windings do not take over at switch-off
+        the ampere-turns the primary holds (10 %), with the RMS that
+        fits when there is one other winding. operating_point() returns
+        "currents_ok". A mismatch gives an amber badge ahead of any pass
+        and stands first in the status line, the Results and the report.
+        The numbers are still computed.
+        START FLUX. Zero start flux is assumed for forward pulses and
+        sines on an ungapped transformer only. A flyback or ripple
+        waveform on an ungapped core has a swing and no peak until a
+        start flux is entered ("flux_basis" "unknown").
+        Q3D LAYER MATRIX, THE FILE. read_capacitance_matrix() refuses a
+        table under another quantity's title, or with L, R or G units and
+        no capacitance unit, and a matrix no set of conductors can have
+        (a negative diagonal, a row sum or an eigenvalue below -2 % of
+        scale). A file that states no unit needs one from the caller
+        (unit_required=True, which the app sets). The toolkit's own
+        expected file read back is recognised ("origin" "expected") and
+        is labelled as not a solve in the report, the tiles, the chart
+        and the tables.
+        Q3D LAYER MATRIX, THE REFERENCE. The paths from every layer to
+        the reference (ground nets and the solver's far boundary) were
+        struck out of the values seen from outside. That holds for a
+        grounded reference. A floating one carries no net charge and
+        couples the layers in series: 10 pF between two windings and
+        20 pF from each to one isolated conductor is 20 pF across the
+        windings, and 10 pF was shown. reduce_layer_capacitance(
+        reference="floating" | "grounded"), floating by default,
+        eliminates a floating reference at zero net charge;
+        core="grounded" makes the core part of the reference. The window
+        asks for both and every output says which was used.
+        INDUCTANCE TOLERANCE. The band of the magnetizing inductance took
+        the material's mu_i tolerance. A finished set has its own in the
+        catalog: ER23/3.6/13 in 3F36 is +/-25 %, 16.875 to 28.125 uH for
+        three turns where 18 to 27 was printed. inductance_tolerance()
+        uses the set's tolerance when the catalog gives one and carries
+        it through a gap by varying mu_i and A_L0 together, so a small
+        gap no longer closes the band. Coupling prints the band for every
+        design.
+        FLUX BAR. The Operating point bar printed the peak at A_e beside
+        a percentage taken at A_min (108 % beside 485 / 510 mT). Both
+        are at the smallest section, marked "at A_min" where it is the
+        smaller one.
+        THREE WINDINGS. The three-leg leakage star can have a negative
+        leg large enough that the assembled matrix is not passive, and
+        coupling() stopped on it. It now gives way to the window-energy
+        matrix of leakage_matrix(), the form four windings use
+        ("leakage_fallback"), keeps a gap sweep in one form, and the
+        LTspice and Maxwell exports follow. Pair leakages are unchanged.
+        The pair leakage table states its termination: equal and
+        opposite ampere-turns in the pair, the others open.
+        MAXWELL EDDY SCRIPT. Every source stood at 0 degrees. With sheets
+        on start axes other than the toolkit's own, a primary and a
+        secondary could then circulate the same way.
+        maxwell_drive_phases() reads the sense of each winding from its
+        sheets and sets 180 degrees where they call for it; scripts on
+        the toolkit's own axes are unchanged. The voltage-drive note
+        names the inductance its currents rest on and gives the figure
+        on the catalog A_L beside it. A note lists the sweep points
+        outside the band of the one core-loss coefficient set.
+        LTSPICE. The decade sweep stepped over the first parallel
+        resonance (169.8 kohm sampled, 199.7 Mohm at the peak). The bench
+        carries a commented linear sweep around each estimated resonance.
+        The charge on the isolation capacitor is given as a magnitude
+        with its sign stated. Files are staged and moved into place: a
+        failed export leaves the earlier files whole.
+        KICAD. A zone refill under KiCad's default copper-to-edge
+        clearance took 4.09 % of the copper off the three example boards.
+        kicad_design_rules() derives the rule from the artwork (0.29 mm
+        for 0.300 mm as drawn). export_kicad() writes it to a .kicad_pro
+        beside the board when there is none, and into the title block.
+        CUT-OUT AS ROUTED. The junction of the leg-tip flat and the
+        window arc is drawn sharp; a cutter of the corner radius leaves a
+        fillet there. Derived.core_fit_routed_mm is the core clearance
+        against that fillet: ER23 with R0.60, 0.0595 mm for 0.0750 mm as
+        drawn. Interference as routed is an error that names it. The
+        verdict on the fit is still the drawn figure.
+        CORE-FACE CAPACITANCE. Blank outer layers between the last copper
+        and the core face were counted as air. They are board in series
+        with the air: lower face of the forward example 2.333 pF for
+        1.963 pF, C_iso +0.003 %. The loss tangent applies to the part of
+        each capacitance that lies in the board ("C_lossy_pF",
+        "C_iso_lossy_pF"); a capacitance wholly in air has no R_p.
+        CATALOG. EEQ 25 and EIQ 25 take the A_L of the TDK data sheet of
+        10/22 (two EQ halves in N87: 5400 nH for 4700), and N95 is
+        added. Their geometry is unchanged.
+        CHANGED RESULTS against v7.10.0: the operating-point copper loss
+        (the rest of the harmonic sum), its badges and cautions; Q3D
+        layer reductions with a path to the reference; inductance bands;
+        coupling of a three-winding design whose star is not passive;
+        capacitances of a board with blank outer layers, and every R_p
+        of a capacitance with a part in air; EEQ 25 and EIQ 25
+        inductances; comment lines of Maxwell and LTspice files; the
+        KiCad title block and project file. DC and AC resistance, the
+        copper matrix, the verdicts of the via check and all artwork
+        geometry are unchanged, and settings files load as before.
+        NOT RUN for this release: AEDT (Maxwell, Q3D), LTspice, KiCad,
+        Allegro. No result has been compared with hardware.
   v7.10.0 THE COPPER RESISTANCE MATRIX, AND THE DRIVE BESIDE EVERY AC
         RESISTANCE.
         WHY: the AC resistance report gave one effective resistance per
@@ -838,7 +956,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.10.0"
+__version__ = "7.10.1"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -1053,6 +1171,10 @@ class Derived:
     core_fit_at: str = None
     core_fit_core_xy: tuple = None
     core_fit_slot_xy: tuple = None
+    # v7.10.1: the same distance with the flat-to-arc junction of the cut-out rounded
+    # as a cutter of the corner radius leaves it (None: no such junction to round)
+    core_fit_routed_mm: float = None
+    core_fit_routed_at: str = None
 
     @property
     def core_fit_ok(self):
@@ -1108,6 +1230,7 @@ def derive(core: CoreDims, m: Margins) -> Derived:
     if c_pcb is not None:
         frame["slot_x_neck"] = c_pcb / 2
     fit, target, at, core_xy, slot_xy = _core_fit(core, m, frame)
+    routed = _core_fit_routed(core, m, frame, fit)
     r_bd  = bd_pcb / 2                       # 6.45 = leg-slot half-height (ref)
 
     d = Derived(
@@ -1126,6 +1249,8 @@ def derive(core: CoreDims, m: Margins) -> Derived:
         core_fit_clearance_mm=fit,
         core_fit_target_mm=target, core_fit_at=at, core_fit_core_xy=core_xy,
         core_fit_slot_xy=slot_xy,
+        core_fit_routed_mm=None if routed is None else routed[0],
+        core_fit_routed_at=None if routed is None else routed[1],
         r_fo=m.r_fillet_outer if m.r_fillet_outer is not None else m.via_area_dia / 2,
         r_ri=m.r_round_inner  if m.r_round_inner  is not None else m.via_area_dia / 2,
         # dual-half sandwich: min window height x2, minus top+bottom margins
@@ -2747,9 +2872,14 @@ def render_layer_check_fig(fig, d: Derived, plan: WindingPlan,
     fit_note = (f"MMC core to cut-out: {fit:.4f} mm at the {d.core_fit_at}; target {fit_target:.4f} mm. "
                 f"Cut-out height {d.bd_pcb:.3f} mm, corner radius {d.slot_radius_mm:.2f} mm "
                 f"({d.slot_radius_basis}){opening}.")
+    if d.core_fit_routed_mm is not None:
+        # v7.10.1: what a cutter of the corner radius leaves at the flat-to-arc junction
+        fit_note += (f"\nAs routed with an R{d.slot_radius_mm:.2f} cutter the junction of leg-tip flat "
+                     f"and window arc keeps a fillet: {d.core_fit_routed_mm:.4f} mm at the "
+                     f"{d.core_fit_routed_at}.")
     fig.suptitle("Diamonds mark the minimum copper setback; shaded outlines are the outer-leg cut-outs.\n"
                  + minimum + "\n" + edge_note + "\n" + fit_note, fontsize=9)
-    fig.subplots_adjust(top=.82)
+    fig.subplots_adjust(top=.82 if d.core_fit_routed_mm is None else .79)
     return dict(check, layers=n, barrels_per_site=(d.vias_per_site if land else 1),
                 minimum_layers=tuple(sorted(pl.layer + 1 for pl in limiting_layers)),
                 slot_height_mm=d.bd_pcb, slot_radius_mm=d.slot_radius_mm,
@@ -2757,7 +2887,9 @@ def render_layer_check_fig(fig, d: Derived, plan: WindingPlan,
                 core_fit_clearance_mm=fit, core_fit_target_mm=fit_target,
                 core_fit_ok=d.core_fit_ok, core_fit_at=d.core_fit_at,
                 core_fit_core_xy=d.core_fit_core_xy,
-                core_fit_slot_xy=d.core_fit_slot_xy)
+                core_fit_slot_xy=d.core_fit_slot_xy,
+                core_fit_routed_mm=d.core_fit_routed_mm,
+                core_fit_routed_at=d.core_fit_routed_at)
 
 
 # ------------------------------------------------------------------------------
@@ -2806,7 +2938,8 @@ def _slot_info(d):
             "slot_height_mm": d.bd_pcb, "leg_opening_mm": d.c_pcb,
             "core_fit_clearance_mm": d.core_fit_clearance_mm, "core_fit_target_mm": d.core_fit_target_mm,
             "core_fit_at": d.core_fit_at, "core_fit_ok": d.core_fit_ok,
-            "core_fit_core_xy": d.core_fit_core_xy, "core_fit_slot_xy": d.core_fit_slot_xy}
+            "core_fit_core_xy": d.core_fit_core_xy, "core_fit_slot_xy": d.core_fit_slot_xy,
+            "core_fit_routed_mm": d.core_fit_routed_mm, "core_fit_routed_at": d.core_fit_routed_at}
 
 
 def _slot_shape(g):
@@ -3063,7 +3196,44 @@ _FIT_FACE_ORDER = ("leg-tip corner", "outer corner", "long side", "leg tip",
                    "window arc", "outer face")
 
 
-def _core_fit(core, margins, frame):
+def _core_fit_routed(core, margins, frame, drawn_fit):
+    """The core fit with the cut-out as a router leaves it (v7.10.1).
+
+    The outline that is drawn and exported keeps the junction of the
+    leg-tip flat and the window arc sharp, as the makers' cut-out drawings
+    do. It is an inside corner of the board (about 150 deg in the opening),
+    and a cutter cannot make one: it leaves a fillet of its own radius,
+    which stands 0.035 x that radius into the opening, toward the ferrite.
+    On the ER23 with the R0.6 of its datasheet cut-out the 0.075 mm of the
+    drawn fit is 0.0595 mm there; with the margins brought down to 0.020 mm
+    (diametral) the drawn outline still clears the ferrite by 0.010 mm and
+    the routed one does not, by 0.007 mm.
+
+    The cutter is taken at the cut-out corner radius: the largest that can
+    make the corners, and so the worst case at the junction. Returns
+    (clearance, face) or None when the cut-out has no such junction (no
+    leg-tip flat, or sharp corners). Raises where the routed board would
+    stand in the ferrite at maximum material; the drawn fit and its target
+    are judged as before.
+    """
+    radius = frame.get("slot_radius_mm") or 0.0
+    if radius <= 0 or _slot_shape(frame)["kind"] != "flat":
+        return None
+    routed = dict(frame, slot_junction_r=radius)
+    if _slot_shape(routed)["kind"] != "flat":
+        return None                    # a flat too short for this cutter to touch
+    fit, _target, at, _core_xy, _slot_xy = _core_fit(core, margins, routed, allow_negative=True)
+    if fit < -1e-8:
+        raise ValueError(
+            "Routed with a cutter of the cut-out corner radius (R%.2f mm), the board keeps a "
+            "fillet where the leg-tip flat meets the window arc, and at maximum material the "
+            "ferrite stands %.4f mm inside it (%s). The outline as drawn clears the ferrite by "
+            "%.4f mm. Increase the cut-out margins, or reduce the cut-out corner radius for a "
+            "smaller cutter." % (radius, -fit, at, drawn_fit))
+    return max(fit, 0.0), at
+
+
+def _core_fit(core, margins, frame, allow_negative=False):
     """Smallest distance from the MMC ferrite leg to the board cut-out.
 
     Both outlines are the real ones: the ferrite with its leg-tip flat and
@@ -3076,7 +3246,9 @@ def _core_fit(core, margins, frame):
     open as the faces. That is why a routed corner no longer needs added
     slot height (v7.4-v7.5 "maintain fit" grew the slot to clear a ferrite
     modelled with sharp corners).
-    Returns (fit, target, face, core_xy, slot_xy); raises on interference.
+    Returns (fit, target, face, core_xy, slot_xy); raises on interference
+    (allow_negative=True returns a negative fit instead, for a caller that
+    words its own message).
     """
     h, R, xo = core.bd/2, core.dout/2, core.a/2
     if not (0 < h < R < xo):
@@ -3097,11 +3269,11 @@ def _core_fit(core, margins, frame):
         if members:
             i = int(members[len(members)//2])
             break
-    if fit < -1e-8:
+    if fit < -1e-8 and not allow_negative:
         raise ValueError(f"The board cut-out intersects the MMC ferrite at the {faces[i]} by "
                          f"{-fit:.3f} mm. Increase the cut-out margins or reduce the "
                          "cut-out corner radius.")
-    return (max(fit,0.), target, faces[i], tuple(map(float, samples[i])),
+    return (fit if allow_negative else max(fit,0.), target, faces[i], tuple(map(float, samples[i])),
             tuple(map(float, slot_points[i])))
 
 
@@ -3505,11 +3677,70 @@ def export_kicad_testboard(path: str, d: Derived, plan: WindingPlan,
                         test_points=True)
 
 
+def kicad_design_rules(d: Derived, plan: WindingPlan, stack: Stackup,
+                       pcb_margin: float = 1.5, test_points: bool = False) -> dict:
+    """The board-setup rule a KiCad zone refill needs to leave this artwork
+    as drawn (v7.10.1).
+
+    KiCad keeps filled copper back from Edge.Cuts by the project's
+    copper-to-edge clearance, 0.5 mm in a project without settings of its
+    own. This artwork stands closer to its cut-outs than that (0.3 mm
+    with the default margins), so a refill under the default pulled every
+    winding back: 4.09 % of the copper area on the three run-guide boards
+    in the independent audit of v7.10.0. The rule is set 0.01 mm under the
+    smallest copper-to-edge distance of the artwork, so that the copper as
+    drawn passes and nothing is taken off it.
+
+    Returns {"min_copper_edge_clearance_mm", "as_drawn_mm": the smallest
+    distance, "at": which pair it is, "distances_mm": every pair measured}.
+    """
+    _placements, _vias, meta = assemble_stack3d(d, plan, stack)
+    g = pcb_geometry(d, meta, pcb_margin)
+    check = via_geometry_check(d, plan, meta["axes_deg"], decimate=1)
+    land = 0.175 if d.via_drill_mm is not None else 0.0
+    reach = max(d.r_out_win, meta["via_ring_r"] + d.r_cap + land)
+    found = {"winding copper to a leg cut-out": check["pcb_edge_clearance_mm"],
+             "via land to a leg cut-out": check["via_slot_clearance_mm"],
+             "winding copper to the centre hole": d.r_in_win - g["hole_r"],
+             "copper to the board outline": g["half"] - reach}
+    if test_points:
+        found["probe pad to the board outline"] = 1.6 - 2.3 / 2.0
+    found = {k: float(v) for k, v in found.items() if v is not None and np.isfinite(v)}
+    at = min(found, key=found.get)
+    rule = max(0.01, np.floor((found[at] - 0.01) * 1000.0 + 1e-9) / 1000.0)
+    return {"min_copper_edge_clearance_mm": float(rule), "as_drawn_mm": found[at], "at": at,
+            "distances_mm": found}
+
+
+def write_kicad_project(board_path: str, rules: dict, overwrite: bool = False) -> dict:
+    """Write <board>.kicad_pro beside a board file, holding the rule of
+    kicad_design_rules() and nothing else; KiCad fills in every other
+    setting with its defaults. A project file that is already there is the
+    user's and is left alone unless overwrite is set.
+    Returns {"path", "written": bool}."""
+    import json
+    pro = os.path.splitext(str(board_path))[0] + ".kicad_pro"
+    if os.path.exists(pro) and not overwrite:
+        return {"path": pro, "written": False}
+    body = {"board": {"design_settings": {"rules": {
+                "min_copper_edge_clearance": rules["min_copper_edge_clearance_mm"]}}},
+            "meta": {"filename": os.path.basename(pro), "version": 1}}
+    with open(pro, "w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(body, indent=2) + "\n")
+    return {"path": pro, "written": True}
+
+
 def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
                  pcb_margin: float = 1.5, decimate: int = 2,
-                 test_points: bool = False) -> str:
+                 test_points: bool = False, project_rules: bool = True) -> str:
     """Write a KiCad board file (.kicad_pcb, v8 format - KiCad 9 opens
     and migrates it on save).
+
+    v7.10.1, project_rules=True: a project file of the same name is
+    written beside the board when none is there, holding the copper-to-edge
+    clearance of this artwork (kicad_design_rules()), and the same value
+    stands in the title block. Under KiCad's default of 0.5 mm a zone
+    refill takes copper off every winding.
 
     - Each copper layer's turn is a NET-TIED FILLED ZONE with the exact
       winding polygon (KiCad may nudge fills by its min-thickness
@@ -3563,6 +3794,11 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     if test_points:
         a('    (comment 3 "Probe PTH: 1.5 mm finished / 2.3 mm pad. '
           'Spur width %.6f mm; routing floor %.6f mm.")' % (2*hw, min(2.2, d.via_drill_mm)))
+    # v7.10.1: the rule a zone refill needs, carried in the board file as well
+    rules = kicad_design_rules(d, plan, stack, pcb_margin, test_points)
+    a('    (comment 4 "Before a zone refill: Board Setup, Constraints, copper to edge '
+      'clearance %.3f mm (as drawn %.3f mm, %s).")'
+      % (rules["min_copper_edge_clearance_mm"], rules["as_drawn_mm"], rules["at"]))
     a('  )')
     a('  (layers')
     a('    (0 "F.Cu" signal)')
@@ -3702,6 +3938,8 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     a(')')
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
+    if project_rules:
+        write_kicad_project(path, rules)
     return path
 
 
@@ -4447,10 +4685,25 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
         w('oModule.AssignCurrent(["NAME:Cur_%s", "Objects:=", '
           '["ISECT_%s"], "Current:=", "1A", "IsSolid:=", False, '
           '"Point out of terminal:=", False])' % (wd.name, wd.name))
-    w("# NOTE on signs: the two sheet references encode opposite loop")
-    w("# circulations (opposite ring sides), so the reported mutual will")
-    w("# be NEGATIVE (~-52 uH class); |M| and |k| are the comparison")
-    w("# targets - the sign is reference convention, not physics.")
+    # v7.10.1: the sign note follows the sheets. A sheet in the upper half of the ring
+    # stands for clockwise current, one in the lower half for counter-clockwise.
+    halves = {wd.name: bool(np.sin(np.radians(axis_of[wd.name])) >= 0) for wd in plan.windings}
+    apart = (len({halves[wd.name] for wd in plan.of_role("primary")}) == 1
+             and len({halves[wd.name] for wd in plan.of_role("secondary")}) <= 1
+             and (len(set(halves.values())) == 2 or len(plan.windings) == 1))
+    if apart:                                    # the toolkit's own axes: text as before
+        w("# NOTE on signs: the two sheet references encode opposite loop")
+        w("# circulations (opposite ring sides), so the reported mutual will")
+        w("# be NEGATIVE (~-52 uH class); |M| and |k| are the comparison")
+        w("# targets - the sign is reference convention, not physics.")
+    else:
+        w("# NOTE on signs: a sheet in the upper half of the ring stands for")
+        w("# clockwise current, one in the lower half for counter-clockwise")
+        w("# (%s)." % ", ".join("%s %s" % (wd.name, "upper" if halves[wd.name] else "lower")
+                                for wd in plan.windings))
+        w("# The mutual of two windings in the same half is reported POSITIVE,")
+        w("# across the halves NEGATIVE; |M| and |k| are the comparison targets -")
+        w("# the sign is reference convention, not physics.")
     entries = ", ".join('["NAME:MatrixEntry", "Source:=", "Cur_%s", '
                         '"NumberOfTurns:=", "1"]' % wd.name
                         for wd in plan.windings)
@@ -5213,6 +5466,15 @@ def ac_resistance_spectrum(d: Derived, plan: WindingPlan, stack: Stackup,
 
 WAVEFORM_SHAPES = ("auto", "pulse", "flyback", "ripple", "sine")
 WAVEFORM_F_MAX_HZ = 20e6        # harmonics are summed up to here by default
+WAVEFORM_RESOLVED_MIN = 0.95    # below this share of the AC current squared, a lower estimate
+
+
+def _freq_text(f_hz: float) -> str:
+    """12.3 MHz / 350 kHz / 60 Hz, as short as the number allows."""
+    for scale, unit in ((1e6, "MHz"), (1e3, "kHz")):
+        if f_hz >= scale:
+            return "%g %s" % (float("%.3g" % (f_hz / scale)), unit)
+    return "%g Hz" % float("%.3g" % f_hz)
 
 
 def waveform_spectrum(segments, harmonics: int) -> dict:
@@ -5281,12 +5543,23 @@ def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
     edge keeps adding loss beyond any cut-off, more slowly each decade.
     Net ampere-turns return through the core as in ac_resistance().
 
+    v7.10.1: the AC current that lies above the sum is no longer left out.
+    Its square (the AC current squared less what the harmonics carry) is
+    billed in each winding at the resistance that winding shows over the
+    top tenth of the sum, and never below the skin-effect resistance at
+    the top frequency. Resistance only rises above there, so the result is
+    a lower estimate, and the total can no longer fall below I_rms^2 x
+    R_dc (a pulse of 0.05 % duty at 1 kHz keeps a fifth of its AC current
+    inside 200 harmonics; up to v7.10.0 the other four fifths cost nothing).
+
     Returns per winding I_rms, I_dc, I_ac_rms, R_dc_ohm, P_dc_W, P_ac_W
-    (1-D, no 3-D factor), P_W, ac_resolved, the share of the AC current
-    squared that the summed harmonics carry, and R_ac_eff_ohm = P_ac_W
-    over that resolved AC current squared; and for the set net_dc_At and
-    net_ac_rms_At, the DC and the AC RMS of the net ampere-turns within
-    those harmonics.
+    (1-D, no 3-D factor, the rest included), P_ac_rest_W (the part of it
+    billed for the current above the sum), R_top_ohm (the resistance that
+    part met), P_W, ac_resolved (the share of the AC current squared that
+    the summed harmonics carry) and R_ac_eff_ohm = P_ac_W over the AC
+    current squared; and for the set ac_resolved (the smallest share among
+    the windings that carry AC), P_ac_rest_W, net_dc_At and net_ac_rms_At,
+    the DC and the AC RMS of the net ampere-turns within those harmonics.
     """
     if not np.isfinite(f0_hz) or f0_hz <= 0:
         raise ValueError("fundamental frequency must be finite and positive")
@@ -5320,6 +5593,9 @@ def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
     ac = {w.name: 0.0 for w in plan.windings}
     by_harmonic = []
     net_ac_sq = 0.0
+    top = max(3, harmonics // 10)              # the harmonics that stand for what lies above
+    top_loss = {w.name: 0.0 for w in plan.windings}
+    top_sq = {w.name: 0.0 for w in plan.windings}
     for k in range(1, harmonics + 1):
         cur = {n: np.sqrt(2.0) * sp["c"][k - 1] for n, sp in spectra.items()}
         phi = (t / skin_depth_mm(k * f0_hz, temp_C)) * np.sqrt(eta)
@@ -5330,24 +5606,43 @@ def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
             part = loss[w.name] + abs(cur[w.name]) ** 2 * dc["windings"][w.name]["R_link_vias"]
             ac[w.name] += part
             total += part
+            if k > harmonics - top:
+                top_loss[w.name] += part
+                top_sq[w.name] += abs(cur[w.name]) ** 2
         by_harmonic.append(total)
         net_ac_sq += abs(sum(w.turns * cur[w.name] for w in plan.windings)) ** 2
     out = {"harmonics": int(harmonics), "f_top_hz": harmonics * f0_hz, "f0_hz": f0_hz,
            "windings": {}, "P_ac_by_harmonic_W": by_harmonic, "mmf_return": returned,
            "net_dc_At": float(sum(w.turns * spectra[w.name]["mean"] for w in plan.windings)),
            "net_ac_rms_At": float(np.sqrt(net_ac_sq))}
+    shares, rest_total = [], 0.0
     for w in plan.windings:
         sp = spectra[w.name]
         ac_sq = max(sp["rms"] ** 2 - sp["mean"] ** 2, 0.0)
         got = float(2.0 * np.sum(np.abs(sp["c"]) ** 2))
-        R_dc = dc["windings"][w.name]["R_total"]
+        row = dc["windings"][w.name]
+        R_dc = row["R_total"]
         P_dc = sp["mean"] ** 2 * R_dc
+        # the current above the sum: skin effect alone at the top frequency is the least it meets
+        rest_sq = max(ac_sq - got, 0.0) if ac_sq > 1e-30 else 0.0
+        R_top = (R_dc - row["R_link_vias"]) * skin + row["R_link_vias"]
+        if top_sq[w.name] > 1e-9 * ac_sq:
+            R_top = max(R_top, top_loss[w.name] / top_sq[w.name])
+        P_rest = rest_sq * R_top
+        P_ac = ac[w.name] + P_rest
+        rest_total += P_rest
+        resolved = min(1.0, got / ac_sq) if ac_sq > 1e-30 else 1.0
+        if ac_sq > 1e-30:
+            shares.append(resolved)
         out["windings"][w.name] = {
             "I_rms": sp["rms"], "I_dc": sp["mean"], "I_ac_rms": float(np.sqrt(ac_sq)),
-            "R_dc_ohm": R_dc, "P_dc_W": float(P_dc), "P_ac_W": float(ac[w.name]),
-            "P_W": float(P_dc + ac[w.name]),
-            "R_ac_eff_ohm": (float(ac[w.name] / got) if got > 1e-30 else None),
-            "ac_resolved": (min(1.0, got / ac_sq) if ac_sq > 1e-30 else 1.0)}
+            "R_dc_ohm": R_dc, "P_dc_W": float(P_dc), "P_ac_W": float(P_ac),
+            "P_ac_rest_W": float(P_rest), "R_top_ohm": float(R_top),
+            "P_W": float(P_dc + P_ac),
+            "R_ac_eff_ohm": (float(P_ac / ac_sq) if ac_sq > 1e-30 else None),
+            "ac_resolved": resolved}
+    out["ac_resolved"] = min(shares) if shares else 1.0
+    out["P_ac_rest_W"] = float(rest_total)
     return out
 
 
@@ -5371,8 +5666,20 @@ def ideal_winding_waveforms(plan: WindingPlan, shape: str, duty: float,
                  pulse when the RMS is too small for the current to stay
                  above zero: an inductor.
 
-    Returns {"segments": {winding: [...]}, "text", "notes", "mode"}.
-    Each waveform has exactly the RMS entered for its winding.
+    Returns {"segments": {winding: [...]}, "text", "notes", "mode",
+    "mismatch"}. Each waveform has exactly the RMS entered for its winding.
+
+    v7.10.1: "mismatch" lists what the RMS currents entered cannot do with
+    these volt-seconds, as sentences (empty when they agree):
+      - the driven winding's RMS is below that of the ramp the volt-seconds
+        impose on it, started from zero: ripple_A * sqrt(duty / 3). An
+        energized inductor entered at 0 A is the plainest case.
+      - in a flyback the other windings do not pick up, within 10 %, the
+        ampere-turns the driven winding holds when it switches off.
+    The waveforms are still built to the RMS entered; the caller decides
+    what a mismatch means (operating_point() sets currents_ok False and no
+    pass is shown). "mismatch_short" holds the same findings as one-line
+    cautions for a chart.
     """
     if shape not in ("pulse", "flyback", "ripple"):
         raise ValueError("unknown waveform shape '%s'" % shape)
@@ -5384,13 +5691,29 @@ def ideal_winding_waveforms(plan: WindingPlan, shape: str, duty: float,
     if any(not np.isfinite(v) or v < 0 for v in rms.values()):
         raise ValueError("RMS currents must be finite and nonnegative")
     driven = next(w for w in plan.windings if w.role == "primary")
-    D, notes, seg = float(duty), [], {}
+    D, notes, seg, mismatch, short = float(duty), [], {}, [], []
     if shape == "pulse":
         for w in plan.windings:
             peak = rms[w.name] / np.sqrt(D) * (1.0 if w.role == "primary" else -1.0)
             seg[w.name] = [(0.0, D, peak, peak)] if peak else []
-        return {"segments": seg, "mode": "pulse", "notes": notes,
+        return {"segments": seg, "mode": "pulse", "notes": notes, "mismatch": mismatch,
+                "mismatch_short": short,
                 "text": "flat pulses during the on-time, secondaries against primaries"}
+
+    # the least RMS that carries the ramp of the volt-seconds: from zero, over the on-time
+    least = ripple_A * np.sqrt(D / 3.0)
+    if ripple_A > 0 and rms[driven.name] < least * (1.0 - 0.005):
+        mismatch.append(
+            ("%s carries no current, but" % driven.name if rms[driven.name] <= 0 else
+             "%s at %.3f A RMS cannot carry the ramp:" % (driven.name, rms[driven.name]))
+            + " the volt-seconds entered ramp it by %.3f A, which is %.3f A RMS even from zero."
+            % (ripple_A, least)
+            + ("" if rms[driven.name] <= 0 else " Its waveform is scaled to the RMS entered."))
+        short.append(
+            ("%s carries no current, but the volt-seconds ramp it by %.3f A (%.3f A RMS from zero)"
+             % (driven.name, ripple_A, least)) if rms[driven.name] <= 0 else
+            ("%s at %.3f A RMS is below the %.3f A RMS that the volt-second ramp of %.3f A "
+             "carries from zero" % (driven.name, rms[driven.name], least, ripple_A)))
 
     def unit_ramp():
         """The driven winding's on-time ramp: (valley, peak) and the mode."""
@@ -5405,11 +5728,9 @@ def ideal_winding_waveforms(plan: WindingPlan, shape: str, duty: float,
             valley = (np.sqrt(x) - ripple_A) / 2.0
             if valley > 0.005 * ripple_A:
                 return valley, valley + ripple_A, "continuous"
-        peak = I * np.sqrt(3.0 / D)                 # starts from zero
-        if peak < ripple_A * (1.0 - 0.005):
-            notes.append("%s RMS is below what a ramp of %.3f A from zero gives (%.3f A); "
-                         "the ramp is scaled to the RMS entered."
-                         % (driven.name, ripple_A, ripple_A * np.sqrt(D / 3.0)))
+        # starts from zero; below the ramp of the volt-seconds it is scaled to the RMS
+        # entered, and "mismatch" says so (a note here until v7.10.0)
+        peak = I * np.sqrt(3.0 / D)
         return 0.0, peak, "discontinuous"
 
     if shape == "ripple":
@@ -5424,10 +5745,8 @@ def ideal_winding_waveforms(plan: WindingPlan, shape: str, duty: float,
             if span >= D:
                 base = [(0.0, D, 0.0, ripple_A), (D, span, ripple_A, 0.0)]
             else:
-                peak = I * np.sqrt(3.0 / D)
+                peak = I * np.sqrt(3.0 / D)         # scaled to the RMS entered: see "mismatch"
                 base = [(0.0, D, 0.0, peak)]
-                notes.append("%s RMS is below what the on-pulse ramp alone gives; "
-                             "the ramp is scaled to the RMS entered." % driven.name)
             mode, text = "discontinuous", "triangular pulses that return to zero"
         else:
             base, mode, text = ([(0.0, 1.0, I, I)] if I else []), "dc", "DC only"
@@ -5437,7 +5756,8 @@ def ideal_winding_waveforms(plan: WindingPlan, shape: str, duty: float,
                 seg[w.name] = [(0.0, 1.0, rms[w.name], rms[w.name])]
             else:
                 seg[w.name] = [(a, b, y0 * scale, y1 * scale) for a, b, y0, y1 in base]
-        return {"segments": seg, "mode": mode, "notes": notes, "text": text}
+        return {"segments": seg, "mode": mode, "notes": notes, "text": text,
+                "mismatch": mismatch, "mismatch_short": short}
 
     # flyback
     valley, peak, mode = unit_ramp()
@@ -5467,7 +5787,24 @@ def ideal_winding_waveforms(plan: WindingPlan, shape: str, duty: float,
         text = ("discontinuous flyback: %s ramps from zero, the others fall to zero "
                 "over %.0f %% of the period" % (driven.name, 100 * span) if peak else
                 "the windings after the on-time only")
-    return {"segments": seg, "mode": mode, "notes": notes, "text": text}
+    # ampere-turns are continuous through the switch-off: what the driven winding holds,
+    # the others pick up
+    held = driven.turns * peak
+    taken = sum(w.turns * seg[w.name][0][2] for w in others if seg[w.name])
+    if held > 0 and abs(taken - held) > 0.10 * held:
+        text_ = ("At switch-off %s holds %.3f A·turn and the other windings pick up %.3f "
+                 "(%.0f %%). Ampere-turns are continuous in a flyback."
+                 % (driven.name, held, taken, 100.0 * taken / held))
+        brief = ("at switch-off %s holds %.3f A·turn and the other windings pick up %.3f"
+                 % (driven.name, held, taken))
+        if mode == "continuous" and len(others) == 1:
+            fits = held / others[0].turns * form
+            text_ += " %s would carry %.3f A RMS." % (others[0].name, fits)
+            brief += "; %s would carry %.3f A RMS" % (others[0].name, fits)
+        mismatch.append(text_)
+        short.append(brief)
+    return {"segments": seg, "mode": mode, "notes": notes, "text": text, "mismatch": mismatch,
+            "mismatch_short": short}
 
 
 # ---- v7.10.0: the copper RESISTANCE MATRIX -------------------------------------------
@@ -5950,6 +6287,12 @@ def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
              nothing), kf Palmer's factor for the track width. The gap is
              air unless fill_er says otherwise (a filled gap raises it by
              its permittivity).
+             v7.10.1: blank layers outside the outermost copper are board,
+             not air. They lie in series with the gap,
+                 eps0 * A * kf / (gap / fill_er + buried / er),
+             kf still for the whole distance. Counted as air, the lower
+             face of the forward example (one blank layer, 0.197 mm, under
+             0.6785 mm of air) read 1.963 pF where the series gives 2.333.
       edge   every layer's edges face the center post and the inner walls
              of the outer legs: CORE_EDGE_FACTOR * eps0 * (post-side edge
              + the outer edge along the legs).
@@ -5964,7 +6307,12 @@ def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
     places it. The core is one conductor here; whether it floats or is
     tied down is decided where the matrix is reduced.
     Returns {"core_pF": {layer: pF}, "face_pF": {layer: pF}, "edge_pF",
-    "skip": [{"layers": (a, b), "C_pF", "area_mm2", "s_mm"}], gaps, totals}.
+    "skip": [{"layers": (a, b), "C_pF", "area_mm2", "s_mm"}], gaps, totals};
+    "core_air_pF" is the part of each layer's core capacitance whose field
+    energy lies outside the board (the edges, and the gap's share of a
+    face), which carries none of the board's dielectric loss, and
+    "buried_top_mm" / "buried_bottom_mm" the blank board over the outer
+    copper on each side.
     """
     if not np.isfinite(fill_er) or fill_er < 1.0:
         raise ValueError("fill permittivity must be finite and at least 1")
@@ -5991,23 +6339,29 @@ def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
     def fringe(spacing):
         return 1 + spacing / (np.pi * w) * (1 + np.log(2 * np.pi * w / spacing))
 
-    face, gaps = {}, {}
+    face, gaps, buried_mm, face_air = {}, {}, {}, {}
     if order:
         first, last = order[0], order[-1]
-        for pl, clear, side in ((first, top + first.layer * pitch, "top"),
-                                (last, bottom + (layers_all - 1 - last.layer) * pitch, "bottom")):
-            gaps[side] = clear
+        for pl, air, blanks, side in ((first, top, first.layer, "top"),
+                                      (last, bottom, layers_all - 1 - last.layer, "bottom")):
+            buried = blanks * pitch              # blank layers over the outer copper: board
+            clear = air + buried                 # the distance to the plate
+            gaps[side], buried_mm[side] = clear, buried
             if clear <= 0:
                 raise ValueError("The stack does not fit in the core window: no gap between "
                                  "the %s copper layer and the core." % side)
             under = float(np.count_nonzero(masks[sc * pl.rot_deg] & plate)) * cell
-            value = EPS0_PF_MM * fill_er * under / clear * max(fringe(clear), 1.0)
+            series = max(air, 0.0) / fill_er + buried / stack.er
+            value = EPS0_PF_MM * under / series * max(fringe(clear), 1.0)
             face[pl.layer + 1] = face.get(pl.layer + 1, 0.0) + value
+            face_air[pl.layer + 1] = (face_air.get(pl.layer + 1, 0.0)
+                                      + value * (max(air, 0.0) / fill_er) / series)
     # edges: all the way round the post, and along the two outer legs
     leg_half_angle = np.arcsin(min(1.0, core.bd_nom / core.dout_nom))
     wall = 2 * np.pi * d.r_in_win + 4 * leg_half_angle * d.r_out_win
     edge = CORE_EDGE_FACTOR * EPS0_PF_MM * wall
     to_core = {pl.layer + 1: edge + face.get(pl.layer + 1, 0.0) for pl in order}
+    in_air = {pl.layer + 1: edge + face_air.get(pl.layer + 1, 0.0) for pl in order}
     skip = []
     rim = 2 * np.pi * (d.r_in_win + d.r_out_win)
     for a, mid, b in zip(order, order[1:], order[2:]):
@@ -6019,9 +6373,11 @@ def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
         skip.append({"layers": (a.layer + 1, b.layer + 1), "pair": (a.winding, b.winding),
                      "C_pF": float(value), "area_mm2": open_area, "s_mm": spacing})
     return {"core_pF": to_core, "face_pF": face, "edge_pF": float(edge),
+            "core_air_pF": in_air,
             "core_total_pF": float(sum(to_core.values())),
             "skip": skip, "skip_total_pF": float(sum(x["C_pF"] for x in skip)),
             "gap_top_mm": gaps.get("top"), "gap_bottom_mm": gaps.get("bottom"),
+            "buried_top_mm": buried_mm.get("top"), "buried_bottom_mm": buried_mm.get("bottom"),
             "fill_er": fill_er}
 
 
@@ -6070,6 +6426,14 @@ def winding_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
       2-turn winding, +4% on 5 turns. Sub-percent only for N >~ 10.
     - if f_hz is given and tan_d > 0: equivalent parallel loss resistance
       R_p = 1/(2*pi*f*C*tan_d) for each reported capacitance.
+      v7.10.1: C here is the part of the capacitance whose field energy
+      lies in the board ("C_lossy_pF" beside each value, "C_iso_lossy_pF"
+      for the barrier). The loss tangent is the board's, and the path
+      through the core runs through air: a capacitance that is all air
+      and core has no R_p from it (one layer alone, 0.237 pF, was given
+      336 MOhm at 1 MHz and a tenth of that for ten times the loss
+      tangent). The share is the sensitivity of the capacitance to the
+      air terms, which is exact to first order in the loss tangent.
 
     Assumptions worth remembering when comparing to Maxwell:
     nearest-neighbor plates only, uniform azimuthal area distribution
@@ -6164,13 +6528,30 @@ def winding_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
         for name in self_C:
             self_C[name]["C_self_pF"] = float(seen[name])
         out["C_pairs_pF"], out["C_iso_pF"] = C_pairs, C_iso
+    # v7.10.1: the part of each capacitance that lies in the board. A lossy capacitor is
+    # c (1 - j tan_d); to first order the loss of a network of them is the sum over its
+    # capacitors of tan_d x c x dC/dc, and the air capacitors have no tan_d. Scaling
+    # them by 1 +/- h gives their share of C as a slope.
+    lossy_iso = C_iso
+    lossy_self = {name: r["C_self_pF"] for name, r in self_C.items()}
+    if core is not None and out["strays"]:
+        h = 1e-3
+        up, down = (winding_capacitance_network(d, plan, stack, grid_mm, palmer, core=core,
+                                                pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
+                                                air_scale=1.0 + step)["seen"] for step in (h, -h))
+        in_air = {key: (up[key] - down[key]) / (2.0 * h) for key in up}
+        lossy_iso = max(C_iso - in_air.get("barrier", 0.0), 0.0) if C_iso > 0 else 0.0
+        lossy_self = {name: max(r["C_self_pF"] - in_air[name], 0.0) for name, r in self_C.items()}
+    out["C_iso_lossy_pF"] = float(lossy_iso)
+    for name, r in self_C.items():
+        r["C_lossy_pF"] = float(lossy_self[name])
     if f_hz and stack.tan_d > 0:
         w0 = 2 * np.pi * f_hz
-        if C_iso > 0:                    # v7.0: no barrier -> no R_p_iso
-            out["R_p_iso_ohm"] = 1.0 / (w0 * C_iso * 1e-12 * stack.tan_d)
+        if C_iso > 0 and lossy_iso > 1e-9 * C_iso:     # v7.0: no barrier -> no R_p_iso
+            out["R_p_iso_ohm"] = 1.0 / (w0 * lossy_iso * 1e-12 * stack.tan_d)
         for name, r in self_C.items():
-            if r["C_self_pF"] > 0:
-                r["R_p_ohm"] = 1.0 / (w0 * r["C_self_pF"] * 1e-12
+            if r["C_self_pF"] > 0 and lossy_self[name] > 1e-9 * r["C_self_pF"]:
+                r["R_p_ohm"] = 1.0 / (w0 * lossy_self[name] * 1e-12
                                       * stack.tan_d)
     return out
 
@@ -6178,7 +6559,8 @@ def winding_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
 def winding_capacitance_network(d: Derived, plan: WindingPlan, stack: Stackup,
                                 grid_mm: float = 0.05, palmer: bool = True,
                                 core: CoreDims = None,
-                                pcb_bottom_clearance_mm: float = None) -> dict:
+                                pcb_bottom_clearance_mm: float = None,
+                                air_scale: float = 1.0) -> dict:
     """Capacitances between the winding TERMINALS, from the field energy
     of the interfaces with every winding carrying its own voltage (v7.8).
 
@@ -6229,7 +6611,8 @@ def winding_capacitance_network(d: Derived, plan: WindingPlan, stack: Stackup,
     """
     if core is not None:
         layers = layer_capacitance_matrix(d, plan, stack, grid_mm, palmer, core=core,
-                                          pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+                                          pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
+                                          air_scale=air_scale)
         held = reduce_layer_capacitance(layers["names"], layers["C_pF"], d, plan, stack,
                                         core="floating")
         names_t, matrix = held["terminals"], held["C_pF"]
@@ -6285,13 +6668,21 @@ def winding_capacitance_network(d: Derived, plan: WindingPlan, stack: Stackup,
 # from extracted layer capacitances instead of the plate estimate.
 _CAP_UNIT_PF = {"f": 1e12, "farad": 1e12, "mf": 1e9, "uf": 1e6, "nf": 1e3,
                 "pf": 1.0, "ff": 1e-3, "af": 1e-6}
+# v7.10.1: what read_capacitance_matrix() refuses, and how it knows its own file
+_C_UNITS = re.compile(r"\bC\s*Units?\s*:\s*([A-Za-z]+)")
+_OTHER_UNITS = re.compile(r"\b([LRGZ])\s*Units?\s*:\s*([A-Za-zµ]+)", re.I)
+_OTHER_MATRIX_TITLE = re.compile(
+    r"^(?:(?:AC|DC|DCPlus|DC\s*\+\s*AC)\s+)?(?:Inductance|Resistance|Conductance|Impedance|"
+    r"Admittance|Reluctance)\s+Matrix\b[^\t,0-9]*$", re.I)
+CAP_MATRIX_SLACK = 0.02            # a row sum or an eigenvalue this far below zero is no solver noise
+EXPECTED_FILE_MARK = "ANALYTIC EXPECTATION"
 
 
 def layer_capacitance_matrix(d: Derived, plan: WindingPlan, stack: Stackup,
                              grid_mm: float = 0.05, palmer: bool = True,
                              core: CoreDims = None,
                              pcb_bottom_clearance_mm: float = None,
-                             core_net: bool = True) -> dict:
+                             core_net: bool = True, air_scale: float = 1.0) -> dict:
     """The toolkit's own estimate as a layer-by-layer matrix: one net per
     copper layer, named as the AEDT builds name them, in the Maxwell form
     (diagonal = sum of the couplings of that layer, off-diagonal = minus
@@ -6304,6 +6695,9 @@ def layer_capacitance_matrix(d: Derived, plan: WindingPlan, stack: Stackup,
     core, which is the last net, "CORE". Rows still sum to zero: nothing
     reaches a ground. core_net=False leaves the core out again (a model
     solved without its core) and keeps the layers with one layer between.
+    air_scale (v7.10.1) multiplies the part of every core capacitance
+    whose field lies outside the board; winding_capacitances() moves it to
+    find how much of a capacitance the board's loss tangent applies to.
 
     Returns {"names": [...], "C_pF": n x n array, "interfaces": [...],
     "strays": stray_capacitances() or None, "core_net": bool}.
@@ -6333,7 +6727,7 @@ def layer_capacitance_matrix(d: Derived, plan: WindingPlan, stack: Stackup,
             couple(row[it["layers"][0]], row[it["layers"][1]], it["C_pF"])
     if with_core:
         for layer, value in extra["core_pF"].items():
-            couple(row[layer], size - 1, value)
+            couple(row[layer], size - 1, value + (air_scale - 1.0) * extra["core_air_pF"][layer])
         names.append("CORE")
     return {"names": names, "C_pF": C, "interfaces": ifaces, "strays": extra,
             "core_net": with_core}
@@ -6352,10 +6746,25 @@ def read_capacitance_matrix(path: str, unit: str = None) -> dict:
     are plainly in farads; "unit_from" says which. (reduce_q3d_layer_matrix()
     goes one step further for a file without a unit: see there.)
 
+    v7.10.1: three things are checked before a number is handed on.
+      - the quantity: a file whose table stands under another matrix title
+        (Inductance Matrix, Resistance Matrix, ...) or that states L, R or
+        G units and no C unit is refused, whatever its numbers look like;
+      - the physics: in the Maxwell form every net's row sum is its
+        capacitance to the reference and the matrix is the stored energy,
+        so a row sum below -CAP_MATRIX_SLACK of its diagonal or an
+        eigenvalue below -CAP_MATRIX_SLACK of the largest is refused
+        (a field solve misses zero by far less; [[1, -10], [-10, 1]] pF
+        does not);
+      - the origin: "origin" is "expected" for a file this toolkit wrote
+        itself (write_q3d_expected_layer_matrix() heads it ANALYTIC
+        EXPECTATION), "solve" otherwise. Reading the toolkit's own file
+        back compares the estimate with itself.
+
     Returns {"names": [...], "C_pF": Maxwell-form array, "unit": str,
     "unit_from": "argument" | "file" | "assumed", "form": "Maxwell" |
-    "SPICE"}. Raises ValueError when no square labelled table is found or
-    the table is not a capacitance matrix.
+    "SPICE", "origin": "solve" | "expected"}. Raises ValueError when no
+    square labelled table is found or the table is not a capacitance matrix.
     """
     with open(path, "rb") as f:
         raw = f.read()
@@ -6401,6 +6810,19 @@ def read_capacitance_matrix(path: str, unit: str = None) -> dict:
 
     titles = [k for k, ln in enumerate(lines)
               if ln.strip().lower() == "capacitance matrix"]
+    name = os.path.basename(str(path))
+    if not titles:
+        # v7.10.1: a table under another quantity's title is not read as capacitance
+        other = next((ln.strip() for ln in lines if _OTHER_MATRIX_TITLE.match(ln.strip())), None)
+        if other:
+            raise ValueError(
+                "%s holds a table headed \"%s\" and none headed \"Capacitance Matrix\". "
+                "Export the capacitance matrix of the CG solve." % (name, other))
+        units = next((hit for ln in lines for hit in [_OTHER_UNITS.search(ln)] if hit), None)
+        if units and not any(_C_UNITS.search(ln) for ln in lines):
+            raise ValueError(
+                "%s states %s Units (%s) and no C Units, so its table is not a capacitance "
+                "matrix." % (name, units.group(1).upper(), units.group(2)))
     starts = ([k for t in titles for k in range(t + 1, min(t + 4, len(lines)))]
               if titles else range(len(lines)))
     found = None
@@ -6418,7 +6840,7 @@ def read_capacitance_matrix(path: str, unit: str = None) -> dict:
 
     stated = None
     for ln in lines:
-        hit = re.search(r"\bC\s*Units?\s*:\s*([A-Za-z]+)", ln)
+        hit = _C_UNITS.search(ln)
         if hit:
             stated = hit.group(1)
             break
@@ -6450,8 +6872,26 @@ def read_capacitance_matrix(path: str, unit: str = None) -> dict:
         raise ValueError(
             "The off-diagonal values have mixed signs: neither the Maxwell form "
             "(all negative) nor the SPICE form (all positive) of a capacitance matrix.")
+    # v7.10.1: what no set of conductors can have is not passed on
+    diagonal = np.diag(M)
+    rows = M.sum(axis=1)
+    worst = int(np.argmin(rows - (-CAP_MATRIX_SLACK) * np.abs(diagonal)))
+    if diagonal.min() < 0 or rows[worst] < -CAP_MATRIX_SLACK * abs(diagonal[worst]):
+        raise ValueError(
+            "This is not the capacitance matrix of a set of conductors: net %s would hold "
+            "%.4g pF to all the others and the reference together, which cannot be negative "
+            "(its own coefficient is %.4g pF). Check that the table is the capacitance "
+            "matrix of the solve, complete and in one form."
+            % (names[worst], rows[worst], diagonal[worst]))
+    eigen = np.linalg.eigvalsh(M)
+    if eigen[0] < -CAP_MATRIX_SLACK * eigen[-1]:
+        raise ValueError(
+            "This is not the capacitance matrix of a set of conductors: some set of net "
+            "voltages would store negative energy (smallest eigenvalue %.4g pF against "
+            "%.4g pF for the largest)." % (eigen[0], eigen[-1]))
+    origin = "expected" if any(EXPECTED_FILE_MARK in ln for ln in lines[:12]) else "solve"
     return {"names": names, "C_pF": M, "unit": label, "unit_from": unit_from,
-            "form": form}
+            "form": form, "origin": origin}
 
 
 def _terminal_network(order: list, C: np.ndarray, plan: WindingPlan,
@@ -6518,7 +6958,8 @@ def _terminal_network(order: list, C: np.ndarray, plan: WindingPlan,
 
 
 def reduce_layer_capacitance(names: list, C_pF, d: Derived, plan: WindingPlan,
-                             stack: Stackup, core: str = "floating") -> dict:
+                             stack: Stackup, core: str = "floating",
+                             reference: str = "floating") -> dict:
     """Reduce a layer-by-layer capacitance matrix to the winding terminals.
 
     names / C_pF: the nets and their Maxwell-form matrix in pF, as
@@ -6531,6 +6972,23 @@ def reduce_layer_capacitance(names: list, C_pF, d: Derived, plan: WindingPlan,
 
     core="floating" (default) removes the core nets by requiring that they
     carry no net charge; core="grounded" makes them part of the reference.
+
+    reference (v7.10.1) says what the reference itself does in the values
+    "seen" from outside. The reference is one conductor: the ground nets,
+    the solver's own reference (its far boundary) and a core that was made
+    part of it.
+      "floating" (default)  it carries no net charge and takes the
+                 potential that follows from that: an isolated part on a
+                 bench. Two windings that each reach it are coupled
+                 THROUGH it, in series (10 pF direct and 20 pF from each
+                 to one isolated conductor read 20 pF, not 10).
+      "grounded" it is held at zero. Between windings "seen" is then what
+                 passes directly from one to the other, as a guarded
+                 bridge reads it; a winding's self value has its OUT end
+                 on the reference. What each terminal holds to the
+                 reference is in "to_reference_pF" either way.
+    Up to v7.10.0 the paths to the reference were struck out of "seen"
+    under the name of an open reference, which is neither of the two.
 
     Two reductions are returned, as Maxwell-form matrices over
     "terminals" (P1_IN, P1_OUT, ...), in pF:
@@ -6547,10 +7005,13 @@ def reduce_layer_capacitance(names: list, C_pF, d: Derived, plan: WindingPlan,
     Also returned: "capacitors" (the same values under the names the
     LTspice export uses), "seen" (barrier, pair and self capacitance as
     winding_capacitances() defines them, with the reference left open),
-    "interfaces", "nonadjacent", "core" and "reference".
+    "interfaces", "nonadjacent", "core" and "reference" (its "treated_as"
+    is the choice above).
     """
     if core not in ("floating", "grounded"):
         raise ValueError('core must be "floating" or "grounded"')
+    if reference not in ("floating", "grounded"):
+        raise ValueError('reference must be "floating" or "grounded"')
     C_pF = np.asarray(C_pF, dtype=float)
     if C_pF.shape != (len(names), len(names)):
         raise ValueError("The matrix must be square, one row per net.")
@@ -6610,8 +7071,15 @@ def reduce_layer_capacitance(names: list, C_pF, d: Derived, plan: WindingPlan,
     T = {flag: _terminal_network(order, C, plan, flag) for flag in (True, False)}
 
     def seen(M):
-        """Barrier, pair and self values of a terminal matrix, reference open."""
-        lap = M - np.diag(M.sum(axis=1))
+        """Barrier, pair and self values of a terminal matrix, with the
+        reference floating (no net charge on it) or grounded."""
+        to_ref = M.sum(axis=1)
+        # a terminal cannot hold less than nothing to the reference: below zero is the
+        # noise of a solve, and it is not carried into a series path
+        shunt = np.clip(to_ref, 0.0, None)
+        lap = M - np.diag(to_ref) + np.diag(shunt)
+        if reference == "floating" and shunt.sum() > 1e-12 * max(np.abs(M).max(), 1e-30):
+            lap = lap - np.outer(shunt, shunt) / shunt.sum()
         idx = {w.name: (2 * k, 2 * k + 1) for k, w in enumerate(plan.windings)}
         out = {}
         prim = [i for w in plan.of_role("primary") for i in idx[w.name]]
@@ -6664,7 +7132,7 @@ def reduce_layer_capacitance(names: list, C_pF, d: Derived, plan: WindingPlan,
     # to the reference: what is left of a layer's row among the layers and the
     # core, which is its coupling to ground nets and to the solver's own reference
     held = layer_rows + core_rows
-    reference = {pl.layer + 1: float(C_pF[row_of[pl.layer + 1], held].sum()) for pl in order}
+    reference_pF = {pl.layer + 1: float(C_pF[row_of[pl.layer + 1], held].sum()) for pl in order}
     return {
         "terminals": terminals, "C_pF": T[True], "C_mean_pF": T[False],
         "capacitors": capacitors,
@@ -6677,8 +7145,9 @@ def reduce_layer_capacitance(names: list, C_pF, d: Derived, plan: WindingPlan,
                         "largest": sorted(far, key=lambda item: -abs(item[1]))[:3],
                         "pairs_pF": dict(far)},
         "core": to_core,
-        "reference": {"nets": ground, "layers_pF": reference,
-                      "total_pF": float(sum(reference.values()))},
+        "reference": {"nets": ground, "layers_pF": reference_pF,
+                      "total_pF": float(sum(reference_pF.values())),
+                      "treated_as": reference},
         "unchecked_names": unchecked,
     }
 
@@ -6687,7 +7156,9 @@ def reduce_q3d_layer_matrix(matrix_path: str, d: Derived, plan: WindingPlan,
                             stack: Stackup, core: str = "floating",
                             unit: str = None, grid_mm: float = 0.05,
                             palmer: bool = True, core_dims: CoreDims = None,
-                            pcb_bottom_clearance_mm: float = None) -> dict:
+                            pcb_bottom_clearance_mm: float = None,
+                            reference: str = "floating",
+                            unit_required: bool = False) -> dict:
     """Read a Q3D layer matrix, reduce it to the winding terminals and set
     it beside this toolkit's own estimate of the same quantities.
 
@@ -6706,14 +7177,31 @@ def reduce_q3d_layer_matrix(matrix_path: str, d: Derived, plan: WindingPlan,
     solved without its core) is met with no core on the toolkit's side
     either. Without core_dims the toolkit's side is the adjacent plates
     alone, as in v7.9.0.
+
+    v7.10.1: reference="floating" | "grounded" is what the reference does
+    in the values seen from outside (reduce_layer_capacitance()), on both
+    sides alike. unit_required=True refuses a file that states no unit
+    instead of fitting one: the caller then asks for the unit. And
+    source["origin"] is "expected" when the file is one this toolkit wrote
+    (the comparison is then the estimate beside itself), "solve" otherwise;
+    source["column"] is the heading that goes with it, "Q3D" or "expected".
     """
     source = read_capacitance_matrix(matrix_path, unit)
-    fea = reduce_layer_capacitance(source["names"], source["C_pF"], d, plan, stack, core)
+    fea = reduce_layer_capacitance(source["names"], source["C_pF"], d, plan, stack, core,
+                                   reference)
     estimate = layer_capacitance_matrix(d, plan, stack, grid_mm, palmer, core=core_dims,
                                         pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
                                         core_net=bool(fea["core"]))
     app = reduce_layer_capacitance(estimate["names"], estimate["C_pF"], d, plan, stack,
-                                   core if core_dims is not None else "floating")
+                                   core if core_dims is not None else "floating", reference)
+    if source["unit_from"] == "assumed" and unit_required:
+        theirs = sum(f["C_pF"] for f in fea["interfaces"])
+        mine = sum(a["C_pF"] for a in app["interfaces"])
+        raise ValueError(
+            "%s does not state the unit of its values (no \"C Units:\" line). Choose the unit "
+            "(\"Values in\" in the Studio, unit= in a call) and read the file again. Read as %s, "
+            "its neighbouring layers total %.4g pF; the toolkit's estimate is %.4g pF."
+            % (os.path.basename(str(matrix_path)), source["unit"], theirs, mine))
     if source["unit_from"] == "assumed":
         # No unit in the file. Units lie a thousand apart, so when the assumed one
         # puts the neighbouring layers more than ten times off this toolkit's
@@ -6728,11 +7216,12 @@ def reduce_q3d_layer_matrix(matrix_path: str, d: Derived, plan: WindingPlan,
             if 0.1 < ratio(best) < 10:
                 source = dict(read_capacitance_matrix(matrix_path, best), unit_from="fitted")
                 fea = reduce_layer_capacitance(source["names"], source["C_pF"], d, plan,
-                                               stack, core)
+                                               stack, core, reference)
     result = {"fea": fea, "app": app, "app_strays": estimate["strays"],
               "source": {"file": os.path.basename(str(matrix_path)), "unit": source["unit"],
                          "unit_from": source["unit_from"], "form": source["form"],
-                         "nets": len(source["names"])}}
+                         "nets": len(source["names"]), "origin": source["origin"],
+                         "column": "expected" if source["origin"] == "expected" else "Q3D"}}
     result["report"] = layer_capacitance_report(result)
     return result
 
@@ -6740,6 +7229,10 @@ def reduce_q3d_layer_matrix(matrix_path: str, d: Derived, plan: WindingPlan,
 def layer_capacitance_report(result: dict) -> str:
     """The comparison of reduce_q3d_layer_matrix() as plain text."""
     fea, app, src = result["fea"], result["app"], result["source"]
+    # v7.10.1: a file the toolkit wrote itself is not headed "Q3D"
+    replay = src.get("origin") == "expected"
+    col = src.get("column", "Q3D")
+    floats = fea["reference"].get("treated_as", "floating") == "floating"
 
     def pct(a, b):
         if not b:
@@ -6750,24 +7243,31 @@ def layer_capacitance_report(result: dict) -> str:
     def pf(value):                       # three decimals, and no "-0.000"
         return "%10.3f" % (round(value, 3) + 0.0)
 
-    L = ["Q3D layer matrix reduced to the winding terminals",
+    L = ["Toolkit's own expected file reduced to the winding terminals" if replay
+         else "Q3D layer matrix reduced to the winding terminals",
          "%s: %d nets, %s form, values in %s (%s)" % (
              src["file"], src["nets"], src["form"], src["unit"],
              {"file": "stated in the file", "argument": "as given",
               "assumed": "ASSUMED, the file does not state the unit",
               "fitted": "NOT STATED in the file, taken as the unit that fits the "
                         "toolkit's estimate"}[src["unit_from"]])]
+    if replay:
+        L += ["EXPECTED FILE, NOT A SOLVE: this toolkit wrote the file (it is headed %s)."
+              % EXPECTED_FILE_MARK,
+              "The column headed \"expected\" is the toolkit's estimate read back, so every",
+              "difference below is the estimate against itself and shows nothing about the part."]
     if fea["core"]:
         L.append("Core: %s, %s." % (", ".join(fea["core"]["nets"]),
                                     "left floating" if fea["core"]["treated_as"] == "floating"
-                                    else "taken as grounded"))
-    if fea["reference"]["nets"]:
-        L.append("Reference: %s." % ", ".join(fea["reference"]["nets"]))
+                                    else "made part of the reference"))
+    L.append("Reference (%s): %s." % (
+        ", ".join(fea["reference"]["nets"] + ["the solver's own"]),
+        "left floating, no net charge on it" if floats else "grounded"))
     if fea["unchecked_names"]:
         L.append("Layers taken from the _L<number> ending alone; winding and turn come "
                  "from this design: %s." % ", ".join(fea["unchecked_names"]))
     L += ["", "Adjacent copper layers, pF",
-          "  %-9s %-18s %10s %10s %9s" % ("layers", "turns", "Q3D", "toolkit", "")]
+          "  %-9s %-18s %10s %10s %9s" % ("layers", "turns", col, "toolkit", "")]
     for f, a in zip(fea["interfaces"], app["interfaces"]):
         L.append("  %-9s %-18s %s %s %9s" % (
             "L%d-L%d" % f["layers"],
@@ -6782,7 +7282,7 @@ def layer_capacitance_report(result: dict) -> str:
             L.append("  %-44s %s %s %9s" % (label, pf(q3d), "" if mine is None else pf(mine),
                                             "" if mine is None else pct(q3d, mine)))
         L += ["", "Beside the adjacent plates, pF",
-              "  %-44s %10s %10s %9s" % ("", "Q3D", "toolkit", "")]
+              "  %-44s %10s %10s %9s" % ("", col, "toolkit", "")]
         beside("layers that are not neighbours, total", fea["nonadjacent"]["total_pF"],
                app["nonadjacent"]["total_pF"])
         for (la, lb), c in fea["nonadjacent"]["largest"]:
@@ -6794,10 +7294,10 @@ def layer_capacitance_report(result: dict) -> str:
                    mine["total_pF"] if mine else None)
             for no, c in sorted(fea["core"]["layers_pF"].items(), key=lambda item: -item[1])[:2]:
                 beside("    L%d" % no, c, mine["layers_pF"].get(no) if mine else None)
-        L.append("  %-44s %s" % ("layers to the reference, total (Q3D only)",
+        L.append("  %-44s %s" % ("layers to the reference, total (%s only)" % col,
                                  pf(fea["reference"]["total_pF"])))
     else:
-        L += ["", "In the Q3D matrix and not in the toolkit's estimate, pF",
+        L += ["", "In the %s matrix and not in the toolkit's estimate, pF" % col,
               "  %-44s %s" % ("layers that are not neighbours, total",
                               pf(fea["nonadjacent"]["total_pF"]))]
         for (la, lb), c in fea["nonadjacent"]["largest"]:
@@ -6812,19 +7312,23 @@ def layer_capacitance_report(result: dict) -> str:
                                  pf(fea["reference"]["total_pF"])))
     L += ["", "Capacitors between the winding terminals, pF",
           "the voltage rising around each turn, as the LTspice network is defined",
-          "  %-12s %-18s %10s %10s %9s" % ("", "between", "Q3D", "toolkit", "")]
+          "  %-12s %-18s %10s %10s %9s" % ("", "between", col, "toolkit", "")]
     for f, a in zip(fea["capacitors"], app["capacitors"]):
         L.append("  %-12s %-18s %s %s %9s" % (
             f["name"], "%s, %s" % f["nodes"], pf(f["pF"]), pf(a["pF"]), pct(f["pF"], a["pF"])))
     L += ["", "The same with every layer at its mean voltage, pF",
           "what the matrix alone supports: each layer is one potential in the solve",
-          "  %-12s %-18s %10s %10s %9s" % ("", "between", "Q3D", "toolkit", "")]
+          "  %-12s %-18s %10s %10s %9s" % ("", "between", col, "toolkit", "")]
     for f, a in zip(fea["capacitors"], app["capacitors"]):
         L.append("  %-12s %-18s %s %s %9s" % (
             f["name"], "%s, %s" % f["nodes"], pf(f["mean_pF"]), pf(a["mean_pF"]),
             pct(f["mean_pF"], a["mean_pF"])))
     L += ["", "Seen from outside, pF",
-          "  %-44s %10s %10s %9s" % ("", "Q3D", "toolkit", "")]
+          ("the reference left floating: what two windings each hold to it couples them, "
+           "in series" if floats else
+           "the reference grounded: between windings what passes directly, as a guarded "
+           "bridge reads it"),
+          "  %-44s %10s %10s %9s" % ("", col, "toolkit", "")]
     for key, value in fea["seen"].items():
         label = ("primary to secondary barrier" if key == "barrier" else
                  "%s to %s, both shorted" % key if isinstance(key, tuple) else
@@ -6832,7 +7336,7 @@ def layer_capacitance_report(result: dict) -> str:
         L.append("  %-44s %s %s %9s" % (label, pf(value), pf(app["seen"][key]),
                                         pct(value, app["seen"][key])))
     if max(abs(v) for v in fea["to_reference_pF"].values()) >= 0.0005:
-        L += ["", "Each terminal to the reference, pF (Q3D only)"]
+        L += ["", "Each terminal to the reference, pF (%s only)" % col]
         L += ["  %-44s %s" % (t, pf(v)) for t, v in fea["to_reference_pF"].items()]
     L += ["", "The charge that passes between windings is the same in both reductions.",
           "They differ in the energy held inside a winding, which the mean-voltage",
@@ -6848,16 +7352,17 @@ def render_q3d_layer_fig(fig, result: dict) -> dict:
     fea, app = result["fea"], result["app"]
     ax1, ax2 = fig.subplots(1, 2, width_ratios=[3, 2])
     xs = np.arange(len(fea["interfaces"]))
+    col = result["source"].get("column", "Q3D")
     ax1.bar(xs - 0.2, [f["C_pF"] for f in fea["interfaces"]], width=0.4,
-            color="#1F3864", label="Q3D")
+            color="#1F3864", label=col)
     ax1.bar(xs + 0.2, [a["C_pF"] for a in app["interfaces"]], width=0.4,
             color="#9DB7D8", label="toolkit")
     ax1.set_xticks(xs)
     ax1.set_xticklabels(["L%d-L%d\n%s-%s" % (*f["layers"], *f["pair"])
                          for f in fea["interfaces"]], fontsize=7)
     ax1.set_ylabel("C (pF)")
-    ax1.set_title("adjacent copper layers: Q3D beside the toolkit estimate",
-                  fontsize=10)
+    ax1.set_title("adjacent copper layers: %s beside the toolkit estimate"
+                  % ("the toolkit's own expected file" if col != "Q3D" else col), fontsize=10)
     ax1.grid(True, axis="y", lw=0.3, alpha=0.4)
     if len(xs):
         ax1.legend(fontsize=8)
@@ -7001,6 +7506,11 @@ def render_cap_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
             lines.append("    outer layers face the plates across %.2f / %.2f mm: %s pF"
                          % (strays["gap_top_mm"], strays["gap_bottom_mm"],
                             " / ".join("%.2f" % v for v in strays["face_pF"].values())))
+            buried = (strays.get("buried_top_mm") or 0.0, strays.get("buried_bottom_mm") or 0.0)
+            if max(buried) > 0:
+                # v7.10.1: blank outer layers are board in series with the air, not air
+                lines.append("    of which %.3f / %.3f mm is blank board (er %.2f), in series with the air"
+                             % (*buried, res["er"]))
         lines.append("    each layer's edges to the post and legs: %.2f pF" % strays["edge_pF"])
         lines.append("Adjacent plates alone would give:")
         if plan.of_role("secondary"):
@@ -7008,6 +7518,10 @@ def render_cap_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
         for name, value in plates["self"].items():
             lines.append("    %s self-C %.1f pF" % (name, value))
         lines.append("The two stray factors are set from Q3D runs on ER23 boards.")
+        if f_hz and res["tan_d"] > 0:
+            # v7.10.1: the loss tangent is the board's
+            lines.append("R_p counts the part of each capacitance that lies in the board")
+            lines.append("(tan_d is the board's; the path through the core runs through air).")
     else:
         lines.append("Core capacitance is excluded.")
     ax2.axis("off")
@@ -7382,6 +7896,55 @@ def resolve_A_L_nH(mat: dict, core: CoreDims, gap_mm: float = 0.0,
     return A_L
 
 
+def inductance_tolerance(mat: dict, core: CoreDims, turns: float, gap_mm: float = 0.0,
+                         t_adh_um: float = 0.0):
+    """The inductance of `turns` over the tolerance of the core set (v7.10.1).
+
+    The tolerance is the catalog's for the mated set (A_L +/-25 % on the
+    ER23/3.6/13 in 3F36) when the catalog gives one, and the material's
+    mu_i tolerance only when it does not: a finished set is specified as a
+    set, joint included, and the two differ on eleven of the 29 listed
+    core and material pairs. Up to v7.10.0 the material's came first, and
+    three turns on that set read 18 to 27 uH where the set allows 16.875
+    to 28.125.
+
+    The set is varied as a set: mu_i and the catalog A_L together, through
+    resolve_A_L_nH(). Without a gap that is the tolerance itself. With one
+    the gap's own reluctance does not vary, so the band narrows as the gap
+    grows, and it does so from the ungapped band onward (varying mu_i
+    alone under the nominal catalog value gave no band at all at a gap of
+    1 um). Gap and bondline tolerances are not in the band.
+
+    Returns None without a tolerance, else {"basis": "set" | "material",
+    "tol": as listed, "minus_pct", "plus_pct", "L_H", "L_low_H",
+    "L_high_H"}.
+    """
+    tol, basis = mat.get("A_L0_tol_pct"), "set"
+    if tol is None or catalog_A_L_nH(mat) is None:
+        tol, basis = mat.get("mu_i_tol_pct"), "material"
+    if tol is None:
+        return None
+    if isinstance(tol, str):             # asymmetric, e.g. "+30/-20"
+        try:
+            up, dn = (abs(float(x)) for x in tol.replace("+", "").split("/"))
+        except ValueError:
+            return None
+    else:
+        up = dn = float(tol)
+    if not (up or dn) or dn >= 100:
+        return None
+
+    def at(scale):
+        varied = dict(mat)
+        for key in ("mu_i", "A_L0_nH"):
+            if mat.get(key):
+                varied[key] = mat[key] * scale
+        return turns ** 2 * resolve_A_L_nH(varied, core, gap_mm, t_adh_um) * 1e-9
+
+    return {"basis": basis, "tol": tol, "minus_pct": dn, "plus_pct": up, "L_H": at(1.0),
+            "L_low_H": at(1.0 - dn / 100.0), "L_high_H": at(1.0 + up / 100.0)}
+
+
 def gapped_A_L_nH(A_L0_nH: float, gap_mm: float,
                   A_e_mm2: float = 50.2) -> float:
     """A_L with a CENTER-POST gap g (outer legs still mate).
@@ -7618,7 +8181,8 @@ def coupling(d: Derived, plan: WindingPlan, stack: Stackup,
              A_L_nH: float = None, mu_e: float = None,
              A_e_mm2: float = None, l_e_mm: float = None,
              gap_mm: float = 0.0, core: CoreDims = None,
-             winding_currents: dict = None, b_w: float = None) -> dict:
+             winding_currents: dict = None, b_w: float = None,
+             leakage_model: str = None) -> dict:
     """Full NxN inductance and coupling matrices.
 
     k is NOT pure geometry: 1 - k^2 ~ L_lk / L_m couples the geometric
@@ -7643,6 +8207,18 @@ def coupling(d: Derived, plan: WindingPlan, stack: Stackup,
     "matrix" and "leakage_H" holds the leakage part either way (a
     diagonal for the star).
 
+    v7.10.1, three windings: the star is exact for the three pairs, but
+    with a negative leg it can store negative energy for other currents
+    once the magnetizing permeance is small (a wide gap, few turns), and
+    the matrix it builds is then not positive definite. Up to v7.10.0
+    that stopped Coupling and the LTspice export on a stack that can be
+    built. The same matrix form is now used there as for four windings,
+    which is passive at any permeance and gives the same three pair
+    leakages; "leakage_fallback" is True when that happened, and "star"
+    still holds the star that was set aside. leakage_model="matrix" asks
+    for the matrix form of three windings outright (a gap sweep that has
+    to stay in one form); it changes nothing for other winding counts.
+
     Legacy keys L_p_H / L_s_H / M_H / k / L_lk_H are still returned,
     referred to the primary and the FIRST secondary, so v6.3 callers
     keep working.
@@ -7654,6 +8230,8 @@ def coupling(d: Derived, plan: WindingPlan, stack: Stackup,
         core = CoreDims()
     validate_center_gap(core, gap_mm)
     names = [w.name for w in ws]
+    if leakage_model not in (None, "matrix"):
+        raise ValueError('leakage_model must be None or "matrix"')
     as_matrix = len(names) > 3
     if as_matrix:
         pairs = pairwise_leakage(d, plan, stack, b_w)
@@ -7679,7 +8257,19 @@ def coupling(d: Derived, plan: WindingPlan, stack: Stackup,
     else:
         for i, n in enumerate(names):
             L[i, i] += star["l_H"][n]
-    if np.min(np.linalg.eigvalsh(L)) < -1e-12 * max(np.diag(L)) or np.any(np.diag(L) <= 0):
+
+    def passive(M):
+        return not (np.min(np.linalg.eigvalsh(M)) < -1e-12 * max(np.diag(M)) or np.any(np.diag(M) <= 0))
+
+    fallback = False
+    if not as_matrix and len(names) == 3 and (leakage_model == "matrix" or not passive(L)):
+        # v7.10.1: the star is set aside for the window-field energy matrix
+        leak = leakage_matrix(d, plan, stack, b_w)["G_H"]
+        L = lam * np.outer(N, N) + leak
+        as_matrix = fallback = True
+        star = dict(star, method="N=3: the star is not passive at this permeance; "
+                                 "full leakage matrix used")
+    if not passive(L):
         raise ValueError("the leakage-star model gives a nonphysical inductance matrix "
                          "at this permeance; use the pairwise leakage results or a field solve"
                          if not as_matrix else
@@ -7708,6 +8298,7 @@ def coupling(d: Derived, plan: WindingPlan, stack: Stackup,
     return {"names": names, "turns": N, "L_H": L, "k_matrix": K,
             "A_L_nH": A_L_nH, "star": star,
             "leakage_form": "matrix" if as_matrix else "star", "leakage_H": leak,
+            "leakage_fallback": fallback,
             "leakage_pairs_H": star["pairwise"]["L_lk_H"],
             # ---- legacy two-winding view (primary / first secondary) --
             "k": float(K[ip, isec]), "L_p_H": float(L[ip, ip]),
@@ -7749,6 +8340,13 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
     res["A_L_ideal_nH"], res["A_L_capped"] = A_ideal, capped
     names = res["names"]
     nW = len(names)
+    # v7.10.1: the tolerance of the mated set, varied as a set (inductance_tolerance());
+    # for the first primary, whose magnetizing inductance N² A_L it is
+    first = next((w for w in plan.windings if w.role == "primary"), plan.windings[0])
+    band = inductance_tolerance(mat, core, first.turns, gap_mm, t_adh_um)
+    if band is not None:
+        band = dict(band, winding=first.name)
+    res["tolerance"] = band
     ax1, ax2 = fig.subplots(1, 2, width_ratios=[3, 2])
     star = res["star"]
     chain = mat.get("A_L_model") == "mu_i_chain"
@@ -7805,7 +8403,6 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
         # is L(gap, t_adh) itself, plus the A_L tolerance band.
         w0 = plan.windings[0]
         L0 = float(res["L_H"][0, 0])
-        tol = mat.get("mu_i_tol_pct") or mat.get("A_L0_tol_pct")
         lines += [
             "single winding: L = N^2 * A_L(g, t_adh)",
             "",
@@ -7814,49 +8411,29 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                                                       A_Lg),
             "   L = %.3f uH" % (L0 * 1e6),
         ]
-        if tol is not None:
-            if isinstance(tol, str):     # asymmetric, e.g. "+30/-20"
-                try:
-                    up, dn = (abs(float(x)) for x in tol.replace(
-                        "+", "").split("/"))
-                except ValueError:
-                    up = dn = 0.0
+        if band is not None:
+            what = ("catalog A_L tolerance of the set" if band["basis"] == "set"
+                    else "mu_i tolerance of the material (the catalog gives none for the set)")
+            sign = "" if isinstance(band["tol"], str) else "+/-"
+            if gap_mm > 0 or t_adh_um > 0:
+                # v7.1.3: through the reluctance chain, where a dominant gap leaves the
+                # core a small share. v7.10.1: the set varies as a set, so the band starts
+                # at the ungapped tolerance and narrows as the gap grows.
+                lines.append("   %s %s%s%%, through the gap" % (what, sign, band["tol"]))
+                lines.append(
+                    "   %.3f .. %.3f uH  (%+.1f%% / %+.1f%%)"
+                    % (band["L_low_H"] * 1e6, band["L_high_H"] * 1e6,
+                       (band["L_low_H"] / L0 - 1) * 100, (band["L_high_H"] / L0 - 1) * 100))
+                g_low = max(0.0, gap_mm - 0.010)
+                g_high = min(np.nextafter(core.window_total_nom, 0.), gap_mm + 0.010)
+                al_low = resolve_A_L_nH(mat, core, g_low, t_adh_um)
+                al_high = resolve_A_L_nH(mat, core, g_high, t_adh_um)
+                lines.append("   Gap %.4f to %.4f mm changes nominal L by %+.2f%% to %+.2f%%"
+                             % (g_low, g_high, 100*(al_low/A_Lg-1), 100*(al_high/A_Lg-1)))
+                lines.append("   The band above holds the gap and the bondline at their entered values.")
             else:
-                up = dn = float(tol)
-            if up or dn:
-                # v7.1.3: propagate the mu_i tolerance THROUGH the
-                # reluctance chain instead of applying it raw to the
-                # gapped A_L - with a dominant gap the core-material
-                # share of the reluctance is small, so +/-20% on mu_i
-                # becomes ~+/-1% on L. Raw application is only correct
-                # ungapped (and the chain reduces to that at g=0).
-                if gap_mm > 0 or t_adh_um > 0:
-                    def _L_at(scale):
-                        m2 = dict(mat)
-                        varied = "mu_i" if chain else "A_L0_nH"
-                        m2[varied] = mat[varied] * scale
-                        return (w0.turns ** 2 * resolve_A_L_nH(
-                            m2, core, gap_mm, t_adh_um) * 1e-9)
-                    L_lo = _L_at(1 - dn / 100)
-                    L_hi = _L_at(1 + up / 100)
-                    lines.append(
-                        "   %s tol %s%% through the gap chain"
-                        % ("mu_i" if chain else "A_L0", tol))
-                    lines.append(
-                        "   %.3f .. %.3f uH  (%+.1f%% / %+.1f%%)"
-                        % (L_lo * 1e6, L_hi * 1e6,
-                           (L_lo / L0 - 1) * 100, (L_hi / L0 - 1) * 100))
-                    g_low = max(0.0, gap_mm - 0.010)
-                    g_high = min(np.nextafter(core.window_total_nom, 0.), gap_mm + 0.010)
-                    al_low = resolve_A_L_nH(mat, core, g_low, t_adh_um)
-                    al_high = resolve_A_L_nH(mat, core, g_high, t_adh_um)
-                    lines.append("   Gap %.4f to %.4f mm changes nominal L by %+.2f%% to %+.2f%%"
-                                 % (g_low, g_high, 100*(al_low/A_Lg-1), 100*(al_high/A_Lg-1)))
-                else:
-                    lines.append(
-                        "   tol %s%% on mu_i/A_L -> %.3f .. %.3f uH"
-                        % (tol, L0 * 1e6 * (1 - dn / 100),
-                           L0 * 1e6 * (1 + up / 100)))
+                lines.append("   %s %s%s%%" % (what, sign, band["tol"]))
+                lines.append("   %.3f .. %.3f uH" % (band["L_low_H"] * 1e6, band["L_high_H"] * 1e6))
         lines += [
             "",
             "no partner winding: coupling / leakage n/a;",
@@ -7868,8 +8445,11 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
         lines += _fmt_matrix(names, res["L_H"] * 1e6, "uH")
         lines += ["", "coupling matrix k:"]
         lines += _fmt_matrix(names, res["k_matrix"], "-", fmt="%9.6f")
-        lines += ["", "pairwise leakage (geometry only, referred to the "
-                  "FIRST name):"]
+        # v7.10.1: the termination is stated. This is the pair carrying equal and opposite
+        # ampere-turns with the others open; a partner shorted at its terminals leaves a
+        # little less at a finite magnetizing inductance (L11 - L12²/L22 of the matrix above).
+        lines += ["", "pairwise leakage (geometry only, referred to the FIRST name;",
+                  "equal and opposite ampere-turns in the pair, the others open):"]
         for (a, b), v in res["leakage_pairs_H"].items():
             lines.append(
                 "   L_lk(%s,%s) = %7.1f nH      1 - k = %.3e"
@@ -7877,9 +8457,16 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                    1 - res["k_matrix"][names.index(a)][names.index(b)]))
         if res["leakage_form"] == "matrix":
             lines += ["", "leakage matrix (nH): the window-field energy for any set of",
-                      "currents is 1/2 I'GI. More than three windings have more pairs",
-                      "than a star has legs, so no star is fitted (v7.9.1). A net MMF",
-                      "is returned half above and half below the stack."]
+                      "currents is 1/2 I'GI."]
+            lines += (["The three-leg star of this stack is not passive at this",
+                       "inductance: with its negative leg (%s) some currents would"
+                       % (", ".join(star["negative_legs"]) or "none"),
+                       "store negative energy. The matrix is used instead (v7.10.1);",
+                       "the three pair leakages above are the same in both."]
+                      if res.get("leakage_fallback") else
+                      ["More than three windings have more pairs",
+                       "than a star has legs, so no star is fitted (v7.9.1)."])
+            lines += ["A net MMF is returned half above and half below the stack."]
             lines += _fmt_matrix(names, res["leakage_H"] * 1e9, "nH")
         else:
             lines += ["", "star (T-model) self-leakage legs  [%s]"
@@ -7887,7 +8474,7 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
         for n in (names if res["leakage_form"] == "star" else ()):
             lines.append("   l_%-4s = %7.1f nH   (x = %.4f nH/T^2)"
                          % (n, star["l_H"][n] * 1e9, star["x"][n] * 1e9))
-        if star["negative_legs"]:
+        if star["negative_legs"] and res["leakage_form"] == "star":
             lines.append("   NOTE: negative leg on %s - normal for a "
                          "winding" % ", ".join(star["negative_legs"]))
             lines.append("   sandwiched between the others; it is "
@@ -7903,9 +8490,19 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
             "leakage model: 1D window MMF energy, mu0 paths only",
             "(b_w = %.2f mm, MLT = %.1f mm); tab/via fields excluded;"
             % (res["leakage"]["b_w_mm"], res["leakage"]["MLT_mm"]),
-            "mu_i/A_L tolerance +/-%s%%. Let Maxwell arbitrate."
-            % (mat.get("mu_i_tol_pct") or mat.get("A_L0_tol_pct") or "?"),
+            # v7.10.1: the set's tolerance where the catalog gives one, and the material's beside it
+            "Tolerance: catalog A_L of the set +/-%s%%, material mu_i +/-%s%%."
+            % (mat.get("A_L0_tol_pct") if mat.get("A_L0_tol_pct") is not None else "?",
+               mat.get("mu_i_tol_pct") if mat.get("mu_i_tol_pct") is not None else "?"),
         ]
+        if band is not None:
+            small = band["L_high_H"] < 1e-6
+            lines.append("%s magnetizing inductance N^2 A_L over the %s tolerance%s: %s .. %s %s."
+                         % (band["winding"], "set's" if band["basis"] == "set" else "material's",
+                            ", through the gap" if gap_mm > 0 or t_adh_um > 0 else "",
+                            *(("%.2f" % (band[k] * 1e9) if small else "%.3f" % (band[k] * 1e6))
+                              for k in ("L_low_H", "L_high_H")), "nH" if small else "uH"))
+        lines.append("Let Maxwell arbitrate.")
     ax1.axis("off")
     ax1.text(0.02, 0.98, "\n".join(lines), va="top", ha="left",
              fontsize=8 if nW > 2 else 9, family="monospace",
@@ -7913,9 +8510,19 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
 
     gap_bound = np.nextafter(core.window_total_nom, 0.0)
     gaps = np.linspace(0, min(max(0.5, 1.1 * gap_mm), gap_bound), 60)
-    cs = [coupling(d, plan, stack,
-                   A_L_nH=resolve_A_L_nH(mat, core, g, t_adh_um),
-                   gap_mm=0.0, core=core) for g in gaps]
+    # v7.10.1: the sweep stays in the leakage form of the design point. In the matrix
+    # form that is every gap; a star that is passive at the design gap is followed
+    # for as long as it stays passive, and the sweep ends there.
+    held = "matrix" if res.get("leakage_fallback") else None
+    cs = []
+    for g in gaps:
+        c = coupling(d, plan, stack, A_L_nH=resolve_A_L_nH(mat, core, g, t_adh_um),
+                     gap_mm=0.0, core=core, leakage_model=held)
+        if held is None and c["leakage_fallback"]:
+            break
+        cs.append(c)
+    res["sweep_end_mm"] = None if len(cs) == len(gaps) else float(gaps[len(cs) - 1])
+    gaps = gaps[:len(cs)]
     ax2.plot(gaps, [c["L_p_H"] * 1e6 for c in cs], color="#b03030", lw=1.6,
              label="L_p (uH)")
     ax2.set_xlabel("center-post gap (mm)")
@@ -7935,7 +8542,9 @@ def render_coupling_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
         ax2b.set_visible(False)      # v7.0: single winding - no k curve
     ax2.axvline(gap_mm, color="#888888", ls="--", lw=1)
     ax2.set_title("gap sensitivity at t_adh = %g um (chosen gap marked)"
-                  % t_adh_um, fontsize=10)
+                  % t_adh_um + ("" if res["sweep_end_mm"] is None else
+                                "\nends at %.3f mm: the three-leg star is not passive beyond"
+                                % res["sweep_end_mm"]), fontsize=10)
     ax2.grid(True, lw=0.3, alpha=0.4)
     fig.suptitle(("Inductance (single winding) - compare against Maxwell "
                   "magnetostatic solve") if nW == 1 else
@@ -8321,11 +8930,17 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
     if points and points[0][0] <= temp_C <= points[-1][0]:
         temps, bounds = zip(*points)
         B_lim = float(np.interp(temp_C, temps, bounds))
+    shape = waveform
+    if shape == "auto":
+        shape = ("ripple" if plan.kind == "inductor" else
+                 "pulse" if gap_mm == 0 else "flyback")
     if B_start_mT is not None:
         start = B_start_mT
         basis = "entered"
         flux_note = f"Start flux {start:g} mT supplied for the positive on-pulse."
-    elif plan.kind == "transformer" and gap_mm == 0:
+    elif plan.kind == "transformer" and gap_mm == 0 and shape in ("pulse", "sine"):
+        # v7.10.1: only a forward-type drive resets. A flyback or ripple
+        # waveform chosen for an ungapped transformer keeps its DC flux.
         start = 0.0
         basis = "assumed_zero"
         flux_note = "Conditional forward estimate assumes reset to 0 mT before each on-pulse."
@@ -8360,14 +8975,11 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
     t_cu = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
     w_tr = d.r_out_win - d.r_in_win
 
-    shape = waveform
-    if shape == "auto":
-        shape = ("ripple" if plan.kind == "inductor" else
-                 "pulse" if gap_mm == 0 else "flyback")
     duty = t_on_s * f_sw_hz
     turns = {w.name: w.turns for w in plan.windings}
     dc = winding_dcr(d, plan, stack, temp_C, R_turn=R_turn_dc)
-    wave = {"shape": shape, "requested": waveform, "notes": []}
+    wave = {"shape": shape, "requested": waveform, "notes": [], "mismatch": [],
+            "mismatch_short": [], "ac_resolved": 1.0, "P_rest_W": 0.0}
     if shape == "sine":
         currents = {w.name: I_rms.get(w.name, 0.0) * (1 if w.role == "primary" else -1)
                     for w in plan.windings}
@@ -8380,7 +8992,7 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
         loss = {w.name: {"I_dc": 0.0, "I_ac_rms": I_rms.get(w.name, 0.0), "P_dc_W": 0.0,
                          "P_ac_1d_W": ac["windings"][w.name]["P_cu_W"],
                          "R_ac_eff_ohm": ac["windings"][w.name]["R_ac"],
-                         "ac_resolved": 1.0,
+                         "ac_resolved": 1.0, "P_ac_rest_1d_W": 0.0,
                          "circulating_risk": ac["windings"][w.name].get("circulating_risk")}
                 for w in plan.windings}
         wave.update(text="the whole RMS as a sine at the switching frequency, "
@@ -8401,12 +9013,15 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
                              mmf_return=mmf_return)["windings"]
         loss = {n: {"I_dc": v["I_dc"], "I_ac_rms": v["I_ac_rms"], "P_dc_W": v["P_dc_W"],
                     "P_ac_1d_W": v["P_ac_W"], "R_ac_eff_ohm": v["R_ac_eff_ohm"],
-                    "ac_resolved": v["ac_resolved"],
+                    "ac_resolved": v["ac_resolved"], "P_ac_rest_1d_W": v["P_ac_rest_W"],
                     "circulating_risk": risk[n].get("circulating_risk")}
                 for n, v in got["windings"].items()}
         wave.update(text=ideal["text"], mode=ideal["mode"], notes=list(ideal["notes"]),
                     harmonics=got["harmonics"], f_top_hz=got["f_top_hz"],
-                    segments=ideal["segments"])
+                    segments=ideal["segments"], mismatch=list(ideal["mismatch"]),
+                    mismatch_short=list(ideal["mismatch_short"]),
+                    ac_resolved=got["ac_resolved"],
+                    P_rest_W=got["P_ac_rest_W"] * acr_3d_factor)
         net_dc, net_ac, returned = got["net_dc_At"], got["net_ac_rms_At"], got["mmf_return"]
     via = None
     if d.via_drill_mm is not None:
@@ -8433,6 +9048,7 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
             "R_dc_ohm": dc["windings"][w.name]["R_total"],
             "R_ac_ohm": part["R_ac_eff_ohm"],
             "P_dc_W": part["P_dc_W"], "P_ac_W": P_ac,
+            "P_ac_rest_W": part["P_ac_rest_1d_W"] * acr_3d_factor,
             "P_cu_W": P_w, "ac_resolved": part["ac_resolved"],
             "J_avg_A_mm2": J_avg, "J_pk_A_mm2": J_pk,
             "J_ok": J_pk <= J_limit_A_mm2,
@@ -8450,6 +9066,17 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
     fringe_field = bool(gap_mm > 0 and net_ac > 1e-9 * max(1.0, sum(
         turns[n] * I_rms.get(n, 0.0) for n in turns)))
     fringe = fringe_field and abs(acr_3d_factor - 1.0) < 1e-12
+    # v7.10.1: two things a pass has to rest on. The RMS currents have to be
+    # able to do what the volt-seconds say (a mismatch fails), and the
+    # harmonic sum has to hold the AC current (below WAVEFORM_RESOLVED_MIN
+    # the copper loss is called a lower estimate).
+    currents_ok = not wave["mismatch"]
+    low = wave["ac_resolved"] < WAVEFORM_RESOLVED_MIN
+    if low:
+        wave["notes"].append(
+            "The harmonics up to %s hold %.0f %% of the AC current squared. The rest is billed "
+            "at the resistance of the top harmonics, where it only rises, so the copper loss "
+            "is a lower estimate." % (_freq_text(wave["f_top_hz"]), 100 * wave["ac_resolved"]))
     return {"dB_mT": dB_mT, "B_start_mT": start, "B_end_mT": stop, "B_peak_mT": peak,
             "B_peak_min_mT": peak_min, "A_min_mm2": A_min, "A_e_mm2": core.A_e_mm2,
             "flux_basis": basis, "B_limit_mT": B_lim, "B_utilization": util,
@@ -8466,6 +9093,7 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
             "acr_3d_factor": acr_3d_factor,
             "P_total_W": P_cu + closs["P_W"] if closs["P_W"] is not None else None,
             "windings": winds, "via": via, "checks": checks,
+            "currents_ok": currents_ok, "copper_lower_estimate": low,
             "J_limit_A_mm2": J_limit_A_mm2, "temp_C": temp_C,
             "f_sw_hz": f_sw_hz, "gap_mm": gap_mm}
 
@@ -8543,7 +9171,17 @@ def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
         lines.append("DC part on the DC resistance. AC part: %d harmonics to %.1f MHz on the 1-D "
                      "layer model, × 3-D factor %.2f."
                      % (wave["harmonics"], wave["f_top_hz"] / 1e6, acr_3d_factor))
-    lines.extend(wave["notes"])
+        # v7.10.1: what the sum holds, and what the current above it was billed
+        lines.append("The harmonics hold %.2f %% of the AC current squared. The rest is billed at "
+                     "the resistance of the top harmonics: %.4f W of the AC part."
+                     % (100 * wave["ac_resolved"], wave["P_rest_W"]))
+    if wave["mismatch"]:
+        lines.append("CURRENTS AND VOLT-SECONDS DO NOT AGREE. No pass is given on these inputs.")
+        lines.extend(wave["mismatch"])
+    lines.extend(n for n in wave["notes"] if not n.startswith("The harmonics up to "))
+    if res["copper_lower_estimate"]:
+        lines.append("Below %.0f %% inside the sum the copper loss is a LOWER ESTIMATE: resistance "
+                     "only rises above the top harmonic." % (100 * WAVEFORM_RESOLVED_MIN))
     lines.append("Parallel sheets share current equally. Net ampere-turns: DC %.3g, AC %.3g A·turn RMS."
                  % (res["net_dc_At"], res["net_ac_rms_At"]))
     if res["gap_fringe_excluded"]:
@@ -8556,9 +9194,10 @@ def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                      "through the copper.")
         lines.append("The 3-D factor entered (%.2f) has to stand for it." % acr_3d_factor)
     for n, w in res["windings"].items():
-        lines.append("%s   %.3f A RMS = %.3f DC + %.3f AC   %.4f + %.4f = %.4f W"
-                     % (n, w["I_rms"], abs(w["I_dc"]), w["I_ac_rms"], w["P_dc_W"],
-                        w["P_ac_W"], w["P_cu_W"]))
+        # v7.10.1: the DC part with its sign, secondaries against primaries
+        lines.append("%s   %.3f A RMS: DC %s, AC %.3f   %.4f + %.4f = %.4f W"
+                     % (n, w["I_rms"], ("%+.3f" % w["I_dc"]) if w["I_dc"] else "0.000",
+                        w["I_ac_rms"], w["P_dc_W"], w["P_ac_W"], w["P_cu_W"]))
         lines.append("     J avg %.1f / peak %.1f A/mm²  %s%s"
                      % (w["J_avg_A_mm2"], w["J_pk_A_mm2"], "PASS" if w["J_ok"] else "FAIL",
                         "" if w["via_ok"] is None else
@@ -9203,6 +9842,28 @@ def maxwell_group_names(plan: WindingPlan) -> dict:
     return out
 
 
+def maxwell_drive_phases(d: Derived, plan: WindingPlan, stack: Stackup):
+    """Circulation sense of each winding's terminal sheet in the Maxwell
+    builds, and the source phase that makes the balanced current drive
+    balanced (v7.10.1).
+
+    The sheet is a +X rectangle swung onto the winding's region axis, so
+    positive current runs counter-clockwise (+1) for an axis in the lower
+    half of the ring and clockwise (-1) for one in the upper half. The
+    first primary sets the reference; another primary gets 180 deg when
+    its sheet circulates the other way, a secondary when its sheet
+    circulates the same way. Returns (sense, phase_deg), both by name.
+    """
+    axes = assemble_stack3d(d, plan, stack)[2]["axes_deg"]
+    sense = {w.name: (-1 if np.sin(np.radians(axes[w.name])) >= 0 else 1) for w in plan.windings}
+    first = next(w for w in plan.windings if w.role == "primary")
+    phase = {}
+    for w in plan.windings:
+        wanted = sense[first.name] if w.role == "primary" else -sense[first.name]
+        phase[w.name] = 0 if sense[w.name] == wanted else 180
+    return sense, phase
+
+
 def maxwell_turns_vars(plan: WindingPlan) -> dict:
     """Local-variable name carrying each winding's turns in the AEDT
     design ("N_pri", "N_sec", "N_sec1", ...)."""
@@ -9304,6 +9965,17 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
     # concentrated in the plate-adjacent outer layers). With the
     # secondaries BOTH in the top half their tangents agree with each
     # other, so all groups stay at 0 deg.
+    #
+    # v7.10.1: that holds for the axes the toolkit chooses, primaries in
+    # the lower half and secondaries in the upper. An axis set by hand
+    # (Winding.axis_deg) can put a secondary in the primary's half, and
+    # two 0 deg drives then AID: +2 A·turn where the balanced set was
+    # meant. The phase of every current source is therefore taken from
+    # the circulation its own sheet stands for: 0 deg when that already
+    # opposes (secondary) or follows (primary) the first primary, 180 deg
+    # when it does not. On the toolkit's own axes every phase is 0 deg
+    # and the script text is unchanged.
+    sense, phase_deg = maxwell_drive_phases(d, plan, stack)
 
     # FREQUENCY-DEPENDENT CORE MATERIAL (recorded AEDT 2024.2 form).
     # The dataset carries the EFFECTIVE permeability mu_e(f), not the raw
@@ -9438,6 +10110,39 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
                       '"%gkg_per_m3", "core_loss_equiv_cut_depth:=", '
                       '"0.001meter"])' % (cm, xx, yy, dens))
             L4.append("# Power Ferrite loss uses this coefficient set across the sweep.")
+            # v7.10.1: the set belongs to one frequency band of the material. Sweep points
+            # outside that band are named, with what the set gives there against what the
+            # material's own law for that frequency gives.
+            band_hz = fit.get("band_Hz")
+            points = np.arange(sweep_start_hz, sweep_stop_hz + 0.5 * sweep_step_hz, sweep_step_hz)
+            if band_hz:
+                outside = [f for f in points if not band_hz[0] <= f <= band_hz[1]]
+                bands = mat["core_loss"]["bands"]
+                span = (min(b_["f_min_Hz"] for b_ in bands), max(b_["f_max_Hz"] for b_ in bands))
+                other = [f for f in outside if span[0] <= f <= span[1]]
+                beyond = [f for f in outside if f not in other]
+
+                def khz(values):
+                    return (", ".join("%.0f" % (f / 1e3) for f in values[:8])
+                            + (", ..." if len(values) > 8 else "") + " kHz")
+                if outside:
+                    L4.append("# It is the material's %.0f-%.0f kHz band, so core loss from this sweep is VALID"
+                              % (band_hz[0] / 1e3, band_hz[1] / 1e3))
+                    L4.append("# INSIDE THAT BAND ONLY: %d of the %d sweep points lie outside it."
+                              % (len(outside), len(points)))
+                if other:
+                    far = max(other, key=lambda f: abs(np.log(f / f_hz)))
+                    here = cm * far ** xx * 0.05 ** yy / 1e3
+                    there = ferroxcube_Pv_kW_m3(mat["core_loss"], far, 50.0, temp_C)["Pv_kW_m3"]
+                    L4.append("#   in another band of the material: %s." % khz(other))
+                    L4.append("#   At %.0f kHz and 50 mT this set gives %.3f kW/m3; the material's own law"
+                              % (far / 1e3, here))
+                    L4.append("#   for that frequency gives %.3f." % there)
+                if beyond:
+                    L4.append("#   beyond the range the material is tabulated in (%.0f-%.0f kHz): %s."
+                              % (span[0] / 1e3, span[1] / 1e3, khz(beyond)))
+                if outside:
+                    L4.append("# For core loss at one of those points, export again with the solve frequency there.")
         L4.append("")
         i_am = src.index('oDefinitionManager.AddMaterial(["NAME:FERRITE_')
         i_ae = src.index("\n", src.index('"conductivity:="', i_am)) + 1
@@ -9457,8 +10162,8 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
         a('oModule.AssignWindingGroup(["NAME:%s", "Type:=", "Current", '
           '"IsSolid:=", True, "Current:=", "%gA", "Resistance:=", "0ohm", '
           '"Inductance:=", "0nH", "Voltage:=", "0mV", '
-          '"ParallelBranchesNum:=", "1", "Phase:=", "0deg"])'
-          % (grp[primary.name], I_primary_A))
+          '"ParallelBranchesNum:=", "1", "Phase:=", "%ddeg"])'
+          % (grp[primary.name], I_primary_A, phase_deg[primary.name]))
     a("# turns as local variables: the secondary currents stay")
     a("# parametric, so ampere-turn balance survives a turns edit")
     props = []
@@ -9488,11 +10193,19 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
         a('oModule.AssignWindingGroup(["NAME:%s", "Type:=", "Current", '
           '"IsSolid:=", True, "Current:=", "%gA*%s/%s", '
           '"Resistance:=", "0ohm", "Inductance:=", "0nH", "Voltage:=", '
-          '"0mV", "ParallelBranchesNum:=", "1", "Phase:=", "0deg"])'
-          % (grp[w_.name], I_primary_A, np_expr, sect))
-    if secs:
+          '"0mV", "ParallelBranchesNum:=", "1", "Phase:=", "%ddeg"])'
+          % (grp[w_.name], I_primary_A, np_expr, sect, phase_deg[w_.name]))
+    if secs and not any(phase_deg.values()):
         a("# Opposite primary/secondary terminal orientations give cancellation")
         a("# for the equal-phase, ampere-turn balanced current-drive vector.")
+    elif secs:
+        # v7.10.1: an axis set by hand has put two opposing windings in one half
+        a("# Terminal sheets in the same half of the ring stand for the same")
+        a("# circulation, so the sources that must oppose are set 180 deg apart:")
+        a("# " + ",  ".join("%s %s at %d deg" % (w_.name, "counter-clockwise" if sense[w_.name] > 0
+                                                 else "clockwise", phase_deg[w_.name]) for w_ in ws) + ".")
+        a("# Net ampere-turns of this drive: 0. Check one winding driven alone")
+        a("# (a basis excitation) against the matrix signs before comparing loss.")
     for w_ in ws:
         a('oModule.DeleteBoundaries(["Cur_%s"])' % w_.name)
     for w_ in ws:
@@ -9683,31 +10396,50 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
             # v6.3 lumped form (all leakage in series) when we collapse
             # it - which is what the single-output branch below does, so
             # the validated 2-winding numbers are unchanged.
-            lstar = cpE["star"]["l_H"]
             single = (len(secs) == 1)
-            l_p = cpE["L_lk_H"] if single else lstar[wp.name]
-            ZmE = 1j * wE * cpE["L_p_H"]
-            Zbr, R_loadE = {}, {}
-            for w_ in secs:
-                n_i = wp.turns / w_.turns
-                R_loadE[w_.name] = (V_in_V * (w_.turns / wp.turns)
-                                    / _load_of(I_load_A, w_.name))
-                l_s = 0.0 if single else lstar[w_.name]
-                Zbr[w_.name] = n_i ** 2 * (1j * wE * l_s + rw[w_.name]
-                                           + R_loadE[w_.name])
-            ZrefE = 1.0 / sum(1.0 / Zbr[n_] for n_ in Zbr)
-            ZparE = ZmE * ZrefE / (ZmE + ZrefE)
-            IpE = V_in_V / (rw[wp.name] + 1j * wE * l_p + ZparE)
-            VparE = IpE * ZparE
-            IsE = {w_.name: (VparE / Zbr[w_.name]) * (wp.turns / w_.turns)
-                   for w_ in secs}
+            R_loadE = {w_.name: (V_in_V * (w_.turns / wp.turns) / _load_of(I_load_A, w_.name))
+                       for w_ in secs}
+
+            def solved(cp):
+                """(I_primary, {secondary: I}, I_mag) of the loaded circuit on cp."""
+                if cp["leakage_form"] == "matrix":
+                    # v7.10.1: three windings on the window-energy matrix (the star is
+                    # not passive there): the ports solved together
+                    order = [w_.name for w_ in ws]
+                    Z = 1j * wE * np.array(cp["L_H"], dtype=float) + np.diag(
+                        [rw[n_] + R_loadE.get(n_, 0.0) for n_ in order])
+                    drive_v = np.zeros(len(order), dtype=complex)
+                    drive_v[order.index(wp.name)] = V_in_V
+                    flow = dict(zip(order, np.linalg.solve(Z, drive_v)))
+                    net = sum(w_.turns * flow[w_.name] for w_ in ws)
+                    return (flow[wp.name], {w_.name: -flow[w_.name] for w_ in secs},
+                            net / wp.turns)
+                lstar = cp["star"]["l_H"]
+                l_p = cp["L_lk_H"] if single else lstar[wp.name]
+                Zm = 1j * wE * cp["L_p_H"]
+                Zbr = {}
+                for w_ in secs:
+                    n_i = wp.turns / w_.turns
+                    l_s = 0.0 if single else lstar[w_.name]
+                    Zbr[w_.name] = n_i ** 2 * (1j * wE * l_s + rw[w_.name]
+                                               + R_loadE[w_.name])
+                Zref = 1.0 / sum(1.0 / Zbr[n_] for n_ in Zbr)
+                Zpar = Zm * Zref / (Zm + Zref)
+                Ip = V_in_V / (rw[wp.name] + 1j * wE * l_p + Zpar)
+                Vpar = Ip * Zpar
+                return (Ip, {w_.name: (Vpar / Zbr[w_.name]) * (wp.turns / w_.turns)
+                             for w_ in secs}, Ip * Zpar / Zm)
+
+            IpE, IsE, ImagE = solved(cpE)
             w("# VOLTAGE DRIVE: V_in = %g V pk" % V_in_V)
             for w_ in secs:
                 w("#   %s: I_load = %g A pk -> R_load = %.3f ohm"
                   % (w_.name, _load_of(I_load_A, w_.name),
                      R_loadE[w_.name]))
             w("# Currents are SOLVED. Predicted from the %s circuit model"
-              % ("T-model (star leakage legs)" if not single
+              % ("inductance matrix (window-energy leakage)"
+                 if cpE["leakage_form"] == "matrix" else
+                 "T-model (star leakage legs)" if not single
                  else "lumped-leakage"))
             w("# with ER23-based 3D estimate (%.3fx over Dowell):"
               % f3d)
@@ -9721,7 +10453,22 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
             w("#   sum(Ns*Is)/(Np*Ip) = %.4f - the shortfall IS the"
               % abs(at_sum / (wp.turns * IpE)))
             w("#   magnetizing mismatch (I_mag ~ %.3f A pk)"
-              % abs(IpE * ZparE / ZmE))
+              % abs(ImagE))
+            # v7.10.1: which inductance the prediction rests on. This model is built with
+            # the core faces touching; the catalog value of the mated set is lower on an
+            # ungapped set, and a circuit on it (the LTspice export, a bench) draws more
+            # magnetizing current. Both are stated, so neither is taken for the other.
+            A_cat = resolve_A_L_nH(mat, core or CoreDims(), gap_mm, t_adh_um)
+            A_built = resolve_A_L_nH(mat, core or CoreDims(), gap_mm, t_adh_um, mating="ideal")
+            if A_cat < A_built * (1 - 1e-9):
+                IpC = solved(coupling(d, plan, stack, A_L_nH=A_cat, gap_mm=0.0, core=core))[0]
+                w("# These currents rest on A_L = %.0f nH: the core faces touching, as this"
+                  % A_built)
+                w("# model is built. The catalog value of the mated set, %.0f nH, is what the"
+                  % A_cat)
+                w("# LTspice export and a bench see; on it I_%s ~ %.3f A pk. Compare the"
+                  % (wp.name, abs(IpC)))
+                w("# solve with the figures above and hardware with this one.")
             w("# EXPECT PerWindingSolidLoss (peak convention, already")
             w("# time-averaged - no further /2):")
             tot = 0.0
@@ -10411,6 +11158,7 @@ def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
     return {"form": form, "requested_form": leakage, "bench": bench,
             "capacitance": capacitance, "strays": caps["strays"],
             "negative_star": negative, "leakage_form": cp["leakage_form"],
+            "leakage_fallback": bool(cp.get("leakage_fallback")),
             "names": names, "kind": plan.kind,
             "A_L_nH": float(A_L_nH), "temp_C": float(temp_C),
             "gap_mm": float(gap_mm), "t_adh_um": float(t_adh_um),
@@ -10712,12 +11460,38 @@ def _ltspice_symbol(model: dict, name: str) -> str:
 
 
 _LT_BENCH_STOP_HZ = 100e6        # upper end of the test bench sweep
+# v7.10.1: a commented linear sweep around each predicted resonance. The decade sweep
+# steps over a peak that the DC resistances alone damp (2.3 % a step against a width
+# of a few parts per million); this one covers 0.05 % either side in 4001 points.
+_LT_LOCAL_SPAN = 5e-4
+_LT_LOCAL_POINTS = 4001
+
+
+def _ltspice_local_sweeps(expect: dict) -> list:
+    """[(f0, '.ac lin ...', what)] for the resonances inside the bench sweep."""
+    out = []
+    for key, what in (("f_res_Hz", "the other windings floating"),
+                      ("f_res_grounded_Hz", "RGND = 1u")):
+        f0 = expect.get(key)
+        if f0 and f0 <= _LT_BENCH_STOP_HZ and all(abs(f0 / g - 1.0) > 1e-6 for g, _, _ in out):
+            out.append((f0, ".ac lin %d %s %s" % (_LT_LOCAL_POINTS,
+                                                  ltspice_number(f0 * (1 - _LT_LOCAL_SPAN), 8),
+                                                  ltspice_number(f0 * (1 + _LT_LOCAL_SPAN), 8)), what))
+    return out
 
 
 def _ltspice_charges(expect: dict) -> dict:
     """'163.376 pC' for each listed winding: the charge pushed into it per
     volt across the first, as a magnitude."""
     return {n: _ltspice_quantity(abs(q), "C") for n, q in expect["Q_grounded_C"].items()}
+
+
+def _ltspice_charge_text(q: float) -> str:
+    """v7.10.1: 'magnitude 129.312 pC (the charge itself is negative)'. The
+    bench expression divides a current magnitude by 2 pi f, so it reads the
+    size of the charge; the sign is the model's, stated beside it."""
+    return "magnitude %s (the charge itself is %s)" % (
+        _ltspice_quantity(abs(q), "C"), "negative" if q < 0 else "positive")
 
 
 def _ltspice_two_leakage_levels(expect: dict) -> bool:
@@ -10783,8 +11557,12 @@ def _ltspice_bench(model: dict, name: str) -> _LtSheet:
                       + ((".step param RLOAD list 1G 1u", ".param RGND=1G") if others else ())):
         sheet.text(x_text, y, directive, 2, directive=True)
         y += 32
-    y += 16
     expect = model["bench"]
+    local = _ltspice_local_sweeps(expect)
+    for _f0, line, _what in local:                # comments: one analysis runs at a time
+        sheet.text(x_text, y, line, 2)
+        y += 32
+    y += 16
     ohm = lambda key: _ltspice_quantity(expect[key], "ohm")
     henry = lambda key: _ltspice_quantity(expect[key], "H")
     notes = ["Run it, then plot  -V(%s_in)/I(V1) : the impedance seen at %s. Set the left axis to "
@@ -10825,17 +11603,27 @@ def _ltspice_bench(model: dict, name: str) -> _LtSheet:
         if "Q_grounded_C" in expect:
             pushed = _ltspice_charges(expect)
             band = tuple(_ltspice_frequency(f) for f in expect["Q_band_Hz"])
+            signed = expect["Q_grounded_C"]
             if len(pushed) == 1:
-                (n, q), = pushed.items()
+                (n, q), = signed.items()
                 notes += ["Then  I(Rgnd_%s)/(2*pi*freq)  on the RLOAD = 1G trace reads the charge pushed "
                           "into %s per volt across %s: %s, between %s and %s."
-                          % (n, n, driven, q, band[0], band[1])]
+                          % (n, n, driven, _ltspice_charge_text(q), band[0], band[1])]
             else:
                 notes += ["Then  I(Rgnd_<winding>)/(2*pi*freq)  on the RLOAD = 1G trace reads the charge "
                           "pushed into that winding per volt across %s (%s), between %s and %s."
-                          % (driven, ", ".join("%s %s" % kv for kv in pushed.items()), band[0], band[1])]
+                          % (driven, ", ".join("%s %s" % (n, _ltspice_charge_text(q))
+                                               for n, q in signed.items()), band[0], band[1])]
     elif "f_res_Hz" in expect:
         notes += ["Resonance: %s." % about("f_res_Hz")]
+    if local:
+        # v7.10.1: what the decade sweep shows at a resonance, and how to resolve it
+        notes += ["A resonance of this model is damped by its DC resistances alone, so the peak is far "
+                  "higher and narrower than the part's. 100 points per decade step over it: the height "
+                  "this sweep shows there is a lower bound.",
+                  "To resolve a peak, make a commented  .ac lin  line the analysis in place of  .ac dec  "
+                  "(right-click each: SPICE directive, Comment): " + "; ".join(
+                      "%s with %s" % (_ltspice_frequency(f0), what) for f0, _line, what in local) + "."]
     for ln in notes:
         sheet.text(x_text, y, ln, 1)
         y += 24
@@ -10924,10 +11712,20 @@ def export_ltspice(folder: str, d: Derived, plan: WindingPlan, stack: Stackup,
             rules.append("Separate leakage inductors were asked for, but the leakage star of this "
                          "stack has a negative leg (%s), so the K factors are used instead."
                          % ", ".join(model["negative_star"]))
+        elif model.get("leakage_fallback") and model["requested_form"] == "inductors":
+            # v7.10.1: three windings whose star is not passive at this inductance
+            rules.append("Separate leakage inductors were asked for, but the leakage star of this "
+                         "stack is not passive at this inductance (some currents would store "
+                         "negative energy), so the window-field energy matrix is used and the K "
+                         "factors carry it.")
         elif model.get("leakage_form") == "matrix" and model["requested_form"] == "inductors":
             rules.append("Separate leakage inductors were asked for, but %d windings have more "
                          "pair leakages than one inductor per winding can hold, so the K "
                          "factors are used instead." % len(model["names"]))
+        if model.get("leakage_fallback") and model["requested_form"] != "inductors":
+            rules.append("The leakage star of this stack is not passive at this inductance, so the "
+                         "K factors come from the window-field energy matrix. The pair leakages "
+                         "are the same.")
     if network and model["pairs"]:
         rules.append("The capacitors are one network: C_<winding> across each winding and, %s, "
                      "C_<a>i_<b>i, C_<a>i_<b>o, C_<a>o_<b>i and "
@@ -11021,11 +11819,21 @@ def export_ltspice(folder: str, d: Derived, plan: WindingPlan, stack: Stackup,
                          else "the same with RGND = 1u", about("f_res_grounded_Hz"),
                          fmt(expect["C_grounded_F"], "F")))
     if "Q_grounded_C" in expect:
-        for n, q in _ltspice_charges(expect).items():
+        for n, q in expect["Q_grounded_C"].items():
             readme.append("  %-34s %s, read as I(Rgnd_%s)/(2*pi*freq) with RGND = 1u, others open, %s to %s"
-                          % ("charge into %s per volt on %s" % (n, first), q, n,
+                          % ("charge into %s per volt on %s" % (n, first), _ltspice_charge_text(q), n,
                              _ltspice_frequency(expect["Q_band_Hz"][0]),
                              _ltspice_frequency(expect["Q_band_Hz"][1])))
+    local = _ltspice_local_sweeps(expect)
+    if local:
+        # v7.10.1: the sweep that resolves a resonance, and what the decade sweep shows there
+        readme += wrapped([
+            "At a resonance the 100 points per decade of the bench step over the peak, which the DC "
+            "resistances alone damp: the height it shows there is a lower bound of the model's own "
+            "peak, and the part's peak is lower again (AC resistance, core and dielectric loss). To "
+            "resolve the model's peak, make the commented line in %s_tb.asc the analysis:" % name])
+        readme += ["  %-34s %s" % (line, "around %s, %s" % (_ltspice_frequency(f0), what))
+                   for f0, line, what in local]
     if several:
         readme += ["", "Capacitance seen from outside, as the Winding capacitance window reports it"]
         readme += ["  %-34s %s" % (w["name"] + ", other windings floating", fmt(w["C_self_F"], "F"))
@@ -11068,12 +11876,31 @@ def export_ltspice(folder: str, d: Derived, plan: WindingPlan, stack: Stackup,
     if os.path.exists(folder) and not os.path.isdir(folder):
         raise ValueError("LTspice export: '%s' exists and is not a folder" % folder)
     os.makedirs(folder, exist_ok=True)
-    written = []
-    for fname, text in files.items():
-        path = os.path.join(folder, fname)
-        with open(path, "w", encoding="ascii", newline="") as fh:
-            fh.write(text)
-        written.append(path)
+    # v7.10.1: all five files are written beside their targets first and put in place
+    # only when every one of them is ready, so a file that cannot be written (a folder
+    # of that name, a read-only file, a character outside ASCII) leaves an earlier
+    # export whole instead of half replaced.
+    staged, written = [], []
+    try:
+        for fname, text in files.items():
+            path = os.path.join(folder, fname)
+            if os.path.isdir(path):
+                raise ValueError("LTspice export: '%s' is a folder, so %s cannot be written. "
+                                 "No file was changed." % (path, fname))
+            if os.path.exists(path) and not os.access(path, os.W_OK):
+                raise ValueError("LTspice export: '%s' cannot be replaced (read-only). "
+                                 "No file was changed." % path)
+            part = path + ".part"
+            with open(part, "w", encoding="ascii", newline="") as fh:
+                fh.write(text)
+            staged.append((part, path))
+        for part, path in staged:
+            os.replace(part, path)
+            written.append(path)
+    finally:
+        for part, _path in staged:
+            if os.path.exists(part):
+                os.remove(part)
     return {"folder": folder, "name": name, "files": written, "model": model}
 
 
@@ -11169,6 +11996,9 @@ def main():
     print(f"  MMC core to cut-out: {d.core_fit_clearance_mm:.4f} mm at the {d.core_fit_at}, "
           f"target {d.core_fit_target_mm:.4f} mm "
           f"({'meets target' if d.core_fit_ok else 'below target'})")
+    if d.core_fit_routed_mm is not None:
+        print(f"  As routed, cutter of the corner radius R{d.slot_radius_mm:.2f}: "
+              f"{d.core_fit_routed_mm:.4f} mm at the {d.core_fit_routed_at}")
     print(f"  PCB cutout : bd={d.bd_pcb}  din={d.din_pcb}  "
           f"dout={d.dout_pcb}  a={d.a_pcb}  c={d.c_pcb}")
     print(f"  Winding    : r_in_win={d.r_in_win}  r_out_win={d.r_out_win}  "
