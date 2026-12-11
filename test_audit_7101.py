@@ -1265,9 +1265,22 @@ class KicadRuleTests(_ExportBench):
         pm.export_kicad(str(board), self.wide, plan, stack)
         text = board.read_text(encoding="utf-8")
         hole = float(re.search(r"\(gr_circle \(center 0 0\) \(end ([0-9.]+) 0\)", text).group(1))
-        nearest = min(math.hypot(float(x), float(y))
-                      for zone in re.findall(r"\(polygon \(pts ([^\n]+)\)\)", text)
-                      for x, y in re.findall(r"\(xy (-?[0-9.]+) (-?[0-9.]+)\)", zone))
+        # Each zone has two long circular edges concentric with the hole.
+        # Identify them from their three recorded points, including rotated
+        # zones, and measure the radius of the inner one on every layer.
+        radii = []
+        zones = re.findall(r"\(polygon \(pts ([^\n]+)\)\)", text)
+        self.assertEqual(len(zones), sum(layer != "-" for layer in stack.layer_windings))
+        for zone in zones:
+            concentric = []
+            for arc in re.findall(r"\(arc (\(start [^)]*\) \(mid [^)]*\) \(end [^)]*\))\)", zone):
+                lengths = [math.hypot(float(x), float(y)) for x, y in
+                           re.findall(r"\((?:start|mid|end) (-?[0-9.]+) (-?[0-9.]+)\)", arc)]
+                if max(lengths) - min(lengths) < 2e-6:
+                    concentric.append(sum(lengths) / len(lengths))
+            self.assertEqual(len(concentric), 2)
+            radii.append(min(concentric))
+        nearest = min(radii)
         rules = pm.kicad_design_rules(self.wide, plan, stack)
         self.assertAlmostEqual(nearest - hole, rules["distances_mm"]["winding copper to the centre hole"],
                                delta=2e-3)

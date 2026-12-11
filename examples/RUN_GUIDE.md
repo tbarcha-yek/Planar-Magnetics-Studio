@@ -1,4 +1,4 @@
-# Three rehearsal designs for Planar Magnetics Studio 7.10.1
+# Three rehearsal designs for Planar Magnetics Studio 7.11.1
 
 These are provisional teaching examples. All three use the same ER23/3.6/13 core set so a change in center-post gap or winding turns has a visible effect on inductance. Voltages, currents, gaps and targets are illustrative assumptions for the presentation.
 

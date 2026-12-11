@@ -12,6 +12,10 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.11.1 The KiCad test board continues each winding terminal straight
+        to its external plated hole.
+  v7.11.0 Winding artwork uses circular arcs and straight lines. The
+        KiCad test board uses one external terminal hole per winding end.
   v7.10.1 Corrections from the independent audit of v7.10.0 (toolkit
         header). Read Q3D layer matrix asks whether the core is left
         floating or is part of the reference, and whether the reference
@@ -177,8 +181,7 @@ header, which is the authoritative record):
         left panel widened into the unused gap before the drawing.
         Final-screen button bar rebuilt as a uniform 7x2 grid (all
         buttons equal width); the Allegro export button is removed from
-        the GUI while export_allegro_file() and the toolkit backend
-        remain callable. Coil-drawing callouts uncrossed (see toolkit
+        the GUI. Coil-drawing callouts uncrossed (see toolkit
         header).
   v6.5  Two secondaries. Winding-count spinboxes now bound by the
         toolkit's MAX_PRIMARIES / MAX_SECONDARIES rather than a local
@@ -201,8 +204,6 @@ Run:  python planar_magnetics_studio.py
 ================================================================================
 """
 
-__version__ = "7.10.1"
-
 import json
 import math
 import tempfile
@@ -217,7 +218,7 @@ from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
 import planar_magnetics_visuals as visuals
 from planar_magnetics_dialogs import AnalysisWindow, StudioFigureCanvas, ask_export
 
-from planar_magnetics_toolkit import (CoreDims, Margins, Winding, validate_center_gap,
+from planar_magnetics_toolkit import (__version__, CoreDims, Margins, Winding, validate_center_gap,
                                         WindingPlan, Stackup, CU_WEIGHTS_UM,
                                         winding_colors, derive, build_outline,
                                         render_axes, render_stack_axes,
@@ -230,7 +231,6 @@ from planar_magnetics_toolkit import (CoreDims, Margins, Winding, validate_cente
                                         render_coupling_fig, render_op_fig,
                                         export_dxf, export_kicad, kicad_design_rules,
                                         export_kicad_testboard, kicad_stack_note,
-                                        export_allegro_skill,
                                         export_maxwell_script,
                                         export_q3d_script,
                                         export_maxwell_eddy_script,
@@ -2436,7 +2436,6 @@ class CoilApp(tk.Tk):
              ("temp", "Solution temperature (C)",
               "%g" % self.default_temp_C, None),
              ("margin", "PCB margin beyond cutout (mm)", "1.5", None),
-             ("dec", "Outline sampling step (1–8)", "4", None),
              ("inc", "Include core", "yes", ["yes", "no"]),
              ("sigma", "Core conductivity (S/m, 0 = insulating)", "0",
               None),
@@ -2452,9 +2451,9 @@ class CoilApp(tk.Tk):
         by_layer = prm["nets"] == Q3D_NETS[1]
         try:
             f_khz = float(prm["f"]); margin = float(prm["margin"])
-            dec = int(prm["dec"]); sigma = float(prm["sigma"])
+            sigma = float(prm["sigma"])
             tC = float(prm["temp"])
-            if f_khz <= 0 or margin < 0 or not 1 <= dec <= 8 or sigma < 0:
+            if f_khz <= 0 or margin < 0 or sigma < 0:
                 raise ValueError("parameter out of range")
             if not -75 <= tC <= 250:
                 raise ValueError("solution temperature out of range")
@@ -2469,7 +2468,7 @@ class CoilApp(tk.Tk):
         core, _, d, _ = self.coil_state
         try:
             export_q3d_script(path, d, self.winding_plan, self.stackup,
-                              pcb_margin=margin, decimate=dec,
+                              pcb_margin=margin,
                               core=core, gap_mm=self.gap_mm,
                               adaptive_freq_hz=f_khz * 1e3,
                               include_core=(prm["inc"] == "yes"),
@@ -2510,26 +2509,6 @@ class CoilApp(tk.Tk):
             "dielectric properties in AEDT for a winding-to-core capacitance study.",
             parent=self)
 
-    def export_allegro_file(self):
-        path = filedialog.asksaveasfilename(
-            defaultextension=".il",
-            filetypes=[("Allegro SKILL script", "*.il")], parent=self)
-        if not path:
-            return
-        _, _, d, _ = self.coil_state
-        try:
-            export_allegro_skill(path, d, self.winding_plan, self.stackup)
-            messagebox.showinfo(
-                "Allegro export",
-                "SKILL build script written. Allegro's .brd is binary -\n"
-                "this script builds the board NATIVELY inside Allegro\n"
-                "(setup steps are in the file header: cross-section,\n"
-                "PMVIA padstack, then load() to build once).\n"
-                "Verify boundaries and assign winding nets in Allegro.",
-                parent=self)
-        except Exception as e:
-            messagebox.showerror("Allegro export", str(e), parent=self)
-
     def export_kicad_test_file(self):
         path = filedialog.asksaveasfilename(
             defaultextension=".kicad_pcb",
@@ -2543,9 +2522,9 @@ class CoilApp(tk.Tk):
                                    self.stackup)
             messagebox.showinfo(
                 "KiCad test-board export",
-                "Characterization board written with a labeled probe pad at each "
-                "winding terminal. The 1.5 mm finished holes and 2.3 mm pads "
-                "connect to the outer winding artwork.\n\n"
+                "Test board written. Each terminal arm continues straight on its winding layers "
+                "to a numbered 2.3 mm land with a 1.5 mm finished hole. "
+                "A dot identifies each winding start.\n\n"
                 + self._kicad_rule_note(d, had_project, pcb_margin=3.0, test_points=True)
                 + kicad_stack_note(len(self.stackup.layer_windings)),
                 parent=self)
@@ -2564,8 +2543,8 @@ class CoilApp(tk.Tk):
             export_kicad(path, d, self.winding_plan, self.stackup)
             messagebox.showinfo(
                 "KiCad export",
-                "Board written in KiCad v8 format. Winding polygons carry their "
-                "winding net, and plated barrels are through vias. "
+                "Board written in KiCad v8 format. Each winding has numbered "
+                "IN and OUT terminal pads. Vias join the intermediate turns. "
                 "Refill the zones and review DRC before plotting.\n\n"
                 + self._kicad_rule_note(d, had_project)
                 + kicad_stack_note(len(self.stackup.layer_windings)),
@@ -2606,16 +2585,15 @@ class CoilApp(tk.Tk):
     def export_maxwell_file(self):
         prm = self._param_dialog(
             "Maxwell magnetostatic export - parameters",
-            [("margin", "PCB margin beyond cutout (mm)", "1.5", None),
-             ("dec", "Outline sampling step (1–8)", "4", None)],
+            [("margin", "PCB margin beyond cutout (mm)", "1.5", None)],
             note="gap %.3f mm, adhesive %g um and PCB placement come "
                  "from the earlier screens."
                  % (self.gap_mm, self.t_adh_um))
         if not prm:
             return
         try:
-            margin = float(prm["margin"]); dec = int(prm["dec"])
-            if margin < 0 or not 1 <= dec <= 8:
+            margin = float(prm["margin"])
+            if margin < 0:
                 raise ValueError("parameter out of range")
         except ValueError as exc:
             messagebox.showerror("Maxwell export", str(exc)); return
@@ -2628,7 +2606,7 @@ class CoilApp(tk.Tk):
         core, _, d, _ = self.coil_state
         try:
             export_maxwell_script(path, d, self.winding_plan, self.stackup,
-                                  pcb_margin=margin, decimate=dec,
+                                  pcb_margin=margin,
                                   core=core, gap_mm=self.gap_mm,
                                   mat=self._current_mat(),
                                   t_adh_um=self.t_adh_um,

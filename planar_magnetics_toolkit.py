@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.10.1  (__version__ below)
+TOOLKIT VERSION v7.11.1  (__version__ below)
+  v7.11.1 The KiCad test board lengthens each terminal arm along its own
+        sides and centers the external plated hole on its new rounded end.
+  v7.11.0 Native winding arcs for KiCad, DXF and Ansys. The KiCad test
+        board brings each winding end to one numbered external plated hole.
+        Its terminal sheets connect directly to this hole. Intermediate
+        turns retain their plated links. The Allegro exporter is retired.
   v7.10.1 CORRECTIONS FROM THE INDEPENDENT ENGINEERING AUDIT OF v7.10.0.
         No new analysis. Every item started from a fixture of the audit,
         and each fixture is now a test (test_audit_7101.py).
@@ -945,7 +951,7 @@ Construction steps (mirrors the Mathcad procedure):
        - convex rounds where the slit walls meet the r_in_win circle
 
 All boolean operations are resolved analytically (exact line/circle tangency),
-so the output is a single closed polygon with no numerical booleans required.
+so the winding boundary is one closed contour of tangent lines and circular arcs.
 
 Units: mm. Coordinate origin = core center-leg axis. Slit points +y.
 
@@ -956,7 +962,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.10.1"
+__version__ = "7.11.1"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -1299,74 +1305,124 @@ def _arc(cx, cy, r, a0, a1, n=180):
             for t in np.linspace(a0, a1, n)]
 
 
-def build_outline(d: Derived) -> np.ndarray:
-    """Trace the closed boundary of the finished winding, counter-slit first.
+def _winding_primitives(d: Derived, tab_extensions=(0., 0.)) -> list:
+    """Canonical copper contour. Arc angles are signed start/end radians."""
+    slit, tab = d.half_slit, d.x_tab
+    cap, fo, ri = d.r_cap, d.r_fo, d.r_ri
+    inner, outer = d.r_in_win, d.r_out_win
+    cap_x, cap_y = slit + cap, d.y_tab_top - cap
+    extensions = np.asarray(tab_extensions, dtype=float)
+    if extensions.shape != (2,) or not np.isfinite(extensions).all() or np.any(extensions < 0):
+        raise ValueError("Right and left tab extensions must be two finite, nonnegative lengths in mm.")
+    right_y, left_y = cap_y + extensions
 
-    Tangency solutions (right half; left half is the x-mirror):
+    # The fillet centers lie one radius from their straight walls. Their
+    # radial projections onto the winding circles are the other tangencies.
+    ox = tab + fo
+    oy = np.sqrt((outer + fo)**2 - ox**2)
+    outer_x, outer_y = ox * outer / (outer + fo), oy * outer / (outer + fo)
+    th = np.arctan2(outer_y, outer_x)
+    outer_right = np.arctan2(outer_y - oy, outer_x - ox) + 2 * np.pi
+    outer_left = np.arctan2(outer_y - oy, ox - outer_x)
 
-    Semicircular cap        center (half_slit + r_cap, y_tab_top - r_cap)
-    Outer concave fillet    tangent to line x = x_tab and to circle r_out_win:
-                            center x = x_tab + r_fo
-                            center y = sqrt((r_out_win + r_fo)^2 - center_x^2)
-    Inner convex round      tangent to line x = half_slit and circle r_in_win:
-                            center x = half_slit + r_ri
-                            center y = sqrt((r_in_win + r_ri)^2 - center_x^2)
+    ix = slit + ri
+    iy = np.sqrt((inner + ri)**2 - ix**2)
+    inner_x, inner_y = ix * inner / (inner + ri), iy * inner / (inner + ri)
+    phi_left = np.arctan2(inner_y, -inner_x)
+    phi_right = np.arctan2(inner_y, inner_x) + 2 * np.pi
+    inner_left = np.arctan2(inner_y - iy, ix - inner_x)
+    inner_right = np.arctan2(inner_y - iy, inner_x - ix) + 2 * np.pi
+
+    # Start at the right cap. The concentric arcs traverse the long way
+    # around the bore in opposite directions.
+    return [
+        ("arc", (cap_x, right_y), cap, np.pi, 0.),
+        ("line", (tab, right_y), (tab, oy)),
+        ("arc", (ox, oy), fo, np.pi, outer_right),
+        ("arc", (0., 0.), outer, th, (np.pi - th) - 2 * np.pi),
+        ("arc", (-ox, oy), fo, outer_left, 0.),
+        ("line", (-tab, oy), (-tab, left_y)),
+        ("arc", (-cap_x, left_y), cap, np.pi, 0.),
+        ("line", (-slit, left_y), (-slit, iy)),
+        ("arc", (-ix, iy), ri, 0., inner_left),
+        ("arc", (0., 0.), inner, phi_left, phi_right),
+        ("arc", (ix, iy), ri, inner_right, np.pi),
+        ("line", (slit, iy), (slit, right_y)),
+    ]
+
+
+def winding_segments(d: Derived, rot_deg: float = 0.0, *, tab_extensions=(0., 0.)) -> list:
+    """Closed copper boundary as ('line', start, end) or ('arc', start, mid, end).
+
+    Angles rotate counterclockwise in the model XY plane. Midpoints select
+    the intended sweep, including the two major arcs. A zero corner radius
+    gives a sharp join. Optional right and left tab extensions lengthen the straight
+    walls in local +Y and move their semicircular caps by the same distance.
     """
-    c, xt, yt = d.half_slit, d.x_tab, d.y_tab_top
-    Rin, Rout = d.r_in_win, d.r_out_win
-    r_cap, r_fo, r_ri = d.r_cap, d.r_fo, d.r_ri
+    if not np.isfinite(rot_deg):
+        raise ValueError("Winding rotation must be finite.")
+    starts, midpoints = [], {}
+    for kind, *data in _winding_primitives(d, tab_extensions):
+        if kind == "line":
+            start, end = data
+            if start != end:
+                starts.append(start)
+        else:
+            center, radius, a0, a1 = data
+            if radius > 0 and a0 != a1:
+                midpoints[len(starts)] = _circle_point(center, radius, (a0 + a1) / 2)
+                starts.append(_circle_point(center, radius, a0))
+    starts = list(map(tuple, _rot2d(np.asarray(starts), rot_deg)))
+    rotated_mids = _rot2d(np.asarray(list(midpoints.values())), rot_deg)
+    mids = dict(zip(midpoints, map(tuple, rotated_mids)))
+    # Reuse the following start rather than independently rounding a tangent endpoint.
+    segments = []
+    for i, start in enumerate(starts):
+        end = starts[(i + 1) % len(starts)]
+        segments.append(("arc", start, mids[i], end) if i in mids else ("line", start, end))
+    return segments
 
-    # --- cap ---
-    cap_cx, cap_cy = c + r_cap, yt - r_cap
 
-    # --- outer fillet tangent points ---
-    fo_cx = xt + r_fo
-    fo_cy = np.sqrt((Rout + r_fo)**2 - fo_cx**2)
-    to_line = (xt, fo_cy)                                   # on tab edge
-    to_circ = (fo_cx * Rout / (Rout + r_fo),                # on outer circle
-               fo_cy * Rout / (Rout + r_fo))
+def _sample_winding(d: Derived, max_sagitta_mm: float, step: int = None,
+                    *, tab_extensions=(0., 0.)) -> np.ndarray:
+    if max_sagitta_mm is not None and (not np.isfinite(max_sagitta_mm) or max_sagitta_mm <= 0):
+        raise ValueError("Maximum chord deviation must be finite and positive.")
+    points = []
+    for kind, *data in _winding_primitives(d, tab_extensions):
+        if kind == "line":
+            start, end = data
+            if max_sagitta_mm is None:
+                points.append(end)             # original analysis-array convention
+            elif start != end:
+                points.append(start)
+            continue
+        center, radius, a0, a1 = data
+        count = 720 if center == (0., 0.) else 180
+        if max_sagitta_mm is None:
+            points.extend(_arc(*center, radius, a0, a1, n=count))
+        elif radius > 0 and a0 != a1:
+            # sagitta = 2 r sin²(delta/4). A major arc needs at least two
+            # chords, even when a very loose tolerance is requested.
+            delta = 4 * np.arcsin(np.sqrt(min(max_sagitta_mm / (2 * radius), 0.5)))
+            chords = max(1, int(np.ceil(abs(a1 - a0) / delta)))
+            if step is not None:
+                chords = max(chords, int(np.ceil((count - 1) / step)))
+            angles = np.linspace(a0, a1, chords, endpoint=False)
+            points.extend(np.column_stack((center[0] + radius * np.cos(angles),
+                                           center[1] + radius * np.sin(angles))))
+    if max_sagitta_mm is not None:
+        points.append(points[0])
+    return np.asarray(points)
 
-    # --- inner round tangent points ---
-    ri_cx = c + r_ri
-    ri_cy = np.sqrt((Rin + r_ri)**2 - ri_cx**2)
-    ti_line = (c, ri_cy)                                    # on slit wall
-    ti_circ = (ri_cx * Rin / (Rin + r_ri),                  # on inner circle
-               ri_cy * Rin / (Rin + r_ri))
 
-    pts = []
-    # 1) right cap, over the top: 180 deg -> 0 deg
-    pts += _arc(cap_cx, cap_cy, r_cap, np.pi, 0)
-    # 2) down right tab edge to fillet start
-    pts.append(to_line)
-    # 3) outer fillet (concave; center in the void): 180 deg -> tangent angle
-    a1 = np.arctan2(to_circ[1] - fo_cy, to_circ[0] - fo_cx) + 2 * np.pi
-    pts += _arc(fo_cx, fo_cy, r_fo, np.pi, a1)
-    # 4) outer circle, long way (right -> bottom -> left)
-    th1 = np.arctan2(to_circ[1], to_circ[0])
-    pts += _arc(0, 0, Rout, th1, (np.pi - th1) - 2 * np.pi, n=720)
-    # 5) left outer fillet (mirror), into left tab edge
-    a0 = np.arctan2(to_circ[1] - fo_cy, -(to_circ[0] - fo_cx))
-    pts += _arc(-fo_cx, fo_cy, r_fo, a0, 0)
-    # 6) up left tab edge, then left cap 180 deg -> 0 deg
-    pts.append((-xt, cap_cy))
-    pts += _arc(-cap_cx, cap_cy, r_cap, np.pi, 0)
-    # 7) down left slit wall to inner round
-    pts.append((-c, ri_cy))
-    # 8) left inner round (convex; removes a copper sliver)
-    aL = np.arctan2(ti_circ[1] - ri_cy, ri_cx - ti_circ[0])
-    pts += _arc(-ri_cx, ri_cy, r_ri, 0, aL)
-    # 9) inner circle, long way around the bottom
-    ph1 = np.arctan2(ti_circ[1], -ti_circ[0])
-    ph2 = np.arctan2(ti_circ[1],  ti_circ[0]) + 2 * np.pi
-    pts += _arc(0, 0, Rin, ph1, ph2, n=720)
-    # 10) right inner round back to the slit wall
-    aR = np.arctan2(ti_circ[1] - ri_cy, ti_circ[0] - ri_cx) + 2 * np.pi
-    pts += _arc(ri_cx, ri_cy, r_ri, aR, np.pi)
-    # 11) up right slit wall; closes into the cap start
-    pts.append((c, cap_cy))
+def build_outline(d: Derived, *, max_sagitta_mm: float = None) -> np.ndarray:
+    """Closed XY array sampled from the analytic boundary.
 
-    return np.array(pts)
-
+    The default preserves the point order and density used by the analysis.
+    A positive sagitta in mm bounds the arc-to-chord deviation for polygon
+    consumers and retains all tangent junctions.
+    """
+    return _sample_winding(d, max_sagitta_mm)
 
 
 # ------------------------------------------------------------------------------
@@ -3277,26 +3333,31 @@ def _core_fit(core, margins, frame, allow_negative=False):
             tuple(map(float, slot_points[i])))
 
 
-def _export_outline(d: Derived, decimate: int) -> np.ndarray:
+def _validate_outline_step(decimate: int) -> None:
     if not isinstance(decimate, (int, np.integer)) or decimate < 1:
         raise ValueError("Outline sampling step must be a positive integer")
-    outline = build_outline(d)
-    # Keep the principal segments even at the coarsest requested setting.
-    # Large strides otherwise turn a complete winding into one or two points.
-    return outline[::min(decimate, 8)]
+
+
+def _export_outline(d: Derived, decimate: int, *, max_sagitta_mm: float = 0.001,
+                    tab_extensions=(0., 0.)) -> np.ndarray:
+    """Polygon vertices with implicit closure, retaining joins and the sagitta bound."""
+    _validate_outline_step(decimate)
+    return _sample_winding(d, max_sagitta_mm, min(decimate, 8), tab_extensions=tab_extensions)[:-1]
 
 
 def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
                pcb_margin: float = 1.5, decimate: int = 2) -> str:
     """Write an AutoCAD-compatible R12 ASCII DXF of the full winding set.
 
-    DXF layers: one per copper layer ("L01_P1", ...), via drills and via
-    areas per winding ("VIA_<w>", "VIA_AREA_<w>"), and "PCB_OUTLINE"
-    (board edge, central hole, leg slots). Units: mm, plan view.
+    Each copper layer ("L01_P1", ...) has a closed polyline with native
+    circular arcs. Via circles use "VIA_<w>", "VIA_AREA_<w>" and "DRILL".
+    "PCB_OUTLINE" holds the board edge, central hole and leg slots. All
+    coordinates are in millimeters in plan view. The legacy decimate
+    parameter remains accepted and has no effect on the analytic curves.
     """
     placements, vias, meta = assemble_stack3d(d, plan, stack)
     g = pcb_geometry(d, meta, pcb_margin)
-    outline = _export_outline(d, decimate)
+    _validate_outline_step(decimate)  # compatibility option; circular copper arcs are exact
     Rv, rc = meta["via_ring_r"], meta["via_cyl_r"]
 
     aci = {}
@@ -3324,13 +3385,12 @@ def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
                     % (layer, x, y))
         f.write("0\nSEQEND\n")
 
-    def slot_polyline(f, side):
+    def curved_polyline(f, layer, segments):
         # R12 uses the signed bulge at a vertex for the following arc.
         # Its value is tan(sweep/4); the angle between the two chords
         # through any intermediate arc point is half the signed sweep.
-        layer = "PCB_OUTLINE"
         f.write("0\nPOLYLINE\n8\n%s\n66\n1\n70\n1\n" % layer)
-        for kind, start, *points in _slot_segments(g, side):
+        for kind, start, *points in segments:
             f.write("0\nVERTEX\n8\n%s\n10\n%.9f\n20\n%.9f\n30\n0.0\n"
                     % (layer, start[0], start[1]))
             if kind == "arc":
@@ -3359,8 +3419,8 @@ def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
         f.write("0\nENDTAB\n0\nENDSEC\n")
         f.write("0\nSECTION\n2\nENTITIES\n")
         for pl in sorted(placements, key=lambda q: q.layer):
-            xy = _rot2d(outline, pl.rot_deg)
-            pline(f, "L%02d_%s" % (pl.layer + 1, pl.winding), xy)
+            layer = "L%02d_%s" % (pl.layer + 1, pl.winding)
+            curved_polyline(f, layer, winding_segments(d, pl.rot_deg))
         for v in vias:
             cx = Rv * np.cos(np.radians(v.angle_deg))
             cy = Rv * np.sin(np.radians(v.angle_deg))
@@ -3384,175 +3444,8 @@ def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
               [(-h, -h), (h, -h), (h, h), (-h, h)])
         circle(f, "PCB_OUTLINE", 0.0, 0.0, g["hole_r"])
         for side in (+1, -1):
-            slot_polyline(f, side)
+            curved_polyline(f, "PCB_OUTLINE", _slot_segments(g, side))
         f.write("0\nENDSEC\n0\nEOF\n")
-    return path
-
-
-def export_allegro_skill(path: str, d: Derived, plan: WindingPlan,
-                         stack: Stackup, pcb_margin: float = 1.5,
-                         decimate: int = 2) -> str:
-    """Write an Allegro SKILL script (.il) that builds the board INSIDE
-    Cadence Allegro (tested target: Allegro X 24.1).
-
-    Allegro's .brd is a proprietary binary that cannot be written
-    directly; the native route is the same one this toolkit uses for
-    AEDT: emit a script, let the licensed tool build its own database.
-    The script creates the board outline + cutouts, one copper shape
-    per layer on the ETCH subclasses, and every plated barrel as a via
-    instance. Setup steps (once, ~3 minutes) are in the file header.
-    All geometry data is also embedded as plain SKILL lists at the top
-    of the file, so if any axl* signature differs in your release the
-    ground-truth coordinates survive untouched.
-    """
-    placements, vias, meta = assemble_stack3d(d, plan, stack)
-    g = pcb_geometry(d, meta, pcb_margin)
-    outline = _export_outline(d, decimate)
-    Rv = meta["via_ring_r"]
-    nl = len(stack.layer_windings)
-    lay_names = (["TOP"] + ["L%d" % i for i in range(2, nl)] + ["BOTTOM"])
-    drill = d.via_drill_mm if d.via_drill_mm is not None else \
-        2 * meta["via_cyl_r"]
-    if d.via_drill_mm is None:
-        raise ValueError("Enter a physical via drill diameter for PCB artwork. The solid-column model has no drill size.")
-    pad = drill + 0.35
-
-    L = []
-    a = L.append
-    a("; " + "=" * 68)
-    a("; PLANAR MAGNETICS - ALLEGRO SKILL BUILD SCRIPT")
-    a("; generated by planar_magnetics_toolkit v%s - winding sense "
-      "(chirality): %s" % (__version__, meta["chirality"]))
-    a("; target: Cadence Allegro X 24.1 (axl* API per the SKILL ref)")
-    a(";")
-    a("; SETUP (once, before running):")
-    a(";  1. New board (.brd), units MILLIMETER, accuracy 5.")
-    a(";  2. Cross-section: %d conductor layers named exactly:" % nl)
-    a(";       %s" % ", ".join(lay_names))
-    a(";     dielectrics %.3f mm %s (er %.2f), copper %.3f mm."
-      % (stack.dielectric_mm, stack.diel_name or "polyimide", stack.er,
-         CU_WEIGHTS_UM[stack.cu_weight] / 1000.0))
-    a(";  3. Padstack Editor: through padstack named PMVIA,")
-    a(";     pre-plate tool %.3f mm; finished plated hole %.3f mm;"
-      % (drill, drill - 2 * d.via_plating_um / 1000.0))
-    a(";     circular pad %.3f mm on all layers. Specify the drill convention." % pad)
-
-    a(";  4. skill  load(\"%s\")  (build runs automatically on load)"
-      % str(path).replace(chr(92), "/").split("/")[-1])
-    a(";")
-    a("; STATUS (field campaign, Allegro X 24.1): copper shapes and")
-    a("; vias are FIELD-PROVEN and build cleanly. The four boundary")
-    a("; calls (outline / cutouts) never found a working axlDBCreateLine")
-    a("; signature and are best-effort errset guards - if they warn,")
-    a("; draw the boundaries interactively (~2 min):")
-    a(";   Setup > Outlines > Board Outline, Rectangle,")
-    a(";     x %.3f %.3f   then   x %.3f %.3f"
-      % (-g["half"], -g["half"], g["half"], g["half"]))
-    a(";   centre hole: Add > Circle on BOARD GEOMETRY/CUTOUT,")
-    a(";     x 0 0   then   x %.4f 0" % g["hole_r"])
-    a(";   Import or trace the two exact leg slots from the matching DXF.")
-    a(";   Verify all four boundaries before using the board for fabrication.")
-    a("; After the build: assign nets %s to the shapes/vias"
-      % " / ".join(w.name for w in plan.windings))
-    a("; (Logic - Net Schedule or Shape - Assign Net; one selection per")
-    a(";  winding) - net objects only exist after a logic import, so a")
-    a(";  geometry-only script leaves them unassigned by design.")
-    a("; " + "=" * 68)
-    a("")
-    a("; ---------- ground-truth geometry data (mm) ----------")
-    a("; DATA AS FLAT NUMBER LISTS (v5): quoted colon-pairs are not")
-    a("; points - the reader keeps them unevaluated, which fed every")
-    a("; float warning since v1. Atoms survive any quote; pmPts()")
-    a("; builds real points at evaluation time (the context the probe")
-    a("; square proved).")
-    for pl in sorted(placements, key=lambda q: q.layer):
-        xy = _rot2d(outline, pl.rot_deg)
-        pts = " ".join("%.5f %.5f" % (x, y) for x, y in xy)
-        a("pmLayer_%d = '( %s )   ; %s -> %s"
-          % (pl.layer, pts, pl.winding, lay_names[pl.layer]))
-    via_rows = []
-    for v in vias:
-        th = np.radians(v.angle_deg)
-        cx, cy = Rv * np.cos(th), Rv * np.sin(th)
-        tx, ty = -np.sin(th), np.cos(th)
-        rx, ry = np.cos(th), np.sin(th)
-        offs = (via_cluster_offsets(d) if d.via_drill_mm is not None
-                else [(0.0, 0.0)])
-        for ot, orr in offs:
-            via_rows.append((cx + ot * tx + orr * rx,
-                             cy + ot * ty + orr * ry, v.winding))
-    a("pmVias = '( %s )   ; x y per plated barrel (flat)"
-      % " ".join("%.5f %.5f" % (x, y) for x, y, _ in via_rows))
-    a("pmViaNets = '( %s )" % " ".join('"%s"' % w for _, _, w in via_rows))
-    h = g["half"]
-    a("pmEdge = '( %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f )"
-      % (-h, -h, h, -h, h, h, -h, h))
-    chord_error_mm = 0.0001
-    a("; Arc sampling: max chord sagitta %.4f mm before 5-decimal rounding." % chord_error_mm)
-    a("; Finished leg-slot corner radius: %.5f mm." % g["slot_radius_mm"])
-    for sgn, nm in ((+1, "pmSlotTop"), (-1, "pmSlotBot")):
-        so = _slot_outline(g, sgn, max_sagitta_mm=chord_error_mm)
-        a("%s = '( %s )" % (nm, " ".join("%.5f %.5f" % (x, y)
-                                         for x, y in so)))
-    hr = g["hole_r"]
-    hole_segments = max(16, int(np.ceil(np.pi / np.arccos(1 - min(chord_error_mm / hr, 1)))))
-    hole_pts = " ".join("%.5f %.5f" % (hr * np.cos(t_), hr * np.sin(t_))
-                        for t_ in np.linspace(0, 2 * np.pi, hole_segments, endpoint=False))
-    a("pmHole = '( %s )   ; central circular cutout (flat)" % hole_pts)
-    a("")
-    a("; ---------- builders ----------")
-    a("; v4 idiom: axlPathStart takes the WHOLE closed point list and")
-    a("; axlDBCreateShape(path t class) fills it. Two earlier idioms")
-    a("; (per-vertex path building; a poly-constructor call) were")
-    a("; falsified on Allegro X 24.1 and are banned by the audit.")
-    a("procedure( pmPts(flat)")
-    a("  let( (out)")
-    a("    while( flat")
-    a("      out = cons( car(flat):cadr(flat) out )")
-    a("      flat = cddr(flat)")
-    a("    )")
-    a("    reverse(out)")
-    a("  )")
-    a(")")
-    a("")
-    a("; field-verified: like the via call, the path argument is a LIST")
-    a("procedure( pmLine(pts cls)")
-    a("  axlDBCreateLine( list(axlPathStart( append1(pts car(pts)) )) 0.0 cls )")
-    a(")")
-    a("")
-    a("procedure( pmShape(pts cls)")
-    a("  axlDBCreateShape( axlPathStart( append1(pts car(pts)) ) t cls )")
-    a(")")
-    a("")
-    a("procedure( pm_build()")
-    a("  axlSetFindFilter(?enabled '(noall) ?onButtons '(noall))")
-    a("  ; board edge + cutouts")
-    a("  ; BOARD GEOMETRY classes hold LINE boundaries, not shapes")
-    a("  ; (field-verified: shape objects are rejected by the DB there)")
-    a('  errset( pmLine(pmPts(pmEdge) "BOARD GEOMETRY/DESIGN_OUTLINE") t )')
-    a('  errset( pmLine(pmPts(pmSlotTop) "BOARD GEOMETRY/CUTOUT") t )')
-    a('  errset( pmLine(pmPts(pmSlotBot) "BOARD GEOMETRY/CUTOUT") t )')
-    a('  errset( pmLine(pmPts(pmHole) "BOARD GEOMETRY/CUTOUT") t )')
-    a("  ; via padstack PMVIA must exist (see header setup step 3)")
-    a("  ; copper: one exact winding polygon per conductor layer")
-    for pl in sorted(placements, key=lambda q: q.layer):
-        a('  when( errset( pmShape(pmPts(pmLayer_%d) "ETCH/%s") t )'
-          % (pl.layer, lay_names[pl.layer]))
-        a('    printf("layer %s (%s) done\\n") )'
-          % (lay_names[pl.layer], pl.winding))
-    a("  ; plated barrels")
-    a("  foreach( p pmPts(pmVias)")
-    a("    ; field-verified 24.1 signature: padstack arg is a LIST")
-    a('    errset( axlDBCreateVia(nil list("PMVIA") p) t )')
-    a("  )")
-    a('  printf("planar magnetics build complete: %d layers, %d vias\\n")'
-      % (nl, len(via_rows)))
-    a(")")
-    a("")
-    a("; auto-run on load:")
-    a("pm_build()")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(L) + "\n")
     return path
 
 
@@ -3568,110 +3461,129 @@ def kicad_stack_note(n_layers: int) -> str:
     return ""
 
 
-def _kicad_probe_halfwidth(d, plan, stack, placements, vias, g, outline, pad_ring):
-    """Check added probe copper against electrical *turns*, including same-net shorts."""
+def _kicad_test_terminals(d, plan, placements, sites, g, outline, pad_ring):
+    """Extend each terminal along its own two parallel walls and check its complete copper."""
     from matplotlib.path import Path as MplPath
 
     if d.via_drill_mm is None:
         raise ValueError("KiCad test board: enter a physical via drill diameter for PCB artwork.")
-    half_width = min(1.1, d.r_cap)
-    min_half = min(2.2, d.via_drill_mm) / 2   # fixture routing floor, not a fabrication design rule
+    cap_r, pad_r = d.r_cap, 1.15
+    cap_x, cap_y = d.half_slit + cap_r, d.y_tab_top - cap_r
+    if pad_ring <= via_ring_r(d):
+        raise ValueError("KiCad test board: increase PCB margin to place the terminals outside the winding caps.")
+    # In the unrotated frame both tab axes are vertical. Their centers have
+    # equal and opposite X, so a single length reaches the desired pin ring.
+    outer_y = np.sqrt(pad_ring**2 - cap_x**2)
     gap_required = 2 * d.half_slit
     edge_required = d.dout_pcb / 2 - d.r_out_win
-    copper = [(pl, _rot2d(outline, pl.rot_deg)) for pl in placements]
-    outer_layers = {0, len(stack.layer_windings) - 1}
-    probes = []
-    ring = via_ring_r(d)
-    if pad_ring <= ring:
-        raise ValueError("KiCad test board: increase PCB margin to place the probe pads beyond the terminals.")
-    pad_radius = 1.15   # 2.3 mm finished test pad
+    boundary = []
+    for kind, start, *data in _winding_primitives(d):
+        if kind == "line":
+            if start != data[0]:
+                boundary.append((kind, start, data[0]))
+        else:
+            radius, first, last = data
+            if radius > 0 and first != last:
+                boundary.append((kind, start, radius, first, last - first))
+    winding_fill = MplPath(outline)
+    rows = {}
 
-    def require(gap, target, member, other, variable_edges=0):
-        nonlocal half_width
-        if variable_edges:
-            half_width = min(half_width, (gap - target) / variable_edges)
-            gap -= variable_edges * min_half
-        if gap < target - 1e-6:
-            raise ValueError(
-                f"KiCad test board: {member} clearance to {other} is {gap:.3f} mm "
-                f"(minimum {target:.3f} mm). Increase terminal spacing or export "
-                "the standard board and route probe pads in KiCad.")
+    def require(actual, target, pin, feature):
+        if actual < target - 1e-6:
+            raise ValueError(f"KiCad test board: pin {pin} clearance to {feature} is "
+                             f"{actual:.3f} mm (minimum {target:.3f} mm) in this fixture layout. "
+                             "Increase terminal spacing or export the standard board.")
 
-    def polygon_distance(segment, poly):
-        # A segment may cross a polygon even when both endpoints are outside.
-        boundary = MplPath(np.vstack((poly, poly[0])), closed=True)
-        if boundary.contains_points(segment).any() or boundary.intersects_path(
-                MplPath(segment), filled=False):
-            return 0.
-        return min(_distances_to_polygon(segment, poly).min(),
-                   _distances_to_polygon(poly, segment).min())
+    def arm_distance(row, point):
+        projection = np.clip(np.dot(point - row["start"], row["axis"]), 0., row["length"])
+        return np.linalg.norm(point - row["start"] - projection * row["axis"]) - cap_r
 
-    for pin, site in enumerate(vias, 1):
+    for pin, site in enumerate(sites, 1):
         if site.kind == "link":
             continue
-        angle = np.radians(site.angle_deg)
-        ray = np.array([np.cos(angle), np.sin(angle)])
-        start, end = ring * ray, pad_ring * ray
-        track = np.array([start, end])
-        point = np.array([end])
-        name = f"TP{pin}"
-        last_turn = plan.turns_of(site.winding) if site.kind == "out" else 1
-        for other in vias:
-            if other is site:
+        turn = 1 if site.kind == "in" else plan.turns_of(site.winding)
+        sheets = [pl for pl in placements if pl.winding == site.winding and pl.turn == turn]
+        rotation = sheets[0].rot_deg
+        right = (site.kind == "in") == (plan.chi_sign > 0)
+        x = cap_x if right else -cap_x
+        start, opposite, axis = _rot2d(np.array([[x, cap_y], [-x, cap_y], [0., 1.]]), rotation)
+        length = outer_y - cap_y
+        # Large winding caps can require a setback greater than the probe
+        # annulus. Shorten along the same axis if the square edge limits it.
+        limit = g["half"] - edge_required - max(cap_r, pad_r)
+        for coordinate, direction in zip(start, axis):
+            if abs(direction) > 1e-12:
+                length = min(length, (np.copysign(limit, direction) - coordinate) / direction)
+        if length <= 0.:
+            raise ValueError(f"KiCad test board: increase PCB margin to extend pin {pin} along the winding arm.")
+        end = start + length * axis
+        layers = tuple(pl.layer for pl in sheets)
+        row = dict(start=start, end=end, axis=axis, length=length, layers=layers,
+                   side=0 if right else 1)
+        rows[pin] = row
+
+        # The external land is present on every sheet, even where it does not
+        # connect. A single KiCad net can contain distinct series turn nodes.
+        for pl in placements:
+            if pl.layer in layers:
+                require(min(arm_distance(row, opposite), np.linalg.norm(end-opposite)-pad_r) - cap_r,
+                        gap_required, pin, f"opposite tab on L{pl.layer + 1}")
+            else:
+                local = _rot2d(end[None, :], -pl.rot_deg)
+                dist = (0. if winding_fill.contains_point(local[0]) else
+                        min(np.linalg.norm(local - _project_points(local, part)) for part in boundary))
+                require(dist - pad_r, gap_required, pin, f"{pl.winding} turn {pl.turn} on L{pl.layer + 1}")
+
+        for other in sites:
+            if other.kind == "link":
+                for vx, vy, barrel_r in _site_barrels(d, other.angle_deg):
+                    at = np.array([vx, vy])
+                    dist = min(arm_distance(row, at), np.linalg.norm(at-end) - pad_r)
+                    require(dist - barrel_r - .175, gap_required, pin, f"{other.winding} link land")
+        reach = max(np.max(np.abs(start)) + cap_r, np.max(np.abs(end)) + max(cap_r, pad_r))
+        require(g["half"] - reach, edge_required, pin, "board edge")
+        center_gap = min(arm_distance(row, np.zeros(2)), np.linalg.norm(end) - pad_r)
+        require(center_gap - g["hole_r"], edge_required, pin, "center hole")
+        centers = np.array([start, end])
+        signed, _ = _point_slot_distance(g, centers)
+        require(min(-signed[0]-cap_r, -signed[1]-max(cap_r, pad_r)), edge_required, pin, "core-leg slot")
+        for side in (-1, 1):
+            gap, _, _ = _polygon_route_distance(centers, g, side)
+            require(gap - cap_r, edge_required, pin, "core-leg slot")
+
+        for other_pin, other in rows.items():
+            if other_pin == pin:
                 continue
-            for x, y, barrel_r in _site_barrels(d, other.angle_deg):
-                center = np.array([[x, y]])
-                land_r = barrel_r + 0.175
-                feature = f"{other.winding} {other.kind} via land"
-                require(_distances_to_polygon(center, track)[0] - land_r,
-                        gap_required, name + " spur", feature, 1)
-                require(np.linalg.norm(end-center[0]) - pad_radius - land_r,
-                        gap_required, name + " pad", feature)
-        for pl, polygon in copper:
-            feature = f"{pl.winding} turn {pl.turn} on L{pl.layer + 1}"
-            # The test hole is plated through every copper layer.
-            is_terminal_turn = pl.winding == site.winding and pl.turn == last_turn
-            require(polygon_distance(point, polygon) - pad_radius,
-                    0.0 if is_terminal_turn else gap_required, name + " pad", feature)
-            if pl.layer in outer_layers and not is_terminal_turn:
-                require(polygon_distance(track, polygon), gap_required, name + " spur", feature, 1)
-        for centerline, radius, feature, edges in ((point, pad_radius, name + " pad", 0),
-                                                  (track, 0, name + " spur", 1)):
-            require(g["half"] - np.max(np.abs(centerline)) - radius, edge_required, feature, "board edge", edges)
-            require(np.min(np.linalg.norm(centerline, axis=1)) - radius - g["hole_r"],
-                    edge_required, feature, "center hole", edges)
-            for side in (-1, 1):
-                gap, _, _ = _polygon_route_distance(centerline, g, side)
-                if _slot_contains(g, centerline).any():
-                    gap = 0.
-                require(gap - radius, edge_required, feature, "core-leg slot", edges)
-        for prev_name, prev_track in probes:
-            # Radial spurs have a common origin and radii [ring, pad_ring];
-            # their nearest points are always their inner endpoints.
-            require(np.linalg.norm(start - prev_track[0]),
-                    gap_required, name + " spur", prev_name + " spur", 2)
-            require(np.linalg.norm(end - prev_track[1]) - 2*pad_radius,
-                    gap_required, name + " pad", prev_name + " pad")
-            require(_distances_to_polygon(point, prev_track)[0] - pad_radius,
-                    gap_required, name + " pad", prev_name + " spur", 1)
-        # Contact at least one barrel in this terminal cluster even if the
-        # common track width shrinks to its floor. Another winding layer can be blank.
-        contact = min(_distances_to_polygon(np.array([[x,y]]), track)[0] - radius - .175
-                      for x,y,radius in _site_barrels(d,site.angle_deg))
-        min_half = max(min_half, contact + 1e-6)
-        probes.append((name, track))
-    width = np.floor(2 * half_width * 1e6 + 1e-7) / 1e6
-    if width + 1e-6 < 2 * min_half:
-        raise ValueError("KiCad test board: the available probe track cannot connect the terminal "
-                         "lands at the minimum width. Increase terminal spacing or export the standard board.")
-    return width / 2
+            if site.winding == sites[other_pin-1].winding and plan.turns_of(site.winding) == 1 and cap_r < pad_r - 1e-6:
+                # Both walls of this horseshoe are prolonged. Regardless of
+                # which pad is nearer, the farther pin's parallel arm passes
+                # alongside it. Axially staggering the holes cannot fix that gap.
+                best_gap = 2*cap_x - cap_r - pad_r
+                raise ValueError(f"KiCad test board: pins {other_pin} and {pin} on {site.winding} have at most "
+                                 f"{best_gap:.3f} mm pad-to-arm clearance (minimum {gap_required:.3f} mm). "
+                                 "For two straight one-turn arms, increase the winding terminal land diameter "
+                                 "to at least 2.30 mm to match the external pads, or export the standard board.")
+            require(np.linalg.norm(end-other["end"]) - 2*pad_r, gap_required, pin, f"pin {other_pin} pad")
+            require(arm_distance(other, end) - pad_r, gap_required, pin, f"pin {other_pin} extension")
+            require(arm_distance(row, other["end"]) - pad_r, gap_required, pin, f"pin {other_pin} pad")
+            if set(layers).intersection(other["layers"]):
+                # Two straight capsules meet at their nearest centerline
+                # points. In the interior of both lines they can only cross
+                # or be parallel; the latter is covered by endpoint tests.
+                between = min(arm_distance(other, point) for point in centers)
+                between = min(between, arm_distance(row, other["start"]), arm_distance(row, other["end"]))
+                other_centers = np.array([other["start"], other["end"]])
+                if MplPath(centers).intersects_path(MplPath(other_centers), filled=False):
+                    between = -cap_r
+                require(between - cap_r, gap_required, pin, f"pin {other_pin} extension")
+    return rows
 
 
 def export_kicad_testboard(path: str, d: Derived, plan: WindingPlan,
                            stack: Stackup) -> str:
     """Board with a 3 mm margin and a 1.5 mm finished probe hole
     on a 2.3 mm plated-through pad at each winding terminal.
-    Outer-layer tracks connect each probe pad to its terminal barrels.
+    Every physical sheet of a terminal turn connects directly to its external hole.
     """
     return export_kicad(path, d, plan, stack, pcb_margin=3.0,
                         test_points=True)
@@ -3730,6 +3642,167 @@ def write_kicad_project(board_path: str, rules: dict, overwrite: bool = False) -
     return {"path": pro, "written": True}
 
 
+def _kicad_zone_boundary(segments) -> str:
+    """KiCad zone pts: circular arcs and the straight edges between successive items."""
+    items = []
+    for i, (kind, *points) in enumerate(segments):
+        if kind == "arc":
+            fields = ("start", "mid", "end")
+            coordinates = " ".join("(%s %.6f %.6f)" % (field, x, -y)
+                                   for field, (x, y) in zip(fields, points))
+            items.append("(arc %s)" % coordinates)
+        elif segments[i - 1][0] == "line":
+            # An arc already carries its two endpoints. Only a corner between
+            # two straight edges needs an explicit vertex in a closed chain.
+            x, y = points[0]
+            items.append("(xy %.6f %.6f)" % (x, -y))
+    return " ".join(items)
+
+
+def _kicad_pin_marks(d, sites, g, surface_polygons, test_terminals, *, refine=False):
+    """Place both faces' marks in board XY. Each mark stays nearest its own pin.
+
+    Reserve the entire glyph bounding circle (including stroke), the physical
+    ink radius of each dot and the full land of each plated hole. Coordinates
+    returned here are shared front/back; the KiCad writer mirrors back text.
+    """
+    from matplotlib.path import Path as MplPath
+
+    # Allow 1 µm for coordinate rounding on top of 0.20 mm clear ink.
+    clearance, dot_radius = 0.201, 0.35
+    anchors, lands = [], []
+    for pin, site in enumerate(sites, 1):
+        angle = np.radians(site.angle_deg)
+        ray = np.array([np.cos(angle), np.sin(angle)])
+        if pin in test_terminals:
+            terminal = test_terminals[pin]
+            center = np.asarray(terminal["end"])
+            lands.append((*center, 1.15))  # 2.30 mm exposed test pad
+        else:
+            center = via_ring_r(d) * ray
+            lands.extend((x, y, r + 0.175) for x, y, r in _site_barrels(d, site.angle_deg))
+        anchors.append(center)
+    anchors = np.asarray(anchors)
+    # Keep the bounding disk of each mark clear of every visible foil edge.
+    # A screened mark may sit on uniform solder mask if bare board is too
+    # crowded. Checked distances are to the contours on both outside layers.
+    paths = [MplPath(np.vstack((xy, xy[0])), closed=True) for xy in surface_polygons]
+
+    # A coordinate grid local to the pin keeps the label physically associated
+    # with its hole even on sparse boards and when chirality changes.
+    count = 64 if refine else 32
+    angles = np.arange(count) * (2 * np.pi / count)
+    rays = np.column_stack((np.cos(angles), np.sin(angles)))
+    near_pin = np.arange(0.55, 7.6, 0.15) if refine else np.arange(0.55, 4.8, 0.25)
+    near_land_edge = d.r_cap + np.arange(-0.5, 3.6, 0.25)
+    radii = np.unique(np.r_[near_pin, near_land_edge[near_land_edge > 0.5]])
+    offsets = (radii[:, None, None] * rays[None, :, :]).reshape(-1, 2)
+    candidates = []
+    for i, center in enumerate(anchors):
+        points = center + offsets
+        distance = np.hypot(*offsets.T)
+        available = np.minimum(g["half"] - np.max(np.abs(points), axis=1),
+                               np.hypot(*points.T) - g["hole_r"])
+        slot_distance, _ = _point_slot_distance(g, points)
+        available = np.minimum(available, -slot_distance)
+        for x, y, radius in lands:
+            available = np.minimum(available, np.hypot(points[:, 0]-x, points[:, 1]-y) - radius)
+        own = np.ones(len(points), dtype=bool)
+        for j, other in enumerate(anchors):
+            if i != j:
+                own &= distance + 0.05 < np.linalg.norm(points-other, axis=1)
+        radial_gain = np.hypot(*points.T) - np.hypot(*center)
+        base_cost = distance + 0.28 * (distance - radial_gain)
+
+        # Shared minimum distances serve both the numeral and its optional dot.
+        usable = own & (available >= dot_radius + clearance)
+        points, available, base_cost = points[usable], available[usable], base_cost[usable]
+        edge_gap = np.full(len(points), np.inf)
+        on_copper = np.zeros(len(points), dtype=bool)
+        for xy, path in zip(surface_polygons, paths):
+            if not len(points):
+                break
+            on_copper |= path.contains_points(points)
+            edge_gap = np.minimum(edge_gap, _distances_to_polygon(points, xy))
+
+        def feasible(radius):
+            # 0.05 mm includes the contour tessellation and KiCad fill rounding.
+            valid = (available >= radius + clearance) & (edge_gap >= radius + 0.05)
+            return points[valid], base_cost[valid] + 20.0 * on_copper[valid]
+
+        # Native 0.8 mm KiCad digits have 0.381 mm advance per half glyph
+        # and 0.679 mm half height including stroke. Round both outwards.
+        text_radius = np.hypot(0.40*len(str(i+1)) + 0.115, 0.70)
+        if refine:
+            # Physical strokes of the default 0.8 mm KiCad digits, including
+            # their 0.12 mm pen and 0.015 mm rounding allowance.
+            text_radius = np.hypot(0.345 + 0.382*(len(str(i+1))-1), 0.550)
+        text_xy, text_cost = feasible(text_radius)
+        dot_xy, dot_cost = feasible(dot_radius) if sites[i].kind == "in" else (None, None)
+        candidates.append((i, text_radius, text_xy, text_cost, dot_xy, dot_cost))
+
+    def away_from_marks(points, radius, occupied):
+        keep = np.ones(len(points), dtype=bool)
+        for at, size in occupied:
+            keep &= np.linalg.norm(points-at, axis=1) >= radius + size + clearance
+        return keep
+
+    # Place the more constrained marks first. Try the reverse order as well
+    # before rejecting a very dense custom board.
+    order = sorted(candidates, key=lambda c: (len(c[2]) / (2 if c[4] is not None else 1), c[0]))
+    sequences = (order, order[::-1])
+    if refine:
+        sequences += (candidates, candidates[::-1],
+                      sorted(candidates, key=lambda c: (c[4] is None, len(c[2]))),
+                      sorted(candidates, key=lambda c: (c[4] is not None, len(c[2]))))
+    for sequence in sequences:
+        occupied, marks = [], {}
+        for i, rt, texts, tcost, dots, dcost in sequence:
+            valid = away_from_marks(texts, rt, occupied)
+            # A reader must associate each polarity dot with its own numeral
+            # even where two terminal clusters sit very close together.
+            for old_text, old_dot in marks.values():
+                if old_dot is not None:
+                    valid &= np.linalg.norm(texts-old_dot, axis=1) >= np.linalg.norm(old_text-old_dot) + 0.10
+            tx, tc = texts[valid], tcost[valid]
+            if not len(tx):
+                break
+            dot = None
+            if dots is None:
+                text = tx[np.argmin(tc)]
+            else:
+                valid = away_from_marks(dots, dot_radius, occupied)
+                dx, dc = dots[valid], dcost[valid]
+                if not len(dx):
+                    break
+                # Score in blocks to keep the finer search bounded in memory.
+                nearest_label = np.full(len(dx), np.inf)
+                for old_text, _ in marks.values():
+                    nearest_label = np.minimum(nearest_label, np.linalg.norm(dx-old_text, axis=1))
+                best_cost = np.inf
+                for start in range(0, len(tx), 128):
+                    block = tx[start:start+128]
+                    sep = np.hypot(block[:, None, 0]-dx[:, 0], block[:, None, 1]-dx[:, 1])
+                    gap = sep - rt - dot_radius
+                    grouped = (gap >= clearance) & (gap <= 1.0) & (sep + 0.10 <= nearest_label)
+                    pair = np.where(grouped, tc[start:start+128, None] + dc + gap, np.inf)
+                    row, col = np.unravel_index(np.argmin(pair), pair.shape)
+                    if pair[row, col] < best_cost:
+                        best_cost = pair[row, col]
+                        text, dot = block[row], dx[col]
+                if dot is None:
+                    break
+                occupied.append((dot, dot_radius))
+            occupied.append((text, rt))
+            marks[i+1] = (text, dot)
+        if len(marks) == len(sites):
+            return marks
+    if not refine:
+        return _kicad_pin_marks(d, sites, g, surface_polygons, test_terminals, refine=True)
+    raise ValueError("KiCad silkscreen: pin numbers and polarity dots need more room. "
+                     "Increase the PCB margin or the spacing between winding terminals.")
+
+
 def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
                  pcb_margin: float = 1.5, decimate: int = 2,
                  test_points: bool = False, project_rules: bool = True) -> str:
@@ -3742,10 +3815,13 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     stands in the title block. Under KiCad's default of 0.5 mm a zone
     refill takes copper off every winding.
 
-    - Each copper layer's turn is a NET-TIED FILLED ZONE with the exact
-      winding polygon (KiCad may nudge fills by its min-thickness
-      rounding on refill; the DXF stays the authoritative artwork).
-    - Every plated barrel is a real (via ...) with drill/size/net.
+    - Each copper layer's turn is a net-tied filled zone. Its editable
+      boundary preserves the circular arcs and straight tangents. The
+      cached fill samples the same boundary to at most 0.001 mm chord
+      deviation. KiCad applies its own tolerances on subsequent fills.
+    - Each winding terminal is a numbered pin. On a standard board its
+      plated holes share that pin. On a test board each terminal sheet
+      reaches a single external PTH instead. Internal turn links are vias.
     - Edge.Cuts: board square, centre hole, and both leg slots
       (internal closed contours = cutouts).
     - Physical stackup table carries the copper / dielectric build.
@@ -3766,8 +3842,7 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
 
     placements, vias, meta = assemble_stack3d(d, plan, stack)
     g = pcb_geometry(d, meta, pcb_margin)
-    outline = _export_outline(d, decimate)
-    Rv = meta["via_ring_r"]
+    outline = _export_outline(d, decimate, max_sagitta_mm=0.001)
     nl = len(stack.layer_windings)
     names = ["F.Cu"] + ["In%d.Cu" % i for i in range(1, nl - 1)] + ["B.Cu"]
     if nl > 32:
@@ -3777,8 +3852,15 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     zthick = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
 
     r_tp = g["half"] - 1.6  # probe pad centre radius; 0.45 mm minimum edge setback
-    if test_points:
-        hw = _kicad_probe_halfwidth(d, plan, stack, placements, vias, g, outline, r_tp)
+    test_terminals = (_kicad_test_terminals(d, plan, placements, vias, g, outline, r_tp)
+                      if test_points else {})
+
+    extensions_by_layer = {}
+    for terminal in test_terminals.values():
+        for layer in terminal["layers"]:
+            pair = extensions_by_layer.setdefault(layer, [0., 0.])
+            pair[terminal["side"]] = terminal["length"]
+    surface_polygons = []
 
     L = []
     a = L.append
@@ -3792,8 +3874,8 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     if kicad_stack_note(nl):
         a('    (comment 2 "%s")' % kicad_stack_note(nl))
     if test_points:
-        a('    (comment 3 "Probe PTH: 1.5 mm finished / 2.3 mm pad. '
-          'Spur width %.6f mm; routing floor %.6f mm.")' % (2*hw, min(2.2, d.via_drill_mm)))
+        a('    (comment 3 "External winding pins: 1.5 mm finished hole in a 2.3 mm pad. '
+          'Every physical sheet of its terminal turn connects to the pin.")')
     # v7.10.1: the rule a zone refill needs, carried in the board file as well
     rules = kicad_design_rules(d, plan, stack, pcb_margin, test_points)
     a('    (comment 4 "Before a zone refill: Board Setup, Constraints, copper to edge '
@@ -3828,10 +3910,16 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     a('  (net 0 "")')
     for w in plan.windings:
         a('  (net %d "%s")' % (net_no[w.name], w.name))
-    # copper zones: one exact winding polygon per layer
+    # KiCad's editable contour, cached fill and silkscreen clearance all use
+    # the same physical sheet, including either elongated terminal arm.
     for pl in sorted(placements, key=lambda q: q.layer):
-        xy = _rot2d(outline, pl.rot_deg)
+        extensions = extensions_by_layer.get(pl.layer, (0., 0.))
+        profile = _export_outline(d, decimate, tab_extensions=extensions) if any(extensions) else outline
+        xy = _rot2d(profile, pl.rot_deg)
+        if pl.layer in (0, nl-1):
+            surface_polygons.append(xy)
         lay = names[pl.layer]
+        boundary = _kicad_zone_boundary(winding_segments(d, pl.rot_deg, tab_extensions=extensions))
         pts = " ".join("(xy %.6f %.6f)" % (x, -y) for x, y in xy)
         a('  (zone (net %d) (net_name "%s") (layer "%s") (uuid "%s")'
           % (net_no[pl.winding], pl.winding, lay,
@@ -3841,82 +3929,62 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
         a('    (connect_pads yes (clearance 0.2))')
         a('    (min_thickness 0.1) (filled_areas_thickness no)')
         a('    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))')
-        a('    (polygon (pts %s))' % pts)
+        a('    (polygon (pts %s))' % boundary)
         a('    (filled_polygon (layer "%s") (pts %s))' % (lay, pts))
         a('  )')
-    # real vias, one element per plated barrel
     if d.via_drill_mm is None:
         raise ValueError("Enter a physical via drill diameter for PCB artwork. The solid-column model has no drill size.")
     via_sz = d.via_drill_mm + 0.35
     drill = d.via_drill_mm - 2 * d.via_plating_um / 1000.0
+    terminal_pads = []
     for i, v in enumerate(vias):
-        cx = Rv * np.cos(np.radians(v.angle_deg))
-        cy = Rv * np.sin(np.radians(v.angle_deg))
-        th = np.radians(v.angle_deg)
-        tx, ty = -np.sin(th), np.cos(th)
-        rx, ry = np.cos(th), np.sin(th)
-        offs = (via_cluster_offsets(d) if d.via_drill_mm is not None
-                else [(0.0, 0.0)])
-        for j, (ot, orr) in enumerate(offs):
-            a('  (via (at %.6f %.6f) (size %.3f) (drill %.3f) '
-              '(layers "F.Cu" "B.Cu") (net %d) (uuid "%s"))'
-              % (cx + ot * tx + orr * rx, -(cy + ot * ty + orr * ry),
-                 via_sz, drill, net_no[v.winding], _uid(("via", i, j))))
-    # pin numbers 1..N, screen-clockwise from P-in (all sites numbered
-    # per design spec); polarity dots at EVERY winding START (v6.5 -
-    # was hard-coded to pins 1 and 7, which only held for one primary
-    # plus one secondary)
-    pin_no = 0
-    for i, v in enumerate(vias):
-        pin_no += 1
-        th = np.radians(v.angle_deg)
-        tr = Rv + d.r_cap + 0.8   # inside the pcb_margin band
-        th_l = th
-        if test_points and v.kind != "link":
-            # terminal has a spur here: swing the number off the
-            # copper, to the away-from-link side
-            th_l = th + plan.chi_sign * np.radians(-10.5 if v.kind == "in" else 10.5)
-        tx_, ty_ = tr * np.cos(th_l), tr * np.sin(th_l)
-        label = "TP%d" % pin_no if test_points and v.kind != "link" else str(pin_no)
-        a('  (gr_text "%s" (at %.4f %.4f) (layer "F.SilkS") (uuid "%s")'
-          % (label, tx_, -ty_, _uid(("pintxt", pin_no))))
-        a('    (effects (font (size 0.8 0.8) (thickness 0.12))))')
-        if v.kind == "in":                # winding start
-            dr_ = Rv + d.r_cap + 0.45
-            dth = th + plan.chi_sign * np.radians(5.0 if test_points else 6.0)
-            dx_, dy_ = dr_ * np.cos(dth), dr_ * np.sin(dth)
-            a('  (gr_circle (center %.4f %.4f) (end %.4f %.4f) '
-              '(stroke (width 0.35) (type solid)) (fill solid) '
-              '(layer "F.SilkS") (uuid "%s"))'
-              % (dx_, -dy_, dx_ + 0.175, -dy_, _uid(("dot", pin_no))))
-    if test_points:
-        pin_no = 0
-        for v in vias:
-            pin_no += 1
-            if v.kind == "link":
-                continue
-            th = np.radians(v.angle_deg)
-            cs, sn = np.cos(th), np.sin(th)
-            # A routed spur can overlap the winding zone on its own net.
-            # Two overlapping zones instead generate KiCad DRC errors.
-            for lay in (("F.Cu",) if nl == 1 else ("F.Cu", "B.Cu")):
-                a('  (segment (start %.6f %.6f) (end %.6f %.6f) '
-                  '(width %.6f) (layer "%s") (net %d) (uuid "%s"))'
-                  % (Rv * cs, -Rv * sn, r_tp * cs, -r_tp * sn,
-                     2 * hw, lay, net_no[v.winding], _uid(("tp_track", pin_no, lay))))
-            # A through-hole test pad has mask openings on both sides and
-            # a named pin that KiCad can use for connectivity checking.
-            a('  (footprint "PM_TestPoint" (layer "F.Cu") (at %.6f %.6f) '
-              '(uuid "%s") (attr through_hole board_only exclude_from_bom '
-              'exclude_from_pos_files) (property "Reference" "TP%d" '
-              '(at 0 0) (layer "F.SilkS") (hide yes) (uuid "%s") '
-              '(effects (font (size 0.8 0.8) (thickness 0.12)))) '
-              '(pad "1" thru_hole circle (at 0 0) (size 2.3 2.3) '
-              '(drill 1.5) (layers "*.Cu" "*.Mask") (net %d "%s") '
-              '(uuid "%s")))'
-              % (r_tp * cs, -r_tp * sn, _uid(("tp", pin_no)), pin_no,
-                 _uid(("tp_ref", pin_no)), net_no[v.winding], v.winding,
-                 _uid(("tp_pad", pin_no))))
+        if i + 1 in test_terminals:
+            x, y = test_terminals[i + 1]["end"]
+            terminal_pads.append(
+                '    (pad "%d" thru_hole circle (at %.9f %.9f) (size 2.3 2.3) '
+                '(drill 1.5) (layers "*.Cu" "*.Mask") (net %d "%s") (pinfunction "%s_%s") '
+                '(uuid "%s"))' % (i + 1, x, -y, net_no[v.winding], v.winding,
+                                   v.winding, v.kind.upper(), _uid(("external_terminal", i))))
+            continue
+        for j, (x, y, _) in enumerate(_site_barrels(d, v.angle_deg)):
+            if v.kind != "link":
+                # A terminal is a pin, even when several barrels share its land.
+                # Use the existing silk site number for every hole in that pin.
+                terminal_pads.append(
+                    '    (pad "%d" thru_hole circle (at %.6f %.6f) (size %.3f %.3f) '
+                    '(drill %.3f) (layers "*.Cu") (net %d "%s") (pinfunction "%s_%s") '
+                    '(uuid "%s"))'
+                    % (i + 1, x, -y, via_sz, via_sz, drill, net_no[v.winding],
+                       v.winding, v.winding, v.kind.upper(), _uid(("terminal_pad", i, j))))
+            else:
+                a('  (via (at %.6f %.6f) (size %.3f) (drill %.3f) '
+                  '(layers "F.Cu" "B.Cu") (net %d) (uuid "%s"))'
+                  % (x, -y, via_sz, drill, net_no[v.winding], _uid(("via", i, j))))
+    if terminal_pads:
+        a('  (footprint "PM_WindingTerminals" (layer "F.Cu") (at 0 0) (uuid "%s")'
+          % _uid(("terminals",)))
+        a('    (attr through_hole board_only exclude_from_bom exclude_from_pos_files)')
+        a('    (property "Reference" "W1" (at 0 0) (layer "F.SilkS") (hide yes) '
+          '(uuid "%s") (effects (font (size 0.8 0.8) (thickness 0.12))))'
+          % _uid(("terminal_ref",)))
+        L.extend(terminal_pads)
+        a('  )')
+    # Physical pin identities stay the same from either face. The back
+    # lettering reads normally when the manufactured board is turned over.
+    marks = _kicad_pin_marks(d, vias, g, surface_polygons, test_terminals)
+    for pin in sorted(marks):
+        (x, y), dot = marks[pin]
+        for face in ("F", "B"):
+            justify = " (justify mirror)" if face == "B" else ""
+            a('  (gr_text "%d" (at %.4f %.4f) (layer "%s.SilkS") (uuid "%s")'
+              % (pin, x, -y, face, _uid(("pintxt", pin, face))))
+            a('    (effects (font (size 0.8 0.8) (thickness 0.12))%s))' % justify)
+            if dot is not None:
+                dx, dy = dot
+                a('  (gr_circle (center %.4f %.4f) (end %.4f %.4f) '
+                  '(stroke (width 0.35) (type solid)) (fill solid) '
+                  '(layer "%s.SilkS") (uuid "%s"))'
+                  % (dx, -dy, dx + 0.175, -dy, face, _uid(("dot", pin, face))))
     # board edge: square + centre hole + two leg slots (cutouts)
     h = g["half"]
     sq = [(-h, -h), (h, -h), (h, h), (-h, h)]
@@ -3957,19 +4025,20 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     """Write an Ansys Electronics Desktop (Maxwell 3D) build script.
 
     Run inside AEDT: Tools -> Run Script. Builds NATIVE ACIS geometry:
-      - every turn as a covered polyline swept to true copper thickness
+      - every turn as a closed, covered boundary of native arcs and lines,
+        swept to true copper thickness
       - through via columns as cylinders
       - all copper of each winding united into ONE conductor object (P1, S1)
       - PCB dielectric block (external edge = pcb_margin past the vias;
         internal pole hole + leg slots from the entered PCB parameters)
       - dielectric boolean: PCB minus copper (copper kept), per request
-      - DUAL ER core halves (ferrite, NOMINAL dims, NO core gap): legs mate
-        at the PCB mid-plane, so the PCB stack sits centered in the window.
-        Leftover window space is left empty (vacuum) - exclude it from
-        physics or fill it in Maxwell if preferred.
-    Units mm, true (non-exaggerated) z. The simulation region and
-    excitations (terminal via end faces) are left to the user.
+      - the selected nominal core assembly, center-post gap and bondline;
+        the PCB can be centered in the window or placed at a specified height.
+    Coordinates are in mm with true z. The magnetostatic build includes
+    the region, terminal sheets, excitations, inductance matrix and setup.
     Script is Python2/3 compatible for old (IronPython) and new AEDT.
+    decimate is retained for callers of the sampled-outline exporter; the
+    native winding contour is independent of the sampling step.
 
     layer_bodies=True (v7.9, used by export_q3d_script(layers_as_nets=True))
     builds the capacitance model instead: ONE conductor object PER COPPER
@@ -3990,7 +4059,7 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     placements, vias, meta = assemble_stack3d(d, plan, stack)
     g = pcb_geometry(d, meta, pcb_margin)
     colors = winding_colors(plan)
-    outline = _export_outline(d, decimate)
+    _validate_outline_step(decimate)
     Rv, rc = meta["via_ring_r"], meta["via_cyl_r"]
     t_cu = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
     n = len(stack.layer_windings)   # v7.1.2: UTILIZED layers incl. blanks
@@ -4119,41 +4188,46 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
                 'True, "UseMaterialAppearance:=", False, "IsLightweight:=", '
                 'False]' % (name, color, material, solve_inside))
 
+    def swept_profile(name, profile, z0, height, color, material):
+        # Adjacent segments share a point index. An arc adds its through
+        # point and endpoint; the last endpoint closes the covered sheet.
+        points = [profile[0][1]]
+        segments = []
+        for kind, _start, *rest in profile:
+            segment = ["NAME:PLSegment", "SegmentType:=", "Arc" if kind == "arc" else "Line",
+                       "StartIndex:=", len(points) - 1, "NoOfPoints:=", len(rest) + 1]
+            if kind == "arc":
+                segment += ["NoOfSegments:=", "0"]  # native continuous arc
+            segments.append(segment)
+            points.extend(rest)
+        params = [
+            "NAME:PolylineParameters", "IsPolylineCovered:=", True, "IsPolylineClosed:=", True,
+            ["NAME:PolylinePoints"] + [
+                ["NAME:PLPoint", "X:=", "%.9fmm" % x, "Y:=", "%.9fmm" % y, "Z:=", "%.6fmm" % z0]
+                for x, y in points],
+            ["NAME:PolylineSegments"] + segments,
+            ["NAME:PolylineXSection", "XSectionType:=", "None", "XSectionOrient:=", "Auto",
+             "XSectionWidth:=", "0mm", "XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm",
+             "XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"],
+        ]
+        w("oEditor.CreatePolyline(%r," % params)
+        w("    %s)" % attrs(name, color, material, "True"))
+        w('oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", "%s", '
+          '"NewPartsModelFlag:=", "Model"],' % name)
+        w('    ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", '
+          '"DraftType:=", "Round", "CheckFaceFaceIntersection:=", False, '
+          '"SweepVectorX:=", "0mm", "SweepVectorY:=", "0mm", '
+          '"SweepVectorZ:=", "%.6fmm"])' % height)
+
     winding_parts = {wd.name: [] for wd in plan.windings}
     layer_parts = {}                      # layer_bodies: turn object -> its parts
 
     for pl in sorted(placements, key=lambda q: q.layer):
-        xy = _rot2d(outline, pl.rot_deg)
-        z0 = pl.z_mm
-        name = "%s_t%d_L%02d" % (pl.winding, pl.turn, pl.layer + 1)
+        name = layer_net_name(pl)
         winding_parts[pl.winding].append(name)
         layer_parts[name] = [name]
-        pts, segs = [], []
-        npt = len(xy)
-        for i in range(npt):
-            pts.append('["NAME:PLPoint", "X:=", "%.6fmm", "Y:=", "%.6fmm", '
-                       '"Z:=", "%.6fmm"]' % (xy[i, 0], xy[i, 1], z0))
-        pts.append('["NAME:PLPoint", "X:=", "%.6fmm", "Y:=", "%.6fmm", '
-                   '"Z:=", "%.6fmm"]' % (xy[0, 0], xy[0, 1], z0))
-        for i in range(npt):
-            segs.append('["NAME:PLSegment", "SegmentType:=", "Line", '
-                        '"StartIndex:=", %d, "NoOfPoints:=", 2]' % i)
-        w("oEditor.CreatePolyline(")
-        w('    ["NAME:PolylineParameters", "IsPolylineCovered:=", True, '
-          '"IsPolylineClosed:=", True,')
-        w('     ["NAME:PolylinePoints", %s],' % ", ".join(pts))
-        w('     ["NAME:PolylineSegments", %s],' % ", ".join(segs))
-        w('     ["NAME:PolylineXSection", "XSectionType:=", "None", '
-          '"XSectionOrient:=", "Auto", "XSectionWidth:=", "0mm", '
-          '"XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm", '
-          '"XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"]],')
-        w("    %s)" % attrs(name, rgb(pl.winding), "copper", "True"))
-        w('oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", '
-          '"%s", "NewPartsModelFlag:=", "Model"],' % name)
-        w('    ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", '
-          '"DraftType:=", "Round", "CheckFaceFaceIntersection:=", False, '
-          '"SweepVectorX:=", "0mm", "SweepVectorY:=", "0mm", '
-          '"SweepVectorZ:=", "%.6fmm"])' % t_cu)
+        swept_profile(name, winding_segments(d, pl.rot_deg), pl.z_mm, t_cu,
+                      rgb(pl.winding), "copper")
         w("")
 
     if d.via_drill_mm is not None:
@@ -4287,39 +4361,9 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
       '"Height:=", "%.6fmm", "WhichAxis:=", "Z", "NumSides:=", "0"],'
       % (g["hole_r"], z_top + 2))
     w("    %s)" % attrs("CUT_POLE", "(120 120 120)", "vacuum", "True"))
-    # The cutout tools use the same exact three-point arcs as PCB artwork.
-    # Each shared endpoint is stored once; the repeated first point closes
-    # the last segment exactly as in the covered winding polylines.
     for side, label in ((+1, "R"), (-1, "L")):
-        tool_name = "CUT_SLOT_" + label
-        profile = _slot_segments(g, side)
-        points = [profile[0][1]]
-        segments = []
-        for kind, start, *rest in profile:
-            segment = ["NAME:PLSegment", "SegmentType:=", "Arc" if kind == "arc" else "Line",
-                       "StartIndex:=", len(points) - 1, "NoOfPoints:=", len(rest) + 1]
-            if kind == "arc":
-                segment += ["NoOfSegments:=", "0"]  # native continuous arc
-            segments.append(segment)
-            points.extend(rest)
-        params = [
-            "NAME:PolylineParameters", "IsPolylineCovered:=", True, "IsPolylineClosed:=", True,
-            ["NAME:PolylinePoints"] + [
-                ["NAME:PLPoint", "X:=", "%.9fmm" % x, "Y:=", "%.9fmm" % y, "Z:=", "-1mm"]
-                for x, y in points],
-            ["NAME:PolylineSegments"] + segments,
-            ["NAME:PolylineXSection", "XSectionType:=", "None", "XSectionOrient:=", "Auto",
-             "XSectionWidth:=", "0mm", "XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm",
-             "XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"],
-        ]
-        w("oEditor.CreatePolyline(%r," % params)
-        w("    %s)" % attrs(tool_name, "(120 120 120)", "vacuum", "True"))
-        w('oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", "%s", '
-          '"NewPartsModelFlag:=", "Model"],' % tool_name)
-        w('    ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", '
-          '"DraftType:=", "Round", "CheckFaceFaceIntersection:=", False, '
-          '"SweepVectorX:=", "0mm", "SweepVectorY:=", "0mm", '
-          '"SweepVectorZ:=", "%.6fmm"])' % (z_top + 2))
+        swept_profile("CUT_SLOT_" + label, _slot_segments(g, side), -1.0, z_top + 2,
+                      "(120 120 120)", "vacuum")
     w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "PCB", '
       '"Tool Parts:=", "CUT_POLE,CUT_SLOT_R,CUT_SLOT_L"],')
     w('    ["NAME:SubtractParameters", "KeepOriginals:=", False])')
@@ -4381,38 +4425,6 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
          if leg_shape["kind"] == "flat" else "window arc to the leg edge",
          leg_shape["ro"], leg_shape["rt"]))
 
-    def swept_profile(name, profile, z0, height):
-        # Covered closed polyline of lines and three-point arcs swept along
-        # z: the idiom of the PCB cut-out tools above. Each shared end point
-        # is stored once; the repeated first point closes the last segment.
-        points = [profile[0][1]]
-        segments = []
-        for kind, _start, *rest in profile:
-            segment = ["NAME:PLSegment", "SegmentType:=", "Arc" if kind == "arc" else "Line",
-                       "StartIndex:=", len(points) - 1, "NoOfPoints:=", len(rest) + 1]
-            if kind == "arc":
-                segment += ["NoOfSegments:=", "0"]  # native continuous arc
-            segments.append(segment)
-            points.extend(rest)
-        params = [
-            "NAME:PolylineParameters", "IsPolylineCovered:=", True, "IsPolylineClosed:=", True,
-            ["NAME:PolylinePoints"] + [
-                ["NAME:PLPoint", "X:=", "%.9fmm" % x, "Y:=", "%.9fmm" % y, "Z:=", "%.6fmm" % z0]
-                for x, y in points],
-            ["NAME:PolylineSegments"] + segments,
-            ["NAME:PolylineXSection", "XSectionType:=", "None", "XSectionOrient:=", "Auto",
-             "XSectionWidth:=", "0mm", "XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm",
-             "XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"],
-        ]
-        w("oEditor.CreatePolyline(%r," % params)
-        w("    %s)" % attrs(name, "(110 110 125)", ferr_mat, "True"))
-        w('oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", "%s", '
-          '"NewPartsModelFlag:=", "Model"],' % name)
-        w('    ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", '
-          '"DraftType:=", "Round", "CheckFaceFaceIntersection:=", False, '
-          '"SweepVectorX:=", "0mm", "SweepVectorY:=", "0mm", '
-          '"SweepVectorZ:=", "%.6fmm"])' % height)
-
     def plate(name, z0, height):
         hx, hy = ca / 2, cb / 2
         r = min(core.r_outer, hx, hy)
@@ -4438,7 +4450,7 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
                 arc_end = (cx, cy - sy * r)
             profile.append(("line", start, end))
             profile.append(("arc", end, (cx - sx * k, cy - sy * k), arc_end))
-        swept_profile(name, profile, z0, height)
+        swept_profile(name, profile, z0, height, "(110 110 125)", ferr_mat)
 
     if gap_mm > 0:
         w("# CENTER-POST gap %.3f mm (%s)." % (gap_mm,
@@ -4475,7 +4487,7 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
                             "True"))
         for stag, side in (("R", +1), ("L", -1)):
             swept_profile("LEG_%s_%s" % (tag, stag),
-                          _slot_segments(leg_frame, side), leg_z0, wh)
+                          _slot_segments(leg_frame, side), leg_z0, wh, "(110 110 125)", ferr_mat)
         w('oEditor.Unite(["NAME:Selections", "Selections:=", '
           '"CORE_%s,POLE_%s,LEG_%s_R,LEG_%s_L"],' % (tag, tag, tag, tag))
         w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
@@ -9311,6 +9323,7 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
                               **({"layer_bodies": True} if layers_as_nets else {}))
         src = base.read_text(encoding="utf-8")
 
+    src = src.replace("# Ansys Maxwell 3D build script", "# Ansys Q3D Extractor build script", 1)
     src = src.replace(
         'oProject.InsertDesign("Maxwell 3D", "planar_xfmr_q3d", '
         '"Magnetostatic", "")',
