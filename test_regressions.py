@@ -48,8 +48,10 @@ class EngineeringRegressionTests(unittest.TestCase):
         no_blank = pm.Stackup(["P1", "P1", "S1"])
         with_blank = pm.Stackup(["P1", "-", "P1", "S1"])
         def matrix(stack):
-            return pm.ac_open_r_matrix(self.d, self.plan, stack, 1e6,
-                                       core=self.core, R_turn_dc=.001)["R_ohm"]
+            # counted from the top face: with the core return of v7.10.0 a blank
+            # also moves the layers below it within the window
+            return pm.ac_open_r_matrix(self.d, self.plan, stack, 1e6, core=self.core,
+                                       R_turn_dc=.001, mmf_return="face")["R_ohm"]
         # Separating two series turns adds link-via DCR, but a blank cannot
         # generate another layer of eddy-current loss.
         a = np.asarray(matrix(no_blank))

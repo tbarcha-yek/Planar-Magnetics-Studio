@@ -12,6 +12,36 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.10.0 AC resistance: the drive beside every number, and the copper
+        resistance matrix (toolkit header). A current field per winding
+        sets the drive: blank is the normalized balanced set (1 A in an
+        inductor's only winding), a signed RMS current for every winding
+        is any other drive, and 0 leaves a winding open. Plots has two
+        views. Winding losses lists signed current, DC resistance, watts
+        and effective resistance of every winding with the total, above
+        the MMF and frequency charts; an open winding shows its induced
+        loss and no effective resistance. R matrix shows the matrix in
+        milliohms with its sign convention and the limits of the model,
+        and the terms that add up to the loss of the drive. The tiles
+        follow the view. Results, Report text and Copy results carry the
+        drive, the watts and the matrix with more digits. Nothing else
+        changed.
+  v7.9.1 Corrections from the independent engineering audit (toolkit
+        header). Operating point: a "Winding currents" choice (by design
+        type, forward pulses, flyback, DC plus ripple, sine); copper loss
+        as its DC and AC parts, with a LOWER BOUND badge on a gapped part
+        whose 3D AC factor is 1; a via-barrel row in the margin chart; a
+        badge that names the checks made; the on-voltage field names the
+        driven winding. Via check: the smallest gap from a via land to
+        another winding and to its own winding as two tiles, each against
+        the copper spacing; a same-winding gap below the spacing shows
+        amber. Winding capacitance: "Capacitance from" - plates, far
+        layers and core (the default) or adjacent plates only. AC
+        resistance: the MMF chart shows where the core takes a net MMF.
+        Inductance: an ungapped set uses the catalog A_L, with the
+        ideal-mating value beside it; four windings show the leakage
+        matrix. The coating note quotes IPC-2221's 0.13 mm beside the
+        0.3 mm design value. Analysis windows accept a choice field.
   v7.9.0 Q3D layer matrix. Design review, Export tab: the Q3D Extractor
         dialog has a "Nets" choice - one per winding (as before) or one
         per layer, which writes the capacitance-only build with every
@@ -160,7 +190,7 @@ Run:  python planar_magnetics_studio.py
 ================================================================================
 """
 
-__version__ = "7.9.0"
+__version__ = "7.10.0"
 
 import json
 import math
@@ -202,7 +232,7 @@ from planar_magnetics_toolkit import (CoreDims, Margins, Winding, validate_cente
                                         material_models_for, mat_adapter,
                                         core_from_json, resolve_A_L_nH,
                                         BLANK_LAYER, turn_dcr_fdm,
-                                        turn_dcr_analytic, ac_resistance,
+                                        turn_dcr_analytic,
                                         ROUTED_CORNER_MIN_MM)
 
 # v6.8: the core and material libraries live in JSON files next to the
@@ -281,8 +311,13 @@ def _core_outline_note(name):
 
 Q3D_NETS = ("one per winding", "one per layer")     # v7.9: the Q3D export's net choice
 GLOBAL_CUTOUT_MARGIN = 0.15      # mm, diametral; the default for every pcb2core_* value
-COATED_SPACING = 0.3             # mm: IPC-2221 Table 6-1 column A5, 31-50 V
-UNCOATED_SPACING = 0.6           # mm: column B2 (uncoated external), 31-50 V
+# v7.9.1 wording. IPC-2221 Table 6-1, 31-50 V: column A5 (external conductors
+# with conformal coating) asks for 0.13 mm and column B2 (uncoated external)
+# for 0.6 mm. The coated default of 0.3 mm is this app's design value, above
+# the A5 minimum; it is not the table entry.
+COATED_SPACING = 0.3             # mm: design value for coated boards (A5 minimum 0.13)
+UNCOATED_SPACING = 0.6           # mm: IPC-2221 column B2 (uncoated external), 31-50 V
+IPC_A5_31_50V = 0.13             # mm: IPC-2221 Table 6-1 column A5, 31-50 V
 CUTOUT_FIELDS = ("pcb2core_din", "pcb2core_dout", "pcb2core_a", "pcb2core_bd",
                  "pcb2core_c")
 # Smallest inside-corner radius a board router normally leaves (a 0.5 mm
@@ -1117,10 +1152,11 @@ class CoilApp(tk.Tk):
                                         row=row, column=0, columnspan=2, sticky="w")
                     row += 1
                     ttk.Label(margins, style="Note.TLabel", wraplength=note_wrap, justify="left",
-                              text="Coated boards may use %g mm at 31-50 V (IPC-2221 A5). "
-                                   "Without coating the spacing is %g mm (B2); unticking "
-                                   "raises a smaller value to it."
-                                   % (COATED_SPACING, UNCOATED_SPACING)).grid(
+                              text="Coated boards: %g mm design value. IPC-2221 Table 6-1 "
+                                   "column A5 allows %g mm at 31-50 V. Without coating "
+                                   "the spacing is %g mm (column B2); unticking raises a "
+                                   "smaller value to it."
+                                   % (COATED_SPACING, IPC_A5_31_50V, UNCOATED_SPACING)).grid(
                                        row=row, column=0, columnspan=2, sticky="w", pady=(0, 4))
                     row += 1
                     continue
@@ -1329,10 +1365,17 @@ class CoilApp(tk.Tk):
             label.configure(text="—" if value is None else f"{value:.{decimals}f}")
         material = self._current_mat()
         modeled = resolve_A_L_nH(material, core, self.gap_mm, self.t_adh_um)
-        detail = f"Assembly model    {modeled:,.0f} nH/turn²"
+        ideal = resolve_A_L_nH(material, core, self.gap_mm, self.t_adh_um, mating="ideal")
         catalog = material.get("A_L0_nH")
-        if catalog and material.get("A_L0_source") != "estimated":
-            detail += f"\nCatalog ungapped    {catalog:,.0f} nH/turn²"
+        if modeled < ideal * (1 - 1e-12):
+            # v7.9.1: no gap or bondline large enough to matter, so the mated
+            # set is taken at the vendor's value, not at ideal mating.
+            detail = (f"Assembly model    {modeled:,.0f} nH/turn² (catalog)"
+                      f"\nIdeal mating    {ideal:,.0f} nH/turn²")
+        else:
+            detail = f"Assembly model    {modeled:,.0f} nH/turn²"
+            if catalog and material.get("A_L0_source") != "estimated":
+                detail += f"\nCatalog ungapped    {catalog:,.0f} nH/turn²"
         self.assembly_readout.configure(text=detail)
         return True
 
@@ -2276,16 +2319,23 @@ class CoilApp(tk.Tk):
                 t_adh_um=self.t_adh_um, temp_C=float(prm["temp"]), name=name,
                 leakage=forms.get(prm.get("leak"), "inductors"),
                 capacitance=cap_forms.get(prm.get("cap"), "network"),
-                core_name=self.core_var.get())
+                core_name=self.core_var.get(),
+                pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
         except (ValueError, OSError) as exc:
             messagebox.showerror("LTspice export failed", str(exc), parent=self)
             return
         model = result["model"]
         switched = ""
         if model["requested_form"] == "inductors" and model["form"] == "coupling":
-            switched = ("\n\nThe leakage star of this stack has a negative leg (%s), so the "
-                        "leakage is carried by coupling factors instead of separate inductors."
-                        % ", ".join(model["negative_star"]))
+            if model.get("leakage_form") == "matrix":
+                # v7.9.1: four windings have six pair leakages, more than four inductors hold
+                switched = ("\n\n%d windings have more pair leakages than one inductor per "
+                            "winding can hold, so the leakage is carried by coupling factors "
+                            "instead of separate inductors." % len(model["names"]))
+            else:
+                switched = ("\n\nThe leakage star of this stack has a negative leg (%s), so the "
+                            "leakage is carried by coupling factors instead of separate inductors."
+                            % ", ".join(model["negative_star"]))
         messagebox.showinfo(
             "LTspice folder exported",
             "Wrote %d files to\n%s\n\nOpen %s_tb.asc in LTspice and run it. %s.asc is the "
@@ -2596,45 +2646,65 @@ class CoilApp(tk.Tk):
         colors = winding_colors(plan)
         fields = [("f", "Frequency (kHz)", f"{self.default_f_khz:g}"),
                   ("t", "Copper temp (°C)", f"{self.default_temp_C:g}")]
+        # v7.10.0: the drive the losses are for. Blank is the balanced set (1 A
+        # in an inductor's only winding); a signed RMS current per winding is
+        # any other drive, and 0 leaves a winding open.
+        fields += [("I " + w.name, f"{w.name} current (A)", None) for w in plan.windings]
+
+        # v7.9.1: a net MMF (a single winding has nothing to balance it) returns
+        # through the core where its gap is, for this board position
+        where = dict(gap_mm=self.gap_mm, t_adh_um=self.t_adh_um, mat=self._current_mat(),
+                     pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
 
         def render(fig, p):
             if p["f"] <= 0:
                 raise ValueError("Frequency must be positive.")
+            entered = {w.name: p["I " + w.name] for w in plan.windings}
+            given = [value is not None for value in entered.values()]
+            if any(given) and not all(given):
+                raise ValueError("Enter a signed RMS current for every winding, or leave them "
+                                 "all blank for the balanced set.")
+            if all(given) and not any(entered.values()):
+                raise ValueError("At least one winding needs a current. Leave the current "
+                                 "fields blank for the %s." % (
+                                     "balanced set" if len(plan.windings) > 1 else "1 A reference"))
             return render_acr_fig(fig, d, plan, stack, f_hz=p["f"] * 1e3,
-                                  temp_C=p["t"], core=core)
+                                  temp_C=p["t"], core=core,
+                                  winding_currents=entered if all(given) else None, **where)
 
-        def present(fig, result, p, report):
-            curves = self._report_curves(report, 1)
-            if len(curves) == len(plan.windings):
-                freqs = curves[0][0]
-                sweep = {w.name: c[1] for w, c in zip(plan.windings, curves)}
-            else:
-                freqs = [10 ** (4 + 3 * k / 59) for k in range(60)]
-                solved = [ac_resistance(d, plan, stack, f, p["t"], core=core,
-                                        R_turn_dc=result["R_turn_dc"]) for f in freqs]
-                sweep = {w.name: [r["windings"][w.name]["Fr_eff"] for r in solved]
-                         for w in plan.windings}
-            visuals.figure_acr(fig, result, (freqs, sweep), plan, stack, colors)
+        def present(fig, result, p, _report, view="losses"):
+            sweep = result["sweep"]               # the curves the report was drawn from
+            visuals.figure_acr(fig, result, (sweep["f_hz"], sweep["Fr_eff"]), plan, stack,
+                               colors, view=view)
 
         return self._analysis_window(
             "acr", "AC resistance", fields, render, present,
-            lambda result, p: visuals.summarize_acr(result, plan, colors, stack.cu_weight))
+            lambda result, p: visuals.summarize_acr(result, plan, colors, stack.cu_weight),
+            views=(("losses", "Winding losses"), ("matrix", "R matrix")))
 
     def show_caps(self):
-        _, _, d, _ = self.coil_state
+        core, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
         colors = winding_colors(plan)
+        # v7.9.1: the layers with one layer between them and the path through
+        # the floating core are part of the estimate; the plates alone remain
+        # available for comparison with earlier versions.
+        models = ("plates, far layers and core", "adjacent plates only")
+        bottom = self.pcb_c_bot_mm
 
         def render(fig, p):
             if p["f"] <= 0:
                 raise ValueError("Frequency must be positive.")
-            result = render_cap_fig(fig, d, plan, stack, f_hz=p["f"] * 1e3)
+            result = render_cap_fig(fig, d, plan, stack, f_hz=p["f"] * 1e3,
+                                    core=core if p["model"] == models[0] else None,
+                                    pcb_bottom_clearance_mm=bottom)
             result["has_barrier"] = bool(plan.of_role("secondary"))
             return result
 
         return self._analysis_window(
             "cap", "Winding capacitance",
-            [("f", "Loss analysis (kHz)", f"{self.default_f_khz:g}")], render,
+            [("f", "Loss analysis (kHz)", f"{self.default_f_khz:g}"),
+             ("model", "Capacitance from", models[0], models)], render,
             lambda fig, result, p, _report: visuals.figure_cap(fig, result, plan, stack, colors),
             lambda result, p: visuals.summarize_cap(result, plan, colors))
 
@@ -2668,14 +2738,23 @@ class CoilApp(tk.Tk):
         grade, mat = self.core_material, self._current_mat()
         gap, bond = self.gap_mm, self.t_adh_um
         on_time = min(1.286, 500 / self.default_f_khz)
-        fields = [("v", "On voltage (V)", "28"),
+        # v7.9.1: the pulse is applied to the first primary, and the label says so
+        driven = next(w.name for w in plan.windings if w.role == "primary")
+        # the current shape of the windings, each scaled to the RMS entered
+        shapes = ({"by design type": "auto", "DC plus ripple": "ripple", "sine": "sine"}
+                  if plan.kind == "inductor" else
+                  {"by design type": "auto", "forward pulses": "pulse", "flyback": "flyback",
+                   "sine": "sine"})
+        fields = [("v", f"On voltage at {driven} (V)", "28"),
                   ("on", "On time (µs)", f"{on_time:.6g}"),
                   ("f", "Switching (kHz)", f"{self.default_f_khz:g}"),
                   ("t", "Temperature (°C)", f"{self.default_temp_C:g}"),
                   ("j", "J limit (A/mm²)", "30"),
                   ("factor", "3D AC factor", "1.0"),
-                  ("b_start", "Start flux (mT)", None)]
+                  ("b_start", "Start flux (mT)", None),
+                  ("shape", "Winding currents", "by design type", list(shapes))]
         fields += [(w.name, f"{w.name} RMS (A)", "1.0") for w in plan.windings]
+        bottom = self.pcb_c_bot_mm
 
         def render(fig, p):
             if min(p[k] for k in ("v", "on", "f", "j", "factor")) <= 0:
@@ -2688,7 +2767,8 @@ class CoilApp(tk.Tk):
             return render_op_fig(fig, d, plan, stack, core, grade, mat, p["v"],
                                  p["on"] * 1e-6, p["f"] * 1e3, currents,
                                  temp_C=p["t"], gap_mm=gap, J_limit_A_mm2=p["j"],
-                                 acr_3d_factor=p["factor"], t_adh_um=bond, B_start_mT=p["b_start"])
+                                 acr_3d_factor=p["factor"], t_adh_um=bond, B_start_mT=p["b_start"],
+                                 waveform=shapes[p["shape"]], pcb_bottom_clearance_mm=bottom)
 
         return self._analysis_window(
             "op", "Operating point", fields, render,
@@ -2718,13 +2798,14 @@ class CoilApp(tk.Tk):
             parent=self)
         if not path:
             return
-        _, _, d, _ = self.coil_state
+        core_dims, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
         colors = winding_colors(plan)
         try:
             result = reduce_q3d_layer_matrix(
                 path, d, plan, stack, core=cores[prm["core"]],
-                unit=None if prm["unit"] == units[0] else prm["unit"])
+                unit=None if prm["unit"] == units[0] else prm["unit"],
+                core_dims=core_dims, pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
         except (ValueError, OSError) as exc:
             messagebox.showerror("Q3D layer matrix", str(exc), parent=self); return
         return self._analysis_window(

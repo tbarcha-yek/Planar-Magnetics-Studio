@@ -1,5 +1,10 @@
 """Native analysis windows and export forms for Planar Magnetics Studio.
 
+v7.10.0 AC resistance has two views, Winding losses and R matrix. A view can
+        bring its own KPI tiles (summarize() returns them under "views"),
+        so what belongs to one drive is not shown beside a matrix that no
+        drive changes. Results and the copied report carry the drive, the
+        watts in each winding and the full matrix with more digits.
 v7.6.0  The via check has no Slot detail tab (the cut-out corner is no longer
         a fit problem with the real core outline). AnalysisWindow takes
         `views`, a switch above the chart; DC resistance uses it for
@@ -276,13 +281,14 @@ def _report_data(kind, result):
         tables.append((title, columns, list(rows)))
 
     if kind == "via":
-        clear = r["worst_clear_mm"]
         edge, target = r["pcb_edge_clearance_mm"], r["pcb_edge_target_mm"]
         fit, fit_target = r["core_fit_clearance_mm"], r["core_fit_target_mm"]
         copper_ok = r["pcb_edge_ok"]
         copper_status = "Meets target" if copper_ok else "Below target"
         fit_status = "Meets target" if r["core_fit_ok"] else "Below target"
-        metrics = [("Foreign pad to winding", "No foreign pad" if clear is None else f"{clear:.3f} mm"),
+        spacing = r["copper_spacing_mm"]
+        other = r["via_other_clear_mm"]
+        metrics = [("Via land to another winding", "None" if other is None else f"{other:.3f} mm"),
                    ("Copper to cut-out", f"{edge:.3f} mm"),
                    ("MMC core to cut-out", f"{fit:.4f} mm")]
         name, turn = r["pcb_edge_at"]
@@ -299,6 +305,20 @@ def _report_data(kind, result):
                ("Via land", f"{via_gap:.4f}", f"{target:.4f}",
                 "Meets target" if via_gap + 1e-9 >= target else "Below target",
                 f"{via_winding}, site {site}, barrel {barrel}")])
+        lands = []
+        for which, label in (("other", "Another winding (isolation)"),
+                             ("same", "Another turn of its own winding")):
+            gap = r["via_%s_clear_mm" % which]
+            if gap is None:
+                lands.append((label, "—", f"{spacing:.4f}", "No such land", "—"))
+                continue
+            sw, k, _, wn, j = r["via_%s_at" % which]
+            lands.append((label, f"{gap:.4f}", f"{spacing:.4f}",
+                          "Meets target" if r["via_%s_ok" % which] else "Below target",
+                          f"{sw} via {k} beside {wn} turn {j}"))
+        table("Via lands beside copper they are not bonded to",
+              ("Separates the land from", "Actual (mm)", "Copper spacing (mm)", "Status",
+               "Minimum location"), lands)
         table("Outer-leg cut-outs", ("Dimension", "Value"), [
             ("Height (mm)", f"{r['slot_height_mm']:.4f}"),
             ("Leg opening (mm)", "not listed for this core" if opening is None
@@ -325,9 +345,43 @@ def _report_data(kind, result):
         metrics = [("Analysis frequency", f"{r['f_hz'] / 1000:g} kHz"),
                    ("Copper skin depth", f"{r['delta_mm'] * 1000:.1f} µm"),
                    ("Porosity factor η", f"{r['eta']:.3f}")]
-        table("Resistance by winding", ("Winding", "DC (mΩ)", "AC (mΩ)", "AC / DC"),
-              ((n, _number(v["R_dc"], 4, 1e3), _number(v["R_ac"], 4, 1e3),
-                _number(v["Fr_eff"], 4)) for n, v in r["windings"].items()))
+        back = r.get("mmf_return")
+        drive, matrix = r["drive"], r["matrix"]
+        if back and abs(r.get("net_MMF", 0.0)) > 1e-9:
+            metrics.append(("Net MMF returned at the joint", f"{100 * back['joint_share']:.0f} %"))
+        # v7.10.0: the signed current and the watts stand beside every effective
+        # resistance, and the matrix that holds every drive follows with its units.
+        table(f"Winding losses: {drive['label'][0].lower()}{drive['label'][1:]}",
+              ("Winding", "I (A)", "R dc (mΩ)", "Cu loss (mW)", "R eff (mΩ)", "R eff / R dc"),
+              [(n, f"{drive['currents'][n]:+.6f}" if drive["currents"][n] else "0",
+                _number(v["R_dc"], 4, 1e3), _number(v["P_cu_W"], 4, 1e3),
+                _number(v["R_ac"], 4, 1e3), _number(v["Fr_eff"], 4))
+               for n, v in r["windings"].items()]
+              + [("Total", "", "", _number(drive["P_W"], 4, 1e3), "", "")])
+        net = drive["net_At"]
+        model = matrix["model_parts"]
+        # short cells: a narrow window cuts a long one off without a sign
+        facts = [("Drive", f"{drive['label']}, one sine"),
+                 ("Frequency (kHz)", f"{r['f_hz'] / 1000:g}"),
+                 ("Copper temperature (°C)", f"{r['temp_C']:g}"),
+                 ("Sign of a current", "signed RMS, positive entering at IN"),
+                 ("Net ampere-turns (A·turn)", "0" if not net else f"{net:+.6g}"),
+                 ("Total copper loss (mW)", _number(drive["P_W"], 4, 1e3)),
+                 ("The same from the matrix, I′RI (mW)", _number(drive["P_matrix_W"], 4, 1e3)),
+                 ("Model", model["kind"]),
+                 ("Model, net MMF", model["net_mmf"]),
+                 ("Model, gap fringing", model["gap_fringing"])]
+        if back:            # every matrix entry is a drive with a net MMF, so the share belongs to it
+            facts.append(("Net MMF returned at the joint (%)", f"{100 * back['joint_share']:.0f}"))
+        table("Drive and model", ("Quantity", "Value"), facts)
+        names = matrix["names"]
+        table("Copper resistance matrix (mΩ)", ("Winding", *names),
+              ((name, *(_number(round(x * 1e3, 6) + 0.0, 6) for x in row))
+               for name, row in zip(names, matrix["R_ohm"])))
+        table("This drive from the matrix", ("Term", "mW"),
+              [(f"{who[0]} diagonal" if len(who) == 1 else f"{who[0]} × {who[1]} pair",
+                _number(round(watts * 1e3, 4) + 0.0, 4)) for who, watts in drive["terms"]]
+              + [("Total", _number(drive["P_matrix_W"], 4, 1e3))])
         table("Layer MMF and AC factor", ("Layer", "Winding", "F start", "F end", "m", "AC factor"),
               ((i, v["winding"], _number(v["F0"]), _number(v["Fh"]),
                 _number(v.get("m")), _number(v.get("Fr"))) for i, v in enumerate(r["profile"], 1)))
@@ -342,13 +396,32 @@ def _report_data(kind, result):
                for n, v in r["self"].items()))
         pairs = r["C_pairs_pF"]
         if pairs:
-            table("Winding pairs", ("Winding", "Partner", "Plate C (pF)"),
+            table("Winding pairs", ("Winding", "Partner",
+                                    "C (pF)" if r.get("strays") else "Plate C (pF)"),
                   ((a, b, _number(c)) for (a, b), c in pairs.items()))
         if r["interfaces"]:
             table("Adjacent copper interfaces", ("Layers", "Windings", "Gap (mm)", "Area (mm²)", "C (pF)"),
                   ((f"L{v['layers'][0]} – L{v['layers'][1]}", " / ".join(v["pair"]),
                     _number(v["s_mm"], 4), _number(v["area_mm2"], 2),
                     _number(v["C_pF"])) for v in r["interfaces"]))
+        strays, plates = r.get("strays"), r.get("plates_only")
+        if strays:
+            beside = [(f"L{v['layers'][0]} – L{v['layers'][1]}, one layer between",
+                       " / ".join(v["pair"]), _number(v["s_mm"], 4), _number(v["C_pF"]))
+                      for v in strays["skip"]]
+            beside += [(f"L{layer} to the core" + (" (face and edges)" if layer in strays["face_pF"]
+                                                    else " (edges)"), "", "", _number(value))
+                       for layer, value in strays["core_pF"].items()]
+            table("Beside the adjacent plates: the core floats", ("Coupling", "Windings", "Gap (mm)", "C (pF)"),
+                  beside + [("Layers with one layer between, total", "", "", _number(strays["skip_total_pF"])),
+                            ("Layers to the core, total", "", "", _number(strays["core_total_pF"]))])
+            rows = []
+            if r["has_barrier"]:
+                rows.append(("P–S barrier", _number(r["C_iso_pF"]), _number(plates["C_iso_pF"])))
+            rows += [(f"{n} self", _number(v["C_self_pF"]), _number(plates["self"][n]))
+                     for n, v in r["self"].items()]
+            table("With and without those terms", ("Quantity", "This result (pF)", "Adjacent plates alone (pF)"),
+                  rows)
     elif kind == "q3d":
         fea, app = r["fea"], r["app"]
 
@@ -388,29 +461,47 @@ def _report_data(kind, result):
             return f"{key} self, others shorted and floating"
         table("Seen from outside", ("Quantity", "Q3D (pF)", "Toolkit (pF)", "Difference"),
               ((label(key), *both(value, app["seen"][key])) for key, value in fea["seen"].items()))
-        only = [("Layers that are not neighbours, total", _number(fea["nonadjacent"]["total_pF"]))]
-        only += [(f"     L{a} – L{b}", _number(c)) for (a, b), c in fea["nonadjacent"]["largest"]
-                 if abs(c) >= 0.0005]
+        mine = app if r.get("app_strays") else None      # v7.9.1: the toolkit's own estimate
+
+        def pair(label, q3d, own):
+            return ((label, _number(q3d), "—" if own is None else _number(own),
+                     "—" if own is None else change(q3d, own)) if mine else (label, _number(q3d)))
+
+        only = [pair("Layers that are not neighbours, total", fea["nonadjacent"]["total_pF"],
+                     mine and mine["nonadjacent"]["total_pF"])]
+        only += [pair(f"     L{a} – L{b}", c, mine and mine["nonadjacent"]["pairs_pF"].get((a, b)))
+                 for (a, b), c in fea["nonadjacent"]["largest"] if abs(c) >= 0.0005]
         if fea["core"]:
             state = "floating" if fea["core"]["treated_as"] == "floating" else "grounded"
-            only.append((f"Layers to the core ({state}), total", _number(fea["core"]["total_pF"])))
-            only += [(f"     L{n}", _number(c)) for n, c in sorted(
-                fea["core"]["layers_pF"].items(), key=lambda item: -item[1])[:2]]
-        only.append(("Layers to the reference, total", _number(fea["reference"]["total_pF"])))
+            own_core = mine["core"] if mine else None
+            only.append(pair(f"Layers to the core ({state}), total", fea["core"]["total_pF"],
+                             own_core and own_core["total_pF"]))
+            only += [pair(f"     L{n}", c, own_core and own_core["layers_pF"].get(n))
+                     for n, c in sorted(fea["core"]["layers_pF"].items(),
+                                        key=lambda item: -item[1])[:2]]
+        only.append(pair("Layers to the reference, total", fea["reference"]["total_pF"], None))
         reach = fea["to_reference_pF"]
         if max(abs(c) for c in reach.values()) >= 0.0005:
             # seen from the terminals this includes the path through a floating core
-            only.append(("Winding terminals to the reference, total", _number(sum(reach.values()))))
-            only += [(f"     {t}", _number(c)) for t, c in reach.items()]
-        table("In the Q3D matrix and not in the toolkit's estimate", ("Coupling", "pF"), only)
+            only.append(pair("Winding terminals to the reference, total", sum(reach.values()), None))
+            only += [pair(f"     {t}", c, None) for t, c in reach.items()]
+        if mine:
+            table("Beside the adjacent plates", ("Coupling", "Q3D (pF)", "Toolkit (pF)", "Difference"), only)
+        else:
+            table("In the Q3D matrix and not in the toolkit's estimate", ("Coupling", "pF"), only)
     elif kind == "coupling":
         names = r["names"]
         metrics = [("Primary inductance", f"{r['L_p_H'] * 1e6:.3f} µH"),
                    ("Modeled A_L at design gap", f"{r['A_L_nH']:,.1f} nH/turn²")]
         if r.get("catalog_A_L0_nH") is not None:
             metrics.append(("Catalog A_L, ungapped", f"{r['catalog_A_L0_nH']:,.1f} nH/turn²"))
-        for title, matrix, scale, digits in (("Inductance matrix (µH)", r["L_H"], 1e6, 4),
-                                              ("Coupling coefficients", r["k_matrix"], 1, 6)):
+        if r.get("A_L_capped"):
+            metrics.append(("Ideal mating would give", f"{r['A_L_ideal_nH']:,.1f} nH/turn²"))
+        shown = [("Inductance matrix (µH)", r["L_H"], 1e6, 4),
+                 ("Coupling coefficients", r["k_matrix"], 1, 6)]
+        if r.get("leakage_form") == "matrix":
+            shown.append(("Leakage matrix (nH): window-field energy ½·I′GI", r["leakage_H"], 1e9, 4))
+        for title, matrix, scale, digits in shown:
             if title.startswith("Coupling") and len(names) == 1:
                 continue
             table(title, ("Winding", *names), ((name, *(_number(x, digits, scale) for x in row))
@@ -424,24 +515,49 @@ def _report_data(kind, result):
         state = ("Start flux needed" if r["flux_basis"] == "unknown" else "Reference unavailable")
         metrics = [("Flux swing ΔB", f"{r['dB_mT']:.1f} mT"),
                    (comparison, state if B_ok is None else f"{100 * B:.1f}%   {'Pass' if B_ok else 'Fail'}"),
-                   ("AC copper + core estimate", "Unavailable" if r["P_total_W"] is None
+                   ("Copper + core estimate", "Unavailable" if r["P_total_W"] is None
                     else f"{r['P_total_W']:.3f} W")]
-        table("Fundamental copper loss and RMS transport-current density",
-              ("Winding", "RMS (A)", "1D AC (mΩ)", "Loss (W)", "J avg (A/mm²)", "J pk (A/mm²)", "J check"),
-              ((n, _number(w["I_rms"]), _number(w["R_ac_ohm"], 4, 1e3), _number(w["P_cu_W"], 4),
-                _number(w["J_avg_A_mm2"], 2), _number(w["J_pk_A_mm2"], 2),
-                "Pass" if w["J_ok"] else "Fail") for n, w in r["windings"].items()))
-        table("Magnetic and loss quantities", ("Quantity", "Result", "Unit"), [
+        wave = r["waveform"]
+        table("Copper loss: the DC part on the DC resistance, the AC part on the 1-D layer model",
+              ("Winding", "RMS (A)", "DC (A)", "AC RMS (A)", "R dc (mΩ)", "R ac, effective (mΩ)",
+               "DC loss (W)", "AC loss (W)", "Loss (W)"),
+              ((n, _number(w["I_rms"]), _number(abs(w["I_dc"])), _number(w["I_ac_rms"]),
+                _number(w["R_dc_ohm"], 4, 1e3), _number(w["R_ac_ohm"], 4, 1e3),
+                _number(w["P_dc_W"], 4), _number(w["P_ac_W"], 4), _number(w["P_cu_W"], 4))
+               for n, w in r["windings"].items()))
+        via = r.get("via")
+        table("Checks at the RMS current entered",
+              ("Winding", "J avg (A/mm²)", "J pk (A/mm²)", "J check", "Per via barrel (A)",
+               "Chart value (A)", "Via check"),
+              ((n, _number(w["J_avg_A_mm2"], 2), _number(w["J_pk_A_mm2"], 2),
+                "Pass" if w["J_ok"] else "Fail",
+                "—" if w["via_ok"] is None else _number(w["via_A_per_barrel"]),
+                "—" if via is None else _number(via["I_chart_A"]),
+                "—" if w["via_ok"] is None else ("Pass" if w["via_ok"] else "Fail"))
+               for n, w in r["windings"].items()))
+        rows = [
             ("Magnetizing inductance", _number(r["L_m_H"], 3, 1e6), "µH"),
             ("On-pulse magnetizing current change", _number(r["dI_mag_A"], 4), "A"),
             ("Initial flux" + (" (assumed zero)" if r["flux_basis"] == "assumed_zero" else ""),
              _number(r["B_start_mT"], 2), "mT"),
             ("End of on-pulse flux", _number(r["B_end_mT"], 2), "mT"),
-            ("Maximum |B| during on-pulse", _number(r["B_peak_mT"], 2), "mT"),
+            ("Maximum |B| during on-pulse, on A_e", _number(r["B_peak_mT"], 2), "mT"),
+            ("The same at the smallest core section", _number(r["B_peak_min_mT"], 2), "mT"),
+            ("Effective / smallest core section", f"{r['A_e_mm2']:g} / {r['A_min_mm2']:g}", "mm²"),
             ("Material flux reference", _number(r["B_limit_mT"], 1), "mT"),
             ("Peak current-density limit", _number(r["J_limit_A_mm2"], 2), "A/mm²"),
+            ("Copper loss, DC part", _number(r["P_cu_dc_W"], 4), "W"),
+            ("Copper loss, AC part", _number(r["P_cu_ac_W"], 4), "W"),
             ("Copper loss", _number(r["P_cu_W"], 4), "W"),
-            ("Core loss", _number(r["core_loss"]["P_W"], 4), "W")])
+            ("Core loss", _number(r["core_loss"]["P_W"], 4), "W"),
+            ("Harmonics summed", str(wave["harmonics"]), f"to {wave['f_top_hz'] / 1e6:.3g} MHz"),
+            ("Net ampere-turns, DC", _number(r["net_dc_At"]), "A·turn"),
+            ("Net ampere-turns, AC RMS", _number(r["net_ac_rms_At"]), "A·turn")]
+        near = r["core_loss"].get("near_join")
+        if near:
+            rows.append((f"Core loss by the band on the other side of {near['f_join_Hz'] / 1e3:g} kHz",
+                         _number(near["Pv_other_kW_m3"], 1), "kW/m³"))
+        table("Magnetic and loss quantities", ("Quantity", "Result", "Unit"), rows)
     return metrics, tables
 
 
@@ -585,11 +701,15 @@ class AnalysisWindow(tk.Toplevel):
         super().__init__(parent)
         self.title(title)
         self.configure(bg=PAPER)
+        # v7.9.1: a field is (key, caption, default) for a number, or
+        # (key, caption, default, choices) for a pick list; kept as four items.
+        fields = [tuple(f) + (None,) * (4 - len(f)) for f in (fields or [])]
         self.kind, self.fields, self.render = kind, fields, render
         self.present, self.summarize = present, summarize
         self.views = tuple(views or ())
         self.view = tk.StringVar(value=self.views[0][0] if self.views else "")
         self._shown = None                  # (result, values, report figure)
+        self._summary = None                # tiles and badge of the last solve
         self.context = context
         self.entries = {}
         self.result = None
@@ -613,7 +733,7 @@ class AnalysisWindow(tk.Toplevel):
         tk.Frame(self, bg=LINE, height=1).pack(fill="x")
         self.status = tk.StringVar()
         if fields:
-            for key, _, default in fields:
+            for key, _, default, _choices in fields:
                 var = tk.StringVar(value="" if default is None else str(default))
                 var.trace_add("write", lambda *_: self.status.set(
                     "Inputs changed. Select Recompute to update the displayed result."))
@@ -630,7 +750,12 @@ class AnalysisWindow(tk.Toplevel):
         self.status_label = _label(footer, "", 9, MUTED, textvariable=self.status, wraplength=580,
                                    justify="left")
         self.status_label.pack(side="left", fill="x", expand=True)
-        footer.bind("<Configure>", lambda e: self.status_label.configure(wraplength=max(120, e.width - 160)))
+
+        def fit_status(event):
+            # room for the button at any display scaling, so a long status line wraps before it
+            reserve = max(160, self.copy_button.winfo_reqwidth() + 36)
+            self.status_label.configure(wraplength=max(120, event.width - reserve))
+        footer.bind("<Configure>", fit_status)
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, padx=12, pady=(7, 2))
         self.plot_page = tk.Frame(self.tabs, bg=PAPER)
@@ -719,11 +844,16 @@ class AnalysisWindow(tk.Toplevel):
         inputs = tk.Frame(controls, bg=PAPER)
         inputs.grid(row=0, column=0, sticky="ew" if len(self.fields) > 2 else "w")
         cells = []
-        for key, caption, _ in self.fields:
+        for key, caption, _, choices in self.fields:
             cell = tk.Frame(inputs, bg=PAPER)
             _label(cell, caption, 9, MUTED).pack(anchor="w")
-            ttk.Entry(cell, width=8 if len(self.fields) > 2 else 16,
-                      textvariable=self.entries[key]).pack(fill="x")
+            if choices:
+                room = 8 if len(self.fields) > 2 else max(16, max(map(len, choices)) + 1)
+                ttk.Combobox(cell, width=room, state="readonly", values=list(choices),
+                             textvariable=self.entries[key]).pack(fill="x")
+            else:
+                ttk.Entry(cell, width=8 if len(self.fields) > 2 else 16,
+                          textvariable=self.entries[key]).pack(fill="x")
             cells.append(cell)
         columns = 0
         def layout(width):
@@ -731,8 +861,9 @@ class AnalysisWindow(tk.Toplevel):
             count = max(1, min(6, len(cells), width // 124))
             if columns == count:
                 return
+            even = "fields" if len(cells) > 2 else ""      # one or two keep their own width
             for i in range(max(count, columns)):
-                inputs.columnconfigure(i, weight=int(i < count), uniform="fields" if i < count else "")
+                inputs.columnconfigure(i, weight=int(i < count), uniform=even if i < count else "")
             columns = count
             for i, cell in enumerate(cells):
                 cell.grid(row=i // count, column=i % count, sticky="ew", padx=4, pady=2)
@@ -746,8 +877,14 @@ class AnalysisWindow(tk.Toplevel):
         if self._running:
             return
         values = {}
-        for key, caption, default in self.fields:
+        for key, caption, default, choices in self.fields:
             raw = self.entries[key].get().strip()
+            if choices:
+                if raw not in choices:
+                    self._error(f"Choose one of the listed values for {caption}.")
+                    return
+                values[key] = raw
+                continue
             if default is None and not raw:
                 values[key] = None
                 continue
@@ -771,17 +908,19 @@ class AnalysisWindow(tk.Toplevel):
             notes = _chart_only(fig, self.kind)
             metrics, tables = _report_data(self.kind, result)
             if self.kind == "acr":
+                notes += "\n\n" + result["report"]      # v7.10.0: the drive, the watts and the matrix
                 risks = [f"{name}: {w['circulating_risk']}" for name, w in result["windings"].items()
                          if w.get("circulating_risk")]
                 if risks:
                     notes += "\n\n" + "\n".join(risks)
             summary = self.summarize(result, values) if self.summarize else None
+            self._summary = summary
             self._shown = (result, values, fig)
             if self.present is not None:
                 fig = self._presented(result, values, fig)
             self._install(fig, metrics, tables, notes, values, summary)
             if self.kind == "via":
-                for metric, ok in ((1, result["pcb_edge_ok"]),
+                for metric, ok in ((0, result["via_other_ok"]), (1, result["pcb_edge_ok"]),
                                    (2, result["core_fit_ok"])):
                     if not ok:
                         for labels in self.metric_values:
@@ -791,18 +930,59 @@ class AnalysisWindow(tk.Toplevel):
                 name, turn = result["pcb_edge_at"]
                 edge = result["pcb_edge_clearance_mm"]
                 target = result["pcb_edge_target_mm"]
-                warnings = []
+                warnings, cautions = [], []
                 if not result["pcb_edge_ok"]:
                     warnings.append(f"{name} turn {turn} falls below the copper setback target "
                                     f"({edge:.3f} / {target:.3f} mm).")
                 if not result["core_fit_ok"]:
                     warnings.append("MMC core clearance falls below its target.")
-                self.status.set(" ".join(warnings) if warnings else
+                spacing = result["copper_spacing_mm"]
+                for which, what, said in (("other", "another winding", warnings),
+                                          ("same", "its own winding", cautions)):
+                    if not result["via_%s_ok" % which]:
+                        sw, k, _, wn, j = result["via_%s_at" % which]
+                        said.append(
+                            f"{sw} via {k} sits {result['via_%s_clear_mm' % which]:.3f} mm from "
+                            f"{wn} turn {j} ({what}), below the {spacing:.3f} mm copper spacing"
+                            + ("." if which == "other" else
+                               ": a gap inside one winding, not an isolation gap."))
+                self.status.set(" ".join(warnings + cautions) if warnings or cautions else
                                 "Solid via lands bond to the layer. Dotted lands pass through. "
                                 "The diamond marks minimum copper setback.")
-                self.status_label.configure(foreground=ERROR if warnings else MUTED)
+                self.status_label.configure(
+                    foreground=ERROR if warnings else TONES["warn"] if cautions else MUTED)
             elif self.kind == "op":
-                self.status.set(result["flux_note"] + " Copper loss uses simultaneous fundamental RMS currents.")
+                over = [name for name, passed in result["checks"] if passed is False]
+                notes = [result["flux_note"], "Copper: " + result["waveform"]["text"] + "."]
+                notes += result["waveform"]["notes"]
+                if result["gap_fringe_excluded"]:
+                    notes.append("Gapped core: the AC copper loss leaves out the gap-fringe field. "
+                                 "Enter a 3D AC factor from a field solve to include it.")
+                elif result["gap_fringe_in_factor"]:
+                    notes.append("Gapped core: the 3D AC factor entered has to stand for the "
+                                 "gap-fringe field.")
+                if over:
+                    notes.insert(0, "Over limit: " + ", ".join(over) + ".")
+                self.status.set(" ".join(notes))
+                self.status_label.configure(foreground=ERROR if over else MUTED)
+            elif self.kind == "acr":
+                drive = result["drive"]
+                said = []
+                if result.get("gapped") and abs(result.get("net_MMF", 0.0)) > 1e-9:
+                    said.append("Gapped core with a net MMF: the field the gap throws through the "
+                                "copper is outside this 1-D model. Expect a field solve higher.")
+                elif result.get("gapped"):
+                    said.append("Gapped core: every R matrix entry is a drive with a net MMF, "
+                                "where gap-fringe loss is outside this 1-D model.")
+                if drive["kind"] == "balanced":
+                    said.append("Blank current fields: the balanced set. Enter a signed RMS current "
+                                "for every winding for another drive; 0 leaves a winding open.")
+                elif drive["kind"] == "reference":
+                    said.append("Blank current field: 1 A. The resistance does not depend on it.")
+                elif drive["open"]:
+                    said.append("%s open: its copper still heats, and it has no effective "
+                                "resistance." % ", ".join(drive["open"]))
+                self.status.set(" ".join(said) or "Results updated.")
             elif self.kind == "q3d":
                 source, fea = result["source"], result["fea"]
                 assumed = source["unit_from"] in ("assumed", "fitted")
@@ -843,6 +1023,15 @@ class AnalysisWindow(tk.Toplevel):
             self._error(str(exc))
             return
         self._mount(fig)
+        tiles = self._view_tiles(self._summary)
+        if tiles is not None and self._summary.get("views"):
+            tile_row(self.metric_bar, tiles)
+
+    def _view_tiles(self, summary):
+        """The KPI tiles of the selected view; the summary's own when it names none."""
+        if not summary:
+            return None
+        return summary.get("views", {}).get(self.view.get(), summary["tiles"])
 
     def _mount(self, fig):
         for child in self.plot_host.winfo_children():
@@ -867,7 +1056,7 @@ class AnalysisWindow(tk.Toplevel):
                              background=TONES[badge[1]] if badge else PAPER)
         self.metric_values = []
         if summary:
-            tile_row(self.metric_bar, summary["tiles"])
+            tile_row(self.metric_bar, self._view_tiles(summary))
         for bar in (self.compact_metrics,) if summary else (self.metric_bar, self.compact_metrics):
             labels = []
             for col, (caption, val) in enumerate(metrics):
@@ -881,8 +1070,10 @@ class AnalysisWindow(tk.Toplevel):
                 labels.append(value_label)
             self.metric_values.append(labels)
 
-        inputs = [f"{cap}\t{values[key]:g}" if values[key] is not None else f"{cap}\tUnspecified"
-                  for key, cap, _ in self.fields]
+        blank = "blank" if self.kind == "acr" else "Unspecified"     # the drive table says what blank gave
+        inputs = [f"{cap}\t{blank}" if values[key] is None else
+                  f"{cap}\t{values[key]}" if isinstance(values[key], str) else
+                  f"{cap}\t{values[key]:g}" for key, cap, _, _choices in self.fields]
         text = [self.title(), self.context, "", *inputs,
                 "", *(f"{label}\t{value}" for label, value in metrics)]
         for title, columns, rows in tables:

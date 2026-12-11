@@ -13,13 +13,25 @@ Contents
   figure_op()         operating point: margin-to-limit bars and the loss split
   figure_dcr()        DC resistance: current density or potential on the copper,
                       per-winding split
-  figure_acr()        AC resistance: MMF through the stack, aligned per-layer strip
+  figure_acr()        AC resistance: the drive and the watts in each winding above the
+                      MMF through the stack, or the copper resistance matrix
   figure_cap()        capacitances: interface bars and winding-pair totals
   figure_coupling()   inductance / coupling matrices and gap sensitivity
   figure_assembly()   exploded 3D view of the populated stack between the core halves
   polish_legacy()     applies the palette to a figure drawn by the toolkit
 
 VERSION HISTORY
+  v7.10.0 figure_acr(view="losses" | "matrix"). Winding losses sets the drive
+         that produced the numbers above the charts: signed RMS current, DC
+         resistance, watts and effective resistance of every winding, and
+         the total. R matrix shows the copper resistance matrix with its
+         sign convention and its limits, and the terms that add up to the
+         loss of the drive. summarize_acr() returns one set of tiles per
+         view. _table() draws both grids. Both views are set in inches of
+         type: _text_in() measures every line in the font in use,
+         _fit_scale() takes the type down before anything overlaps, and
+         _follow_size() redraws on resize. A result without a drive draws
+         the charts alone, pixel for pixel as v7.9.1.
   v7.6.0 figure_dcr(view="potential"): the potential over one turn with
          equipotential lines, in its own colour ramp. figure_assembly draws
          the core halves from the real outline (leg-tip flats, corner radii)
@@ -27,6 +39,7 @@ VERSION HISTORY
   v7.5.0 First release (GUI presentation visuals).
 ================================================================================
 """
+import functools
 import math
 
 import numpy as np
@@ -34,12 +47,14 @@ import matplotlib
 from matplotlib import font_manager
 from matplotlib import patheffects
 from matplotlib.artist import Artist
+from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.colors import LinearSegmentedColormap, PowerNorm, to_rgb
 from matplotlib.figure import FigureBase
 from matplotlib.lines import Line2D
 from matplotlib.patches import Polygon, Rectangle
 
-from planar_magnetics_toolkit import (BLANK_LAYER, CU_WEIGHTS_UM,
+from planar_magnetics_toolkit import (AC_MATRIX_CONVENTION, AC_MATRIX_DIAGONAL,
+                                        BLANK_LAYER, CU_WEIGHTS_UM,
                                         assemble_stack3d, build_outline,
                                         core_leg_frame, _slot_outline)
 
@@ -129,14 +144,137 @@ def _ticks(ax, size=10, pal=LIGHT):
     ax.figure._pm_ticks.append((ax, size))
 
 
-def _responsive(fig, ref=(10.9, 3.8), lo=0.70, hi=1.55):
+def _type_scale(fig, ref=(10.9, 3.8), lo=0.70, hi=1.55):
+    """The factor on every point size for the figure as it is now."""
+    width, height = fig.get_size_inches()
+    return min(max(min(width / ref[0], height / ref[1]), lo), hi)
+
+
+_AGG = {}           # one Agg renderer per resolution, for measuring only
+
+
+@functools.lru_cache(maxsize=8192)
+def _measure(text, points, weight, dpi, family):
+    """Width in inches of one line as Agg draws it at `points` on a `dpi` canvas."""
+    try:
+        renderer = _AGG.get(dpi)
+        if renderer is None:
+            renderer = _AGG[dpi] = RendererAgg(8, 8, dpi)
+        prop = font_manager.FontProperties(family=list(family), size=points, weight=weight)
+        return renderer.get_text_width_height_descent(text, prop, False)[0] / dpi
+    except Exception:                        # no metrics for this font: a wide guess
+        return 0.0085 * points * len(text)
+
+
+def _text_in(text, size, weight="normal", scale=1.0, dpi=100.0):
+    """Width of one line in inches of type: its width as drawn at `scale`
+    on a `dpi` canvas, over the scale. Glyphs are set on whole pixels, so
+    small type is not a reduced copy of large type: the width is asked for
+    at the size in use (matplotlib 3.11 draws 5 pt text up to a fifth wider
+    than its outlines). No canvas is needed, so a layout can ask before it
+    draws."""
+    family = matplotlib.rcParams["font.family"]
+    family = tuple([family] if isinstance(family, str) else family)
+    return _measure(text, round(size * scale, 2), weight, round(float(dpi), 1), family) / scale
+
+
+def _ruler(fig, scale):
+    """_text_in at the type scale and the resolution of this figure."""
+    dpi = fig.dpi
+
+    def measure(text, size, weight="normal"):
+        return _text_in(text, size, weight, scale, dpi)
+    return measure
+
+
+FIT = 1.05          # room asked for a line, over its measure: a resize of 2 % passes without a redraw
+
+
+def _table_wide_in(columns, rows, share, first=0.17, size=10.5, gap=0.14, measure=_text_in):
+    """The figure width, in inches of type, at which no two cells of a
+    _table() row touch. `share` is the table's part of the figure width."""
+    m = len(columns)
+    pitch = (1 - first) / (m - 1)                # between the right edges of two columns
+    need = 0.0
+    for cells, points in [(columns, size - 1)] + [(row, size) for row in rows]:
+        widths = [FIT * measure(str(cell), points, "bold") for cell in cells]
+        # the first cell starts at 0.02; the second ends 0.014 short of its edge
+        need = max(need, (widths[0] + widths[1] + gap) / (first + pitch - 0.034))
+        for w in widths[2:]:
+            need = max(need, (w + gap) / pitch)
+    return need / share
+
+
+def _fit_scale(fig, need_in, wide_in=None, lo=0.50):
+    """Type scale for a layout set in inches of type: the usual one, taken
+    down when the figure is shorter than the `need_in` inches, or narrower
+    than the `wide_in(scale)` inches, that the content takes. Rows that
+    overlap do not read at any size; smaller type does while it has the
+    pixels. So the floor is a pixel size, `lo` at 100 dpi: the smallest
+    window draws the same at any display scaling."""
+    s = _type_scale(fig)
+    width, height = fig.get_size_inches()
+    floor = lo * min(1.0, 100.0 / fig.dpi)
+    if need_in * s > height:
+        s = height / need_in
+    s = max(s, floor)
+    if wide_in is not None:
+        # Glyphs sit on whole pixels, so a line does not narrow in step with its scale:
+        # walk down until the need at a scale is met at that scale.
+        for _ in range(40):
+            need = wide_in(s)
+            if need * s <= width or s <= floor:
+                break
+            s = max(min(width / need, 0.97 * s), floor)
+    return s
+
+
+def _no_room(fig, pal, what):
+    """A figure too small for the least of a view says so: half a table
+    reads as a whole one. Returns the type scale of the one line."""
+    line = "Make the window larger to show %s." % what
+    width, height = fig.get_size_inches()
+    scale = min(_type_scale(fig), 0.80 * width / _text_in(line, 9.5), height / 0.20)
+    if scale >= 0.25:
+        _txt(fig, 0.5, 0.5, line, 9.5, pal["muted"], ha="center", va="center")
+    return scale
+
+
+def _follow_size(fig, draw, step=0.02):
+    """Redraw a figure whose layout is set in inches once its size has moved
+    by more than `step`, so a table keeps rows of the height of its type."""
+    drawn = list(fig.get_size_inches())
+
+    def resized(_event=None):
+        size = fig.get_size_inches()
+        if min(size) <= 0:                       # a canvas with no area yet
+            return
+        if max(abs(size[0] / drawn[0] - 1), abs(size[1] / drawn[1] - 1)) > step:
+            drawn[:] = size
+            draw()
+            fig.canvas.draw_idle()
+
+    previous = getattr(fig, "_pm_layout_cid", None)
+    if previous is not None:                 # figure redrawn in place
+        fig.canvas.mpl_disconnect(previous)
+    fig._pm_layout_cid = fig.canvas.mpl_connect("resize_event", resized)
+
+
+def _responsive(fig, ref=(10.9, 3.8), lo=0.70, hi=1.55, scale=None):
     """Scale type with the window so a maximised window on a projector reads
     from the back of the room and a small window does not collide. `ref` is
     the figure size in inches that the point sizes in this module were set
-    for; inches keep the result independent of display scaling."""
+    for; inches keep the result independent of display scaling. `scale`
+    fixes the factor for a figure that sets its own and redraws on resize."""
+    token = fig._pm_scale_token = object()
+
     def apply(_event=None):
-        width, height = fig.get_size_inches()
-        s = min(max(min(width / ref[0], height / ref[1]), lo), hi)
+        # A redraw inside a resize event (_follow_size) replaces this callback
+        # while the event is still being delivered. The replaced one must not
+        # put its old scale on the artists that were drawn after it.
+        if getattr(fig, "_pm_scale_token", None) is not token:
+            return
+        s = scale if scale is not None else _type_scale(fig, ref, lo, hi)
         for art, size in fig._pm_text:
             art.set_fontsize(size * s)
         for ax, size in fig._pm_ticks:
@@ -176,35 +314,56 @@ def _turns_label(w):
 def summarize_op(res, plan, colors):
     util, ok = res["B_utilization"], res["B_ok"]
     if util is not None:
-        peak = ("" if abs(res["B_peak_mT"] - res["dB_mT"]) < 0.05
-                else "peak %.1f mT  ·  " % res["B_peak_mT"])
-        sub = "%s%.0f %% of %.0f mT reference" % (peak, 100 * util, res["B_limit_mT"])
+        shown = res["B_peak_min_mT"]
+        necked = res["A_min_mm2"] < res["A_e_mm2"] * (1 - 1e-9)
+        if necked:                            # the check is at the smallest section
+            sub = "peak %.1f mT at A_min  ·  %.0f %%" % (shown, 100 * util)
+        elif abs(shown - res["dB_mT"]) < 0.05:
+            sub = "%.0f %% of %.0f mT reference" % (100 * util, res["B_limit_mT"])
+        else:
+            sub = "peak %.1f mT  ·  %.0f %% of %.0f mT" % (shown, 100 * util, res["B_limit_mT"])
         badge = ("PASS", "ok") if ok else ("FAIL", "bad")
     elif res["flux_basis"] == "unknown":
-        sub, badge = "peak not checked: enter a start flux", None
+        sub, badge = "peak needs a start flux", None
     else:
-        sub, badge = "no material reference at this temperature", None
+        sub, badge = "no reference at this temperature", None
     core = res["core_loss"]
+    near = core.get("near_join") if core["P_W"] is not None else None
+    core_sub = (("%.1f kW/m³ at ΔB/2 = %.1f mT" % (core["Pv_kW_m3"], res["dB_mT"] / 2))
+                if core["P_W"] is not None else "no loss data for this model")
+    if near:
+        core_sub = "other band ×%.2f at %.0f kHz" % (near["ratio"], res["f_sw_hz"] / 1e3)
+    wave = res["waveform"]
+    if wave["shape"] == "sine":
+        copper_sub = "whole RMS as a sine at %g kHz" % (res["f_sw_hz"] / 1e3)
+    else:
+        copper_sub = "DC %s  +  AC %s" % (eng(res["P_cu_dc_W"], "W"), eng(res["P_cu_ac_W"], "W"))
+    # v7.9.1: on a gapped part the 1-D AC loss has no gap-fringe field in it
+    bound = res["gap_fringe_excluded"]
     tiles = [
         _kpi("Flux swing ΔB", "%.1f mT" % res["dB_mT"], sub, badge=badge),
         _kpi("Magnetizing L", eng(res["L_m_H"], "H", 4),
-             "ΔI %s on-pulse  ·  A_L %.0f nH" % (eng(res["dI_mag_A"], "A"), res["A_L_nH"])),
-        _kpi("Core loss", eng(core["P_W"], "W"),
-             ("%.1f kW/m³ at ΔB/2 = %.1f mT" % (core["Pv_kW_m3"], res["dB_mT"] / 2))
-             if core["P_W"] is not None else "no loss data for this model"),
+             "ΔI %s  ·  A_L %.0f nH" % (eng(res["dI_mag_A"], "A"), res["A_L_nH"])),
+        _kpi("Core loss", eng(core["P_W"], "W"), core_sub,
+             tone="warn" if near else "ink", badge=("BAND JOIN", "warn") if near else None),
+        _kpi("Copper loss", eng(res["P_cu_W"], "W"), copper_sub,
+             tone="warn" if bound else "ink", badge=("LOWER BOUND", "warn") if bound else None),
         _kpi("Copper + core", eng(res["P_total_W"], "W") if res["P_total_W"] is not None
              else eng(res["P_cu_W"], "W"),
              ("copper %s  +  core %s" % (eng(res["P_cu_W"], "W"), eng(core["P_W"], "W")))
              if res["P_total_W"] is not None else "copper only", tone="navy"),
     ]
-    fails = int(ok is False) + sum(not w["J_ok"] for w in res["windings"].values())
-    if fails:
-        badge = ("%d CHECK%s OVER LIMIT" % (fails, "" if fails == 1 else "S"), "bad")
+    # v7.9.1: the badge names what was checked. Flux at the smallest core
+    # section, peak foil current density, and the via barrels when plated.
+    over = [name for name, passed in res["checks"] if passed is False]
+    vias = any(w["via_ok"] is not None for w in res["windings"].values())
+    if over:
+        badge = ("%d CHECK%s OVER LIMIT" % (len(over), "" if len(over) == 1 else "S"), "bad")
     elif ok is None:
         badge = ("FLUX PEAK NOT CHECKED", "warn")
     else:
-        badge = ("ALL CHECKS PASS", "ok")
-    return {"tiles": tiles, "badge": badge}
+        badge = ("FLUX, FOIL AND VIA CHECKS PASS" if vias else "FLUX AND FOIL CHECKS PASS", "ok")
+    return {"tiles": tiles, "badge": badge, "over": over}
 
 
 def summarize_dcr(res, plan, colors, analytic=None):
@@ -223,31 +382,120 @@ def summarize_dcr(res, plan, colors, analytic=None):
     return {"tiles": tiles, "badge": None}
 
 
+def _signed(value, digits=3):
+    """+1.000 / −2.500 with a true minus sign; a plain 0 for nothing."""
+    if not value:
+        return "0"
+    return ("%+.*f" % (digits, value)).replace("-", "−")
+
+
+def _fixed(value, digits=4):
+    """A fixed-point number with a true minus sign, and no minus on a rounded zero."""
+    return ("%.*f" % (digits, round(value, digits) + 0.0)).replace("-", "−")
+
+
+def _amps(value):
+    """+1 A / −2.5 A: as short as the number allows."""
+    return "0 A" if not value else ("%+.4g A" % value).replace("-", "−")
+
+
 def summarize_acr(res, plan, colors, cu_weight):
+    """Tiles for the two views of the AC resistance window (v7.10.0). The
+    first set belongs to the drive: the signed current and the watts stand
+    beside every effective resistance. The second belongs to the matrix,
+    which no drive changes. "views" maps a view to its tiles. A row of four
+    tiles or more is narrow, so the notes under the values shorten with it."""
     t_um = CU_WEIGHTS_UM[cu_weight]
-    tiles = [_kpi("Skin depth", "%.0f µm" % (res["delta_mm"] * 1e3),
-                  "%s copper = %.2f δ  ·  porosity η %.2f"
-                  % (cu_weight, t_um / (res["delta_mm"] * 1e3), res["eta"]))]
-    for w in plan.windings:
+    khz = res["f_hz"] / 1e3
+    drive, matrix = res["drive"], res["matrix"]
+    net = drive["net_At"]
+    back = res.get("mmf_return")
+    gapped = bool(res.get("gapped"))
+    windings = plan.windings
+
+    def pick(count, wide, mid, narrow):
+        return wide if count <= 3 else mid if count == 4 else narrow
+
+    def skin(count):
+        ratio = t_um / (res["delta_mm"] * 1e3)
+        return _kpi("Skin depth", "%.0f µm" % (res["delta_mm"] * 1e3), pick(
+            count, "%s copper = %.2f δ  ·  porosity η %.2f" % (cu_weight, ratio, res["eta"]),
+            "%s = %.2f δ  ·  porosity η %.2f" % (cu_weight, ratio, res["eta"]),
+            "%s = %.2f δ  ·  η %.2f" % (cu_weight, ratio, res["eta"])))
+
+    def returns(count):
+        where = "mating plane" if back["joint_depth_mm"] > 0 else "plate joint"
+        return _kpi("Net MMF returns", "%.0f %% at the %s" % (100 * back["joint_share"], where),
+                    pick(count, "gap-fringe loss is outside this 1-D model",
+                         "gap-fringe loss is left out", "gap fringing left out") if gapped
+                    else pick(count, "the rest along the ferrite", "the rest along the ferrite",
+                              "rest along the ferrite"),
+                    tone="warn" if gapped else "ink")
+
+    # ---- this drive. v7.9.1: currents that do not balance leave a net MMF for the core.
+    unbalanced = back is not None and abs(res.get("net_MMF", 0.0)) > 1e-9
+    with_skin = 1 + len(windings) + 1 + unbalanced <= 6      # it stays in Results when the row is full
+    count = 1 + len(windings) + with_skin + unbalanced
+    kind = {"balanced": "balanced drive", "reference": "1 A reference",
+            "entered": "entered drive"}[drive["kind"]]
+    turns = "net %s A·turn" % _net_turns(net)
+    tiles = [_kpi("Copper loss, this drive", eng(drive["P_W"], "W", 4),
+                  pick(count, "%s  ·  %s" % (kind, turns), "%s  ·  %s" % (kind, turns), turns),
+                  tone="navy")]
+    for w in windings:
         r = res["windings"][w.name]
-        tiles.append(_kpi("%s  R_ac / R_dc" % w.name,
-                          "—" if r["Fr_eff"] is None else "%.3f×" % r["Fr_eff"],
-                          "%s at %g kHz" % (eng(r["R_ac"], "Ω", 4), res["f_hz"] / 1e3),
-                          accent=colors[w.name]))
-    return {"tiles": tiles, "badge": None}
+        current = drive["currents"][w.name]
+        if r["Fr_eff"] is None:               # open: heat without an effective resistance
+            tiles.append(_kpi("%s  open" % w.name, eng(r["P_cu_W"], "W"),
+                              pick(count, "induced loss  ·  no effective resistance",
+                                   "induced by the other windings", "induced loss"),
+                              accent=colors[w.name]))
+        else:
+            watts = eng(r["P_cu_W"], "W", 4)
+            full = "%s  ·  %s  ·  %s" % (_amps(current), eng(r["R_ac"], "Ω", 4), watts)
+            tiles.append(_kpi("%s  R_eff / R_dc" % w.name, "%.3f×" % r["Fr_eff"],
+                              pick(count, full, full, "%s  ·  %s" % (_amps(current), watts)),
+                              accent=colors[w.name]))
+    if with_skin:
+        tiles.append(skin(count))
+    if unbalanced:
+        tiles.append(returns(count))
+
+    # ---- the matrix: every entry is a drive with a net MMF
+    count = 1 + len(windings) + (back is not None)
+    grid = [skin(count)]
+    for i, w in enumerate(windings):
+        value = matrix["R_ohm"][i][i]
+        ratio = "%.3f × its R_dc" % matrix["Fr_alone"][w.name]
+        grid.append(_kpi("%s driven alone" % w.name, eng(value, "Ω", 4),
+                         "%s at %g kHz" % (ratio, khz) if len(windings) == 1 else
+                         pick(count, "others open  ·  " + ratio, "others open  ·  " + ratio, ratio),
+                         accent=colors[w.name]))
+    if back is not None:
+        grid.append(returns(count))
+    return {"tiles": tiles, "badge": None, "views": {"losses": tiles, "matrix": grid}}
 
 
 def summarize_cap(res, plan, colors):
+    plates, strays = res.get("plates_only"), res.get("strays")
+    barrier_sub = ("sum of facing primary–secondary sheets" if res.get("has_barrier")
+                   else "no secondary winding")
+    if plates and res.get("has_barrier"):
+        barrier_sub = "plates alone %.1f pF" % plates["C_iso_pF"]
     tiles = [_kpi("P–S barrier", "%.1f pF" % res["C_iso_pF"] if res.get("has_barrier")
-                  else "none", "sum of facing primary–secondary sheets"
-                  if res.get("has_barrier") else "no secondary winding")]
+                  else "none", barrier_sub)]
     for w in plan.windings:
         s = res["self"][w.name]
         rp = s.get("R_p_ohm")
+        note = ("plates alone %.1f pF" % plates["self"][w.name] if plates else "others floating")
         tiles.append(_kpi("%s  self-capacitance" % w.name, "%.1f pF" % s["C_self_pF"],
-                          "others floating" + ("  ·  R_p %s" % eng(rp, "Ω") if rp else ""),
+                          note + ("  ·  R_p %s" % eng(rp, "Ω") if rp else ""),
                           accent=colors[w.name]))
-    tiles.append(_kpi("Dielectric", "εr %.3g" % res["er"], "tan δ %.4g" % res["tan_d"]))
+    if strays and len(tiles) < 5:
+        tiles.append(_kpi("Layers to the core", "%.1f pF" % strays["core_total_pF"],
+                          "core floating  ·  far layers %.1f pF" % strays["skip_total_pF"]))
+    if len(tiles) < 5:
+        tiles.append(_kpi("Dielectric", "εr %.3g" % res["er"], "tan δ %.4g" % res["tan_d"]))
     return {"tiles": tiles, "badge": None}
 
 
@@ -295,19 +543,35 @@ def summarize_coupling(res, plan, colors):
         tiles.append(_kpi("Coupling  %s–%s" % (a, b), "k = %.5f" % res["k_matrix"][i][j],
                           "leakage %s referred to %s" % (eng(leak, "H"), a)))
     if res.get("catalog_A_L0_nH") is not None:
+        held = res.get("A_L_capped") and res.get("A_L_ideal_nH")
         tiles.append(_kpi("Catalog A_L, ungapped",
                           "%s nH/turn²" % format(res["catalog_A_L0_nH"], ",.0f"),
-                          "vendor value for the core set"))
+                          "used here  ·  ideal mating %s" % format(res["A_L_ideal_nH"], ",.0f")
+                          if held else "vendor value for the core set"))
     return {"tiles": tiles, "badge": None}
 
 
 def summarize_via(res):
-    clear = res["worst_clear_mm"]
     edge_ok, fit_ok = res["pcb_edge_ok"], res["core_fit_ok"]
     name, turn = res["pcb_edge_at"]
+    spacing = res["copper_spacing_mm"]
+
+    def land(kind, label):
+        gap, ok = res["via_%s_clear_mm" % kind], res["via_%s_ok" % kind]
+        if gap is None:
+            return _kpi(label, "none", "no such land on any layer")
+        sw, k, _, wn, j = res["via_%s_at" % kind]
+        where = ("%s via to %s" % (sw, wn) if kind == "other"
+                 else "%s via %d, turn %d" % (sw, k, j))
+        return _kpi(label, "%.3f mm" % gap, "target %.3f mm  ·  %s" % (spacing, where),
+                    badge=("MEETS", "ok") if ok else
+                    ("BELOW", "bad" if kind == "other" else "warn"))
+
+    # v7.9.1: a via land beside copper it is not bonded to, kept apart by what
+    # it separates and held against the copper spacing entered on Margins.
     tiles = [
-        _kpi("Foreign pad to winding", "none" if clear is None else "%.3f mm" % clear,
-             "nearest via land of another winding"),
+        land("other", "Via isolation gap"),
+        land("same", "Via to own winding"),
         _kpi("Copper to cut-out", "%.3f mm" % res["pcb_edge_clearance_mm"],
              "target %.3f mm  ·  %s turn %d" % (res["pcb_edge_target_mm"], name, turn),
              badge=("MEETS", "ok") if edge_ok else ("BELOW", "bad")),
@@ -317,9 +581,13 @@ def summarize_via(res):
         _kpi("Via land to cut-out", "%.3f mm" % res["via_slot_clearance_mm"],
              "%s, site %s" % tuple(res["via_slot_at"][:2])),
     ]
-    low = (not edge_ok) + (not fit_ok)
-    badge = (("%d CLEARANCE%s BELOW TARGET" % (low, "" if low == 1 else "S"), "bad")
-             if low else ("CLEARANCES MEET TARGET", "ok"))
+    low = (not edge_ok) + (not fit_ok) + (not res["via_other_ok"])
+    if low:
+        badge = ("%d CLEARANCE%s BELOW TARGET" % (low, "" if low == 1 else "S"), "bad")
+    elif not res["via_same_ok"]:
+        badge = ("SAME-WINDING GAP BELOW SPACING", "warn")
+    else:
+        badge = ("CLEARANCES MEET TARGET", "ok")
     return {"tiles": tiles, "badge": badge}
 
 
@@ -343,6 +611,15 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
     for name, w in res["windings"].items():
         rows.append(("%s  J peak / limit" % name, w["J_pk_A_mm2"] / j_lim,
                      "%.1f / %g A/mm²" % (w["J_pk_A_mm2"], j_lim), bool(w["J_ok"])))
+    # v7.9.1: the via barrels, hardest-worked winding (each one is in Results)
+    barrels = [(w["via_A_per_barrel"] / res["via"]["I_chart_A"], name, w)
+               for name, w in res["windings"].items() if w.get("via_ok") is not None]
+    if barrels:
+        load, name, w = max(barrels, key=lambda item: item[0])
+        rows.append(("%s  via barrel / chart" % name, load,
+                     "%.2f / %.2f A at %g °C rise" % (w["via_A_per_barrel"],
+                                                     res["via"]["I_chart_A"],
+                                                     res["via"]["dT_C"]), bool(w["via_ok"])))
 
     _section(fig, 0.035, 0.925, "MARGIN TO LIMIT", pal)
     n = len(rows)
@@ -352,23 +629,25 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
     ax.set_axis_off()
     blend = ax.get_yaxis_transform()
     half = 0.17
+    tight = min(1.0, 4.6 / max(n, 1))         # five or more rows: smaller type
     for i, (label, value, detail, ok) in enumerate(rows):
         ax.add_patch(Rectangle((0, i - half), 1.5, 2 * half, fc=pal["track"], ec="none"))
-        _txt(ax, -0.045, i, label, 11, pal["ink"], ha="right", va="center", transform=blend)
+        _txt(ax, -0.045, i, label, 11 * max(tight, 0.82), pal["ink"], ha="right", va="center",
+             transform=blend)
         if value is None:
-            _txt(ax, 0.75, i, detail, 9.5, pal["muted"], ha="center", va="center",
-                 style="italic")
+            _txt(ax, 0.75, i, detail, 9.5 * max(tight, 0.82), pal["muted"], ha="center",
+                 va="center", style="italic")
             continue
         tone = pal["bad"] if not ok else (pal["warn"] if value > 0.8 else pal["navy"])
         ax.add_patch(Rectangle((0, i - half), min(value, 1.5), 2 * half, fc=tone, ec="none"))
         if value > 1.5:                       # off-scale marker
             ax.add_patch(Polygon([(1.5, i - half), (1.56, i), (1.5, i + half)],
                                  closed=True, fc=tone, ec="none", clip_on=False))
-        _txt(ax, 1.075, i - 0.19, "%.0f %%" % (100 * value), 12.5,
+        _txt(ax, 1.075, i - 0.19, "%.0f %%" % (100 * value), 12.5 * max(tight, 0.78),
              pal["bad"] if not ok else pal["ink"], "bold", ha="left", va="center",
              transform=blend)
-        _txt(ax, 1.075, i + 0.25, detail, 9.5, pal["muted"], ha="left", va="center",
-             transform=blend)
+        _txt(ax, 1.075, i + 0.25, detail, 9.5 * max(tight, 0.80), pal["muted"], ha="left",
+             va="center", transform=blend)
     ax.plot([1, 1], [-0.42, n - 0.58], color=pal["ink"], lw=1.4, solid_capstyle="butt")
     _txt(ax, 1, -0.58, "limit", 9, pal["muted"], ha="center", va="center")
 
@@ -413,12 +692,24 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
     fit = res["core_loss"].get("fit") or {}
     source = fit.get("source") or res["core_loss"].get("note") or ""
     line = "Core loss: %s, sinusoidal amplitude ΔB/2." % source if core is not None else source
-    fig.add_artist(Line2D([0.035, 0.97], [0.235, 0.235], color=pal["rule"], lw=1))
-    _txt(fig, 0.035, 0.180, line, 9, pal["muted"], va="center")
-    _txt(fig, 0.035, 0.115, "Copper: Dowell per layer at fundamental RMS, equal sharing "
-         "between parallel sheets.", 9, pal["muted"], va="center")
+    wave = res["waveform"]
+    if wave["shape"] == "sine":
+        how = "Copper: the whole RMS as a sine at the switching frequency, 1-D layer model."
+    else:
+        how = ("Copper: %s. DC on the DC resistance, %d harmonics to %.0f MHz on the 1-D "
+               "layer model." % (wave["text"], wave["harmonics"], wave["f_top_hz"] / 1e6))
     cautions = []
     closs = res["core_loss"]
+    if res.get("gap_fringe_excluded"):
+        cautions.append("gapped core: the AC copper loss leaves out the gap-fringe field, "
+                        "a lower bound until the 3D AC factor carries a field solve")
+    elif res.get("gap_fringe_in_factor"):
+        cautions.append("gapped core: the 3D AC factor entered has to stand for the "
+                        "gap-fringe field, which the 1-D model leaves out")
+    if core is not None and closs.get("near_join"):
+        near = closs["near_join"]
+        cautions.append("core loss sits at a band join (%.0f kHz): the other band gives ×%.2f"
+                        % (near["f_join_Hz"] / 1e3, near["ratio"]))
     if core is not None and (closs.get("out_of_range") or closs.get("B_out_of_range")
                              or closs.get("T_out_of_range")):
         what = [name for key, name in (("out_of_range", "frequency"),
@@ -427,17 +718,22 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
         cautions.append("core-loss model is extrapolated in " + " and ".join(what))
     primary_at = sum(w.turns * res["windings"][w.name]["I_rms"]
                      for w in plan.windings if w.role == "primary")
-    if (plan.kind == "transformer" and primary_at > 0
-            and abs(res["net_MMF_At"]) > 0.05 * primary_at):
-        cautions.append("entered currents leave %.2g A·turn unbalanced, counted as "
-                        "window MMF by the 1D model" % abs(res["net_MMF_At"]))
+    if (plan.kind == "transformer" and primary_at > 0 and wave["shape"] in ("sine", "pulse")
+            and abs(res["net_ac_rms_At"]) > 0.05 * primary_at):
+        cautions.append("entered currents leave %.2g A·turn unbalanced, returned through "
+                        "the core by the 1D model" % abs(res["net_ac_rms_At"]))
     for name, w in res["windings"].items():
         if w.get("circulating_risk"):
             cautions.append("%s: paralleled sheets sit at different MMF positions; "
                             "check current sharing in an eddy solve" % name)
-    if cautions:
-        _txt(fig, 0.035, 0.050, "▲  " + "   ·   ".join(cautions[:2]), 9, pal["warn"],
-             va="center")
+    # two provenance lines, then one line for each of the first two cautions
+    shown = cautions[:2]
+    rows = ([0.180, 0.115, 0.050] if len(shown) < 2 else [0.192, 0.142, 0.092, 0.042])
+    fig.add_artist(Line2D([0.035, 0.97], [0.235, 0.235], color=pal["rule"], lw=1))
+    _txt(fig, 0.035, rows[0], line, 9, pal["muted"], va="center")
+    _txt(fig, 0.035, rows[1], how, 9, pal["muted"], va="center")
+    for y, caution in zip(rows[2:], shown):
+        _txt(fig, 0.035, y, "▲  " + caution, 9, pal["warn"], va="center")
     _responsive(fig)
     return fig
 
@@ -648,76 +944,451 @@ def _strip(fig, rect, n, row_labels, pal):
     return ax
 
 
-def figure_acr(fig, res, sweep, plan, stack, colors, pal=LIGHT):
-    """`sweep` = (frequencies in Hz, {winding: R_ac/R_dc array}) from the engine."""
-    _prep(fig, pal)
+def _table(fig, rect, columns, rows, pal, accents=None, strong=(), bold_rows=(),
+           first=0.17, size=10.5):
+    """A ruled table in the document style: a navy header row, then the rows.
+    The first column is left-aligned; the others end on evenly spaced right
+    edges. accents gives a colour per row for a bar at its left end, strong
+    the (row, column) cells set bold on a tinted ground, bold_rows the rows
+    set bold throughout. Cells are strings."""
+    n, m = len(rows), len(columns)
+    ax = fig.add_axes(rect)
+    ax.set_xlim(0, 1)
+    ax.set_ylim(n + 1, 0)
+    ax.set_axis_off()
+    ax.add_patch(Rectangle((0, 0), 1, 1, fc=pal["navy"], ec="none"))
+    edge = [0.0] + [first + (1 - first) * j / (m - 1) for j in range(1, m)]   # right edge of each column
+    pad = 0.014
+    for j, caption in enumerate(columns):
+        _txt(ax, 0.02 if j == 0 else edge[j] - pad, 0.5, caption, size - 1, pal["bg"], "bold",
+             ha="left" if j == 0 else "right", va="center")
+    for i, row in enumerate(rows):
+        if i % 2:
+            ax.add_patch(Rectangle((0, i + 1), 1, 1, fc=pal["panel"], ec="none"))
+        for j in range(1, m):
+            if (i, j) in strong:
+                ax.add_patch(Rectangle((edge[j - 1] if j > 1 else first * 0.86, i + 1.06),
+                                       edge[j] - (edge[j - 1] if j > 1 else first * 0.86), 0.88,
+                                       fc=_mix(pal["sky"], pal["bg"], 0.15), ec="none"))
+        if accents and accents[i]:
+            ax.add_patch(Rectangle((0, i + 1.12), 0.006, 0.76, fc=accents[i], ec="none"))
+        ax.plot([0, 1], [i + 2, i + 2], color=pal["rule"], lw=0.8, solid_capstyle="butt")
+        for j, cell in enumerate(row):
+            heavy = j == 0 or (i, j) in strong or i in bold_rows
+            _txt(ax, 0.02 if j == 0 else edge[j] - pad, i + 1.5, cell, size,
+                 pal["navy"] if (i, j) in strong else pal["ink"], "bold" if heavy else "normal",
+                 ha="left" if j == 0 else "right", va="center")
+    return ax
+
+
+def _net_turns(net):
+    """Net ampere-turns as text: 0, +5, −0.25."""
+    if not net:
+        return "0"
+    return ("%+.4g" % net).replace("-", "−")
+
+
+def _pads(ax, scale):
+    """Tick and label offsets are in points: under a table they follow the type."""
+    ax.tick_params(which="major", pad=3.5 * scale, length=3 * scale)
+    ax.tick_params(which="minor", length=2 * scale)
+    ax.xaxis.labelpad = ax.yaxis.labelpad = 4 * scale
+
+
+ACR_STRIP_ROWS = ("layer", "winding", "m", "F_R")
+
+
+def _acr_charts_wide_in(res, plan, stack, measure=_text_in):
+    """The figure width, in inches of type, that the charts under a table
+    take: the names of the strip rows left of it, and a strip cell per layer."""
+    turns = stack.turns_map(plan)
+    n = len(res["profile"])
+    small = n > 9
+    cell = max([measure("L%d" % n, 10.5, "bold"), measure("0.000", 9.5 if small else 10.5, "bold")]
+               + [measure("%s·T%d" % (layer["winding"], turns[i]), 8 if small else 9, "bold")
+                  for i, layer in enumerate(res["profile"]) if layer["winding"] != BLANK_LAYER])
+    names = (FIT * max(measure(label, 9.5, "bold") for label in ACR_STRIP_ROWS) + 0.03) / 0.077
+    # a stack too deep for the strip at full width is no reason to shrink the rest
+    return max(names, min(n * (FIT * cell + 0.04) / 0.50, 10.9))
+
+
+def _acr_charts(fig, res, sweep, plan, stack, colors, pal, top=0.925, bottom=0.05, u=None,
+                strip_rows=True, v=None, measure=_text_in):
+    """The MMF staircase with its layer strip, and the AC factor against
+    frequency, between `bottom` and the section titles at `top`. `u` and `v`
+    are one inch of type as a fraction of the figure height and width when
+    the charts sit under a table, and `measure` is the _ruler() of the
+    figure; without them they take the proportions of the figure.
+    strip_rows=False names the layers on the axis where the strip has no room."""
     profile = res["profile"]
     n = len(profile)
     turns = stack.turns_map(plan)
-    xs, steps = [0], [0.0]
-    ax = fig.add_axes([0.085, 0.43, 0.50, 0.41])
+    # v7.10.0: beside a drive table the currents are in amperes, so the MMF is
+    # in ampere-turns; on its own the chart keeps the per-unit reading.
+    amperes = bool(res.get("drive"))
+    room = top - bottom                              # 0.875 when the charts have the figure
+    k = room / 0.875
+    if u is None:
+        head = 0.085 * max(k, 0.62)                  # section title to the first axis
+        strip_h = max(0.33 * k, 0.185)               # four rows that stay readable
+        gap = 0.05 * k
+        foot = 0.12 * k                              # room for the frequency axis
+    else:
+        head = 0.24 * u
+        strip_h = min(max(0.80 * u, 0.30 * room), 0.44 * room) if strip_rows else 0.26 * u
+        gap = 0.06 * u if strip_rows else 0.0
+        foot = 0.50 * u
+    chart_top = top - head
+    chart_bottom = bottom + strip_h + gap
+    scale = None if u is None else u * fig.get_size_inches()[1]
+    pen = 1.0 if scale is None else min(max(scale, 0.5), 1.0)   # small type takes a finer line
+    # v7.9.1: with a net MMF the core takes its share between layers, so a
+    # layer can start below where the one before it ended (the gap).
+    xs, steps = [], []
+    ax = fig.add_axes([0.085, chart_bottom, 0.50, max(chart_top - chart_bottom, 0.08)])
     for i, layer in enumerate(profile):
         if layer["winding"] != BLANK_LAYER:
             ax.bar(i + 0.5, layer["I"], bottom=layer["F0"], width=0.86,
                    color=colors[layer["winding"]], alpha=0.85, zorder=2)
+        if not steps or abs(steps[-1] - layer["F0"]) > 1e-12:
+            xs.append(i)
+            steps.append(layer["F0"])
         xs.append(i + 1)
         steps.append(layer["Fh"])
-    ax.plot(xs, steps, color=pal["ink"], lw=1.7, zorder=3, marker="o", ms=4.2,
-            mfc=pal["bg"], mec=pal["ink"])
-    ax.axhline(0, color=pal["ink"], lw=0.8)
+    if not steps:
+        xs, steps = [0], [0.0]
+    ax.plot(xs, steps, color=pal["ink"], lw=1.7 * pen, zorder=3, marker="o", ms=4.2 * pen,
+            mfc=pal["bg"], mec=pal["ink"], mew=pen)
+    ax.axhline(0, color=pal["ink"], lw=0.8 * pen)
     peak = max(max(abs(v) for v in steps), 1e-9)
     ax.set_xlim(0, n)
     ax.set_ylim(-1.15 * peak if min(steps) < -1e-9 else -0.08 * peak,
                 1.15 * peak if max(steps) > 1e-9 else 0.08 * peak)
-    ax.set_xticks([])
+    ax.set_xticks([] if strip_rows else [i + 0.5 for i in range(n)],
+                  [] if strip_rows else ["L%d" % (i + 1) for i in range(n)])
+    if u is None and k < 0.8:                        # under a table the tick count follows the type
+        ax.locator_params(axis="y", nbins=4)
     ax.spines["bottom"].set_visible(False)
     ax.grid(True, axis="y", lw=0.5, color=pal["rule"])
-    _note(fig, ax.set_ylabel("MMF  (× primary current)", fontsize=10, color=pal["ink"]), 10)
+    label = "MMF  (A·turn)" if amperes else "MMF  (× primary current)"
+    peak_note = ("peak %.2f A·turn" if amperes else
+                 "peak %.2f A·turn per ampere of primary current") % peak
     _ticks(ax, 9.5, pal)
-    _section(fig, 0.035, 0.925, "MMF THROUGH THE STACK", pal)
-    _txt(fig, 0.215, 0.925, "peak %.2f A·turn per ampere of primary current" % peak, 9.5,
-         pal["muted"], va="center")
+    _section(fig, 0.035, top, "MMF THROUGH THE STACK", pal)
+    if u is None:
+        _note(fig, ax.set_ylabel(label, fontsize=10, color=pal["ink"]), 10)
+        _txt(fig, 0.215, top, peak_note, 9.5, pal["muted"], va="center")
+    else:
+        _pads(ax, scale)
+        # the axis name stands left of the tick labels: only where the margin holds both,
+        # and only on an axis as tall as the name is long
+        ticks = measure("−%.1f" % peak, 9.5) + 10.5 / 72 + 0.17
+        if (FIT * measure(label, 10) <= (chart_top - chart_bottom) / u
+                and FIT * ticks + 0.03 <= 0.085 / v):
+            _note(fig, ax.set_ylabel(label, fontsize=10, color=pal["ink"]), 10)
+        x = 0.035 + (FIT * measure("MMF THROUGH THE STACK", 9.5, "bold") + 0.20) * v
+        if x + FIT * measure(peak_note, 9.5) * v <= 0.585:       # room beside the title
+            _txt(fig, x, top, peak_note, 9.5, pal["muted"], va="center")
+    ax.tick_params(axis="x", length=0)
 
-    strip = _strip(fig, [0.085, 0.05, 0.50, 0.33], n, ("layer", "winding", "m", "F_R"), pal)
-    small = n > 9
-    for i, layer in enumerate(profile):
-        blank = layer["winding"] == BLANK_LAYER
-        strip.add_patch(Rectangle((i + 0.07, 2.10), 0.86, 0.80, ec="none",
-                                  fc=pal["track"] if blank else colors[layer["winding"]]))
-        _txt(strip, i + 0.5, 3.5, "L%d" % (i + 1), 10.5, pal["ink"], "bold",
-             ha="center", va="center")
-        _txt(strip, i + 0.5, 2.5, "blank" if blank else "%s·T%d" % (layer["winding"], turns[i]),
-             8 if small else 9, pal["muted"] if blank else "white", "bold",
-             ha="center", va="center")
-        m, fr = layer.get("m"), layer.get("Fr")
-        _txt(strip, i + 0.5, 1.5, "–" if blank or m is None or not math.isfinite(m)
-             else "%.2f" % m, 9.5 if small else 10, pal["muted"], ha="center", va="center")
-        _txt(strip, i + 0.5, 0.5, "–" if blank or fr is None else "%.3f" % fr,
-             9.5 if small else 10.5, pal["ink"], "bold", ha="center", va="center")
+    if strip_rows:
+        strip = _strip(fig, [0.085, bottom, 0.50, strip_h], n, ACR_STRIP_ROWS, pal)
+        small = n > 9
+        for i, layer in enumerate(profile):
+            blank = layer["winding"] == BLANK_LAYER
+            strip.add_patch(Rectangle((i + 0.07, 2.10), 0.86, 0.80, ec="none",
+                                      fc=pal["track"] if blank else colors[layer["winding"]]))
+            _txt(strip, i + 0.5, 3.5, "L%d" % (i + 1), 10.5, pal["ink"], "bold",
+                 ha="center", va="center")
+            _txt(strip, i + 0.5, 2.5, "blank" if blank else "%s·T%d" % (layer["winding"], turns[i]),
+                 8 if small else 9, pal["muted"] if blank else "white", "bold",
+                 ha="center", va="center")
+            m, fr = layer.get("m"), layer.get("Fr")
+            _txt(strip, i + 0.5, 1.5, "–" if blank or m is None or not math.isfinite(m)
+                 else "%.2f" % (round(m, 2) + 0.0), 9.5 if small else 10, pal["muted"],
+                 ha="center", va="center")
+            _txt(strip, i + 0.5, 0.5, "–" if blank or fr is None else "%.3f" % fr,
+                 9.5 if small else 10.5, pal["ink"], "bold", ha="center", va="center")
 
-    _section(fig, 0.665, 0.925, "AC FACTOR AGAINST FREQUENCY", pal)
-    ax2 = fig.add_axes([0.70, 0.17, 0.25, 0.64])
+    title = "AC FACTOR AGAINST FREQUENCY"
+    if u is not None and 0.665 + FIT * measure(title, 9.5, "bold") * v > 0.995:
+        title = "AC FACTOR"
+    _section(fig, 0.665, top, title, pal)
+    # on its own the figure keeps the axes it has always had: [0.70, 0.17, 0.25, 0.64]
+    ceiling = chart_top - (0.03 * k if u is None else 0.0)
+    ax2 = fig.add_axes([0.70, bottom + foot, 0.25, max(ceiling - bottom - foot, 0.08)])
     freqs, curves = sweep
     f0 = res["f_hz"]
-    top = 1.0
+    top_value = 1.0
+    open_ = []
+    ends = []
     for w in plan.windings:
+        if curves.get(w.name) is None:               # v7.10.0: no current, no effective resistance
+            open_.append(w.name)
+            continue
         curve = np.asarray(curves[w.name], float)
-        top = max(top, float(np.nanmax(curve)))
-        ax2.semilogx(np.asarray(freqs) / 1e3, curve, color=colors[w.name], lw=2.2)
-        _txt(ax2, 1.02, curve[-1], w.name, 10.5, colors[w.name], "bold", ha="left",
-             va="center", transform=ax2.get_yaxis_transform())
+        top_value = max(top_value, float(np.nanmax(curve)))
+        ax2.semilogx(np.asarray(freqs) / 1e3, curve, color=colors[w.name], lw=2.2 * pen)
+        ends.append([float(curve[-1]), w.name])
         here = res["windings"][w.name]["Fr_eff"]
         if here is not None:
-            ax2.plot([f0 / 1e3], [here], "o", ms=7, color=colors[w.name], mec=pal["bg"],
-                     mew=1.4, zorder=5)
-    ax2.axvline(f0 / 1e3, color=pal["muted"], lw=1, ls=(0, (4, 3)))
-    _txt(ax2, f0 / 1e3 * 0.82, 1 + 0.42 * (top - 1), "%g kHz" % (f0 / 1e3), 9.5, pal["ink"],
+            ax2.plot([f0 / 1e3], [here], "o", ms=7 * pen, color=colors[w.name], mec=pal["bg"],
+                     mew=1.4 * pen, zorder=5)
+    ax2.axvline(f0 / 1e3, color=pal["muted"], lw=pen, ls=(0, (4, 3)))
+    _txt(ax2, f0 / 1e3 * 0.82, 1 + 0.42 * (top_value - 1), "%g kHz" % (f0 / 1e3), 9.5, pal["ink"],
          ha="right", va="center")
-    ax2.set_ylim(1 - 0.04 * (top - 1), top + 0.06 * (top - 1))
+    if open_:
+        text = "%s open: no effective resistance" % ", ".join(open_)
+        if u is not None and FIT * measure(text, 9) * v > 0.23:      # wider than the axes
+            text = "%s open" % ", ".join(open_)
+        _txt(ax2, 0.04, 0.93, text, 9,
+             pal["muted"], ha="left", va="center", transform=ax2.transAxes, zorder=6,
+             path_effects=[patheffects.withStroke(linewidth=3.5 * pen, foreground=pal["bg"])])
+    low, high = 1 - 0.04 * (top_value - 1), top_value + 0.06 * (top_value - 1)
+    ax2.set_ylim(low, high)
+    # v7.10.0: curves that end together keep their names apart, a line's height each
+    apart = ((0.085 if k >= 0.8 else 0.115) if u is None
+             else 0.19 * u / max(ceiling - bottom - foot, 0.08)) * (high - low)
+    ends.sort()
+    for i in range(1, len(ends)):
+        ends[i][0] = max(ends[i][0], ends[i - 1][0] + apart)
+    over = ends[-1][0] - (high - 0.2 * apart) if ends else 0.0
+    for i in range(len(ends) - 1, -1, -1):           # pushed past the top: slide the group down
+        if over <= 0:
+            break
+        ends[i][0] -= over
+        over = ends[i - 1][0] + apart - ends[i][0] if i else 0.0
+    for value, name in ends:
+        _txt(ax2, 1.02, value, name, 10.5, colors[name], "bold", ha="left", va="center",
+             transform=ax2.get_yaxis_transform())
+    if u is None and k < 0.8:
+        ax2.locator_params(axis="y", nbins=5)
     ax2.grid(True, which="major", lw=0.5, color=pal["rule"])
     _note(fig, ax2.set_xlabel("frequency (kHz)", fontsize=10, color=pal["ink"]), 10)
     _ticks(ax2, 9.5, pal)
-    _responsive(fig)
+    if u is not None:
+        _pads(ax2, scale)
+
+
+def _acr_losses(fig, res, sweep, plan, stack, colors, pal):
+    """Winding losses: the drive that produced the numbers, the watts in each
+    winding's copper and its effective resistance, above the familiar charts.
+    Heights and widths are in inches of type (see _fit_scale); a figure with
+    less room drops the layer strip, then the charts. Returns the type scale."""
+    drive = res["drive"]
+    names = [w.name for w in plan.windings]
+    columns = ("Winding", "I (A)", "R dc (mΩ)", "Cu loss (mW)", "R eff (mΩ)", "R eff / R dc")
+    rows = []
+    for name in names:
+        w = res["windings"][name]
+        driven = w["R_ac"] is not None
+        rows.append((name, _signed(drive["currents"][name]), "%.4f" % (w["R_dc"] * 1e3),
+                     "%.4f" % (w["P_cu_W"] * 1e3),
+                     "%.4f" % (w["R_ac"] * 1e3) if driven else "—",
+                     "%.4f" % w["Fr_eff"] if driven else "—"))
+    risky = [name for name in names if res["windings"][name].get("circulating_risk")]
+    warning = ("%s: paralleled sheets sit at different MMF. Check current sharing "
+               "in an eddy-current solve." % ", ".join(risky)) if risky else ""
+    title = drive["label"].upper()
+    total = "Total copper loss  %s mW" % ("%.4f" % (drive["P_W"] * 1e3))
+    detail = ("one sine at %g kHz  ·  signed RMS current enters IN  ·  net ampere-turns %s"
+              % (res["f_hz"] / 1e3, _net_turns(drive["net_At"])))
+    row_in = 0.213 if len(rows) <= 2 else 0.198
+    table_in = 0.36 + row_in * (len(rows) + 1)              # to the foot of the table
+    under_in = (0.152 if risky else 0.0) + 0.247            # from there to the titles of the charts
+
+    def wide_in(scale):                                     # the width all of this takes, at a type scale
+        m = _ruler(fig, scale)
+        return max(_table_wide_in(columns, rows, 0.93, measure=m),
+                   FIT * (m(title, 9.5, "bold") + m(total, 11.5, "bold") + 0.30) / 0.93,
+                   FIT * m(warning, 9.5) / 0.93,
+                   _acr_charts_wide_in(res, plan, stack, m))
+
+    scale = _fit_scale(fig, table_in + under_in + 1.75 + 0.14, wide_in)   # the smallest full charts
+    measure = _ruler(fig, scale)
+    width, height = fig.get_size_inches()
+    u, v = scale / height, scale / width                    # one inch of type, as a part of the figure
+    if 1 / u < table_in + (0.242 if risky else 0.05) or 1 / v < 0.995 * wide_in(scale):
+        return _no_room(fig, pal, "the winding losses")
+    head = 1 - 0.21 * u
+    _section(fig, 0.035, head, title, pal)
+    x = 0.035 + (FIT * measure(title, 9.5, "bold") + 0.20) * v
+    if x + FIT * measure(detail, 9.5) * v <= 0.965 - (FIT * measure(total, 11.5, "bold") + 0.20) * v:
+        _txt(fig, x, head, detail, 9.5, pal["muted"], va="center")
+    _txt(fig, 0.965, head, total, 11.5, pal["navy"], "bold", ha="right", va="center")
+    top = 1 - 0.36 * u
+    table = row_in * u * (len(rows) + 1)
+    _table(fig, [0.035, top - table, 0.93, table], columns, rows, pal,
+           accents=[colors[name] for name in names])
+    y = top - table
+    if risky:
+        y -= 0.152 * u
+        _txt(fig, 0.035, y, warning, 9.5, pal["warn"], va="center")
+    y -= 0.247 * u
+    bottom = max(0.035, 0.05 * u)
+    room = (y - bottom) / u                           # inches of type left under the table
+    if room >= 1.40:
+        _acr_charts(fig, res, sweep, plan, stack, colors, pal, top=y, bottom=bottom, u=u, v=v,
+                    strip_rows=room >= 1.75, measure=measure)
+    elif y >= 0.10 * u:                               # a window too short for them
+        _txt(fig, 0.035, y, "Make the window taller for the MMF and frequency charts.", 9.5,
+             pal["muted"], va="center")
+    return scale
+
+
+def _wrap(parts, joint, size, room_in, measure=_text_in, lines=2):
+    """`parts` joined on as few lines as `room_in` inches allow; None when
+    they take more than `lines`."""
+    out, line = [], ""
+    for part in parts:
+        longer = line + joint + part if line else part
+        if line and FIT * measure(longer, size) > room_in:
+            out.append(line)
+            line = part
+        else:
+            line = longer
+    out.append(line)
+    if len(out) > lines or any(FIT * measure(line, size) > room_in for line in out):
+        return None
+    return out
+
+
+def _acr_matrix(fig, res, plan, colors, pal):
+    """R matrix: the grid that holds every drive, with its convention, and
+    beside it the terms that add up to the loss of the drive shown; the
+    limits of the model on a band under both. Heights and widths are in
+    inches of type (see _fit_scale). A figure with less room first leaves
+    out the two notes and the formula, then lists the total without its
+    terms, then drops the convention line. Returns the type scale."""
+    matrix, drive = res["matrix"], res["drive"]
+    names = list(matrix["names"])
+    n = len(names)
+    R = np.asarray(matrix["R_ohm"], float) * 1e3
+    columns = ("Winding", *names)
+    grid = [(name, *(_fixed(value) for value in R[i])) for i, name in enumerate(names)]
+    # the drive of the other view, term by term (matrix_copper_loss()["terms"])
+    terms = [("%s diagonal" % who[0] if len(who) == 1 else "%s × %s pair" % who,
+              _fixed(watts * 1e3)) for who, watts in drive["terms"]]
+    total = ("Total", "%.4f" % (drive["P_matrix_W"] * 1e3))
+    term_size = 10.5 if len(terms) <= 6 else 9.5
+    units = "mΩ  ·  %g kHz  ·  %g °C" % (res["f_hz"] / 1e3, res["temp_C"])
+    note = (AC_MATRIX_DIAGONAL if n > 1 else
+            "One winding: the cell is its resistance at this frequency, driven alone.")
+    formula = (("Copper loss of any drive at this frequency: P = Σ R(i,j) · I(i) · I(j)." if n > 1
+                else "Copper loss at this frequency: P = R · I².") + " Amperes RMS and mΩ give mW.")
+    row_in = {1: 0.44, 2: 0.40, 3: 0.34}.get(n, 0.29)
+    low_in, term_low_in = 0.20, 1.2 * term_size / 72  # the shortest rows that still read
+    foot_in = 0.14 + 0.28 + 0.06                      # the model band with the space around it
+
+    def wide_in(scale):                               # the width all of this takes, at a type scale
+        m = _ruler(fig, scale)
+        return max(
+            _table_wide_in(columns, grid, 0.565, first=0.20, size=11, measure=m),
+            _table_wide_in(("Term", "mW"), terms + [total], 0.30, first=0.55, size=term_size, measure=m),
+            FIT * (m("COPPER RESISTANCE MATRIX", 9.5, "bold") + m(units, 10.5, "bold") + 0.25) / 0.565,
+            (FIT * m(AC_MATRIX_CONVENTION, 10) + 0.10) / 0.63,
+            (FIT * m(matrix["model"], 10, "bold") + 0.20) / 0.93,
+            FIT * m("THIS DRIVE FROM THE MATRIX", 9.5, "bold") / 0.30)
+
+    width, height = fig.get_size_inches()
+    currents = ["%s %s" % (name, _amps(drive["currents"][name])) for name in names]
+    top_r = 0.63                                      # the terms start level with the grid
+    for _ in range(2):                                # a drive on two lines starts them a line lower
+        need_in = max(0.63 + row_in * (n + 1), top_r + term_low_in * (len(terms) + 2)) + foot_in
+        scale = _fit_scale(fig, need_in, wide_in)
+        measure = _ruler(fig, scale)
+        tall, wide = height / scale, width / scale    # the figure in inches of type
+        lines = _wrap(currents, "  ·  ", 10, 0.30 * wide, measure) or []
+        if top_r >= 0.63 + 0.19 * max(len(lines) - 1, 0):
+            break
+        top_r = 0.63 + 0.19 * (len(lines) - 1)
+    top_r = 0.63 + 0.19 * max(len(lines) - 1, 0)
+    u, v = 1 / tall, 1 / wide
+
+    # ---- what the height holds, in inches of type from the top: the grid and the model
+    # band first, then the convention, the terms of the drive, the two notes, the formula
+    convention = tall >= 0.63 + low_in * (n + 1) + foot_in
+    top = 0.63 if convention else 0.38
+    if tall < top + low_in * (n + 1) + foot_in or wide < 0.995 * wide_in(scale):
+        return _no_room(fig, pal, "the R matrix")
+    body = tall - foot_in - top                       # for the grid and what stands under it
+    room = tall - foot_in - top_r                     # for the terms and what stands under them
+    listed = terms + [total]
+    if room < term_low_in * (len(listed) + 1):        # no room for the terms: the total stands alone
+        listed = [total]
+    with_note = (convention and body - 0.29 >= 0.85 * row_in * (n + 1)
+                 and 0.035 + (FIT * measure(note, 10) + 0.10) * v <= 0.665)
+    with_formula = (body - (0.29 if with_note else 0.0) - 0.26 >= row_in * (n + 1)
+                    and room - 0.26 >= min(0.27, 1.25 * term_low_in) * (len(listed) + 1)
+                    and FIT * measure(formula, 10) * v <= 0.93)
+    if with_formula:
+        body -= 0.26
+        room -= 0.26
+    row = min(row_in, (body - (0.29 if with_note else 0.0)) / (n + 1))
+    term_row = min(0.27, room / (len(listed) + 1))
+    after = "The same total as Winding losses." if len(listed) > 1 else "Term by term in the Results tab."
+    with_after = (room - term_row * (len(listed) + 1) >= 0.29
+                  and FIT * measure(after, 10) * v <= 0.30)
+
+    def y_of(inches):                                 # inches of type from the top -> figure fraction
+        return 1 - inches * u
+
+    # ---- the grid
+    _section(fig, 0.035, y_of(0.21), "COPPER RESISTANCE MATRIX", pal)
+    _txt(fig, 0.60, y_of(0.21), units, 10.5, pal["navy"], "bold", ha="right", va="center")
+    if convention:
+        _txt(fig, 0.035, y_of(0.46), AC_MATRIX_CONVENTION, 10, pal["muted"], va="center")
+    end = top + row * (n + 1)
+    _table(fig, [0.035, y_of(end), 0.565, row * (n + 1) * u], columns, grid, pal,
+           accents=[colors[name] for name in names],
+           strong={(i, i + 1) for i in range(n)}, first=0.20, size=11)
+    if with_note:
+        _txt(fig, 0.035, y_of(end + 0.22), note, 10, pal["muted"], va="center")
+        end += 0.29
+
+    # ---- the drive of the other view from the matrix
+    _section(fig, 0.665, y_of(0.21), "THIS DRIVE FROM THE MATRIX", pal)
+    for i, line in enumerate(lines):
+        _txt(fig, 0.665, y_of(0.46 + 0.19 * i), line, 10, pal["muted"], va="center")
+    end_r = top_r + term_row * (len(listed) + 1)
+    _table(fig, [0.665, y_of(end_r), 0.30, term_row * (len(listed) + 1) * u], ("Term", "mW"), listed,
+           pal, bold_rows={len(listed) - 1}, first=0.55, size=term_size)
+    if with_after:
+        _txt(fig, 0.665, y_of(end_r + 0.22), after, 10, pal["muted"], va="center")
+        end_r += 0.29
+
+    # ---- the limits of the model, under both
+    band = max(end, end_r) + 0.14
+    fig.add_artist(Rectangle((0.035, y_of(band + 0.28)), 0.93, 0.28 * u, transform=fig.transFigure,
+                             ec="none", fc=_mix(pal["warn"], pal["bg"], 0.88)))
+    _txt(fig, 0.05, y_of(band + 0.14), matrix["model"], 10, pal["warn"], "bold", va="center")
+    if with_formula:
+        _txt(fig, 0.035, y_of(band + 0.28 + 0.17), formula, 10, pal["muted"], va="center")
+    return scale
+
+
+def figure_acr(fig, res, sweep, plan, stack, colors, pal=LIGHT, view="losses"):
+    """`sweep` = (frequencies in Hz, {winding: R_ac/R_dc array, or None for an
+    open winding}) from the engine. v7.10.0: view "losses" puts the drive
+    and the watts in each winding above the charts, view "matrix" shows the
+    copper resistance matrix. A result without a drive (an ac_resistance()
+    dict as it is) draws the charts alone."""
+    if not res.get("drive"):
+        _prep(fig, pal)
+        _acr_charts(fig, res, sweep, plan, stack, colors, pal)
+        _responsive(fig)
+        return fig
+
+    def draw():
+        _prep(fig, pal)
+        if view == "matrix":
+            scale = _acr_matrix(fig, res, plan, colors, pal)
+        else:
+            scale = _acr_losses(fig, res, sweep, plan, stack, colors, pal)
+        _responsive(fig, scale=scale)
+
+    draw()
+    _follow_size(fig, draw)          # both views are tables: their rows follow the type
     return fig
 
 
@@ -778,7 +1449,7 @@ def figure_cap(fig, res, plan, stack, colors, pal=LIGHT):
              ha="center", va="center")
 
     _section(fig, 0.665, 0.925, "TOTALS", pal)
-    rows = [("%s–%s plates" % pair, value, pal["navy"])
+    rows = [("%s–%s %s" % (*pair, "pair" if res.get("strays") else "plates"), value, pal["navy"])
             for pair, value in (res.get("C_pairs_pF") or {}).items()]
     rows += [("%s self" % name, entry["C_self_pF"], colors[name])
              for name, entry in res["self"].items()]

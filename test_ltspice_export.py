@@ -6,8 +6,11 @@ stock symbols (typed in here, not taken from the exporter). Nets come from
 the drawn wires and pins alone, so a part that is placed a grid step off or
 turned the wrong way fails. The values found on the drawing are then compared
 with what the analysis functions return. The capacitor network is also held
-against the field energy of the interfaces, worked out here in closed form
-for two linear voltage ramps. LTspice itself is not run.
+against the field energy of the stack, worked out here in closed form for
+linear voltage ramps: the adjacent plates, the sheets with one sheet between
+them, and every sheet against a floating core. The first resonance is held
+against the natural frequencies of the drawn inductors and capacitors, found
+here in node voltages. LTspice itself is not run.
 """
 import math
 import os
@@ -193,6 +196,7 @@ class LtspiceExportTests(unittest.TestCase):
                      stack(["P1", "S1"]), 0.0),
         }
         cls.done = {}
+        cls.plates = {}
 
     def export(self, key, **options):
         tag = key + "".join("_%s" % v for v in options.values())
@@ -206,13 +210,16 @@ class LtspiceExportTests(unittest.TestCase):
             self.done[tag] = result
         return self.done[tag]
 
-    def reference(self, key, temp_C=25.0):
+    def reference(self, key, temp_C=25.0, strays=True):
+        """What the analysis windows report. strays=False is the adjacent
+        plates alone, the capacitance model before v7.9.1."""
         plan, stack, gap = self.designs[key]
         a_l = tk.resolve_A_L_nH(self.mat, self.core, gap, 0.0)
         return {"plan": plan, "A_L": a_l * 1e-9,
                 "coupling": tk.coupling(self.d, plan, stack, A_L_nH=a_l, gap_mm=0.0, core=self.core),
                 "dcr": tk.winding_dcr(self.d, plan, stack, temp_C),
-                "cap": tk.winding_capacitances(self.d, plan, stack)}
+                "cap": tk.winding_capacitances(self.d, plan, stack,
+                                               core=self.core if strays else None)}
 
     def close(self, got, want, places=6, what=""):
         """Agreement to the six digits the files carry."""
@@ -260,7 +267,9 @@ class LtspiceExportTests(unittest.TestCase):
                 parts = {p["name"]: p for p in sheet["parts"]}
                 self.assertEqual(len(sheet["graphics"]), 2)             # the two core lines
                 centre = sum(g[0] for g in sheet["graphics"]) / 2
-                for prefix in ("R_", "Llk_", "L_", "C_"):
+                legs = [n for n in parts if n.startswith("Llk_")]
+                self.assertEqual(bool(legs), key == "fwx")              # four windings: no star
+                for prefix in ("R_", "Llk_", "L_", "C_") if legs else ("R_", "L_", "C_"):
                     a, b = parts[prefix + "P1"], parts[prefix + "S1"]
                     xa = sorted(x for _, (x, _) in a["pins"])
                     xb = sorted(2 * centre - x for _, (x, _) in b["pins"])
@@ -323,7 +332,7 @@ class LtspiceExportTests(unittest.TestCase):
                             self.close(L[i, j], want[i, j], places=5.5, what="L[%s,%s]" % (w.name, v.name))
 
     def test_separate_leakage_form_is_the_shared_path_plus_one_leg_each(self):
-        for key in ("fwx", "three", "four"):
+        for key in ("fwx", "three"):
             with self.subTest(design=key):
                 result, ref = self.export(key), self.reference(key)
                 model = result["model"]
@@ -337,6 +346,44 @@ class LtspiceExportTests(unittest.TestCase):
                     self.assertEqual(chains[w.name]["part"]["attr"].get("Type"), "ind")
                 self.assertEqual(result["sheet"]["directives"],
                                  ["K1 " + " ".join("L_" + w.name for w in ref["plan"].windings) + " 1"])
+
+    def test_four_windings_are_drawn_from_the_inductance_matrix(self):
+        """Six pair leakages do not fit four star legs, so the model carries
+        the leakage as a matrix and the drawing uses coupling factors."""
+        result, ref = self.export("four"), self.reference("four")
+        model = result["model"]
+        self.assertEqual(ref["coupling"]["leakage_form"], "matrix")
+        self.assertEqual((model["requested_form"], model["form"], model["leakage_form"]),
+                         ("inductors", "coupling", "matrix"))
+        self.assertEqual(model["negative_star"], [])
+        parts = {p["name"]: p for p in result["sheet"]["parts"]}
+        self.assertFalse([n for n in parts if n.startswith("Llk_")])
+        names = [w.name for w in ref["plan"].windings]
+        k = np.array(ref["coupling"]["k_matrix"])
+        seen = {}
+        for d in result["sheet"]["directives"]:
+            t = d.split()
+            seen[(names.index(t[1][2:]), names.index(t[2][2:]))] = float(t[3])
+        self.assertEqual(sorted(seen), [(a, b) for a in range(4) for b in range(a + 1, 4)])
+        for (i, j), value in seen.items():
+            self.assertAlmostEqual(value, k[i, j], places=11)
+            self.assertLess(value, 1.0)
+        L = np.array(ref["coupling"]["L_H"])
+        self.assertGreater(np.linalg.eigvalsh(L)[0], 0.0)
+        written = " ".join(lines_of(os.path.join(result["folder"], "README.txt")))
+        self.assertIn("4 windings have more pair leakages than one inductor per winding can hold",
+                      " ".join(written.split()))
+        self.assertTrue(any("4 windings have more pair leakages" in c
+                            for c in result["sheet"]["comments"]))
+        # every pair leakage of the analysis is in the drawn matrix: the energy of one
+        # ampere in a against the balancing ampere-turns in b, the others open
+        drawn, _ = self.drawn_inductance(result["sheet"], ref["plan"])
+        turns = {w.name: w.turns for w in ref["plan"].windings}
+        self.assertEqual(len(ref["coupling"]["leakage_pairs_H"]), 6)
+        for (a, b), leak in ref["coupling"]["leakage_pairs_H"].items():
+            i, j, r = names.index(a), names.index(b), turns[a] / turns[b]
+            balanced = drawn[i, i] - 2 * r * drawn[i, j] + r * r * drawn[j, j]
+            self.assertAlmostEqual(balanced / leak, 1.0, delta=2e-4, msg="%s-%s" % (a, b))
 
     def test_negative_leakage_leg_switches_to_coupling_factors(self):
         result, ref = self.export("sandwich"), self.reference("sandwich")
@@ -363,9 +410,10 @@ class LtspiceExportTests(unittest.TestCase):
         self.assertTrue(any("negative leg (P1)" in c for c in result["sheet"]["comments"]))
 
     def test_lumped_form_draws_the_reported_self_and_pair_values(self):
-        for key in self.designs:
-            with self.subTest(design=key):
-                result, ref = self.export(key, capacitance="lumped"), self.reference(key)
+        for key, strays in ((k, flag) for k in self.designs for flag in (True, False)):
+            with self.subTest(design=key, strays=strays):
+                result = self.export(key, capacitance="lumped", strays=strays)
+                ref = self.reference(key, strays=strays)
                 self.assertEqual(result["model"]["capacitance"], "lumped")
                 parts = {p["name"]: p for p in result["sheet"]["parts"]}
                 cap, plan = ref["cap"], ref["plan"]
@@ -429,12 +477,16 @@ class LtspiceExportTests(unittest.TestCase):
             v[free] = np.linalg.lstsq(M[np.ix_(free, free)], -M[free, p], rcond=None)[0]
         return float(v @ M @ v)
 
-    def interface_energy(self, key, voltage):
+    def interface_energy(self, key, voltage, strays=True):
         """Field energy (pF V^2) and the charge on each winding (pF V) for
-        the given terminal voltages, straight from the interface list. Two
+        the given terminal voltages, straight from the lists of plates. Two
         layers ramp linearly along the turn, their starts a fraction g of a
         turn apart; the mean of y * ((y - g) mod 1) over a turn is
-        1/3 - g/2 + g^2/2."""
+        1/3 - g/2 + g^2/2. strays adds what v7.9.1 added to the model: the
+        sheets with one sheet between them, handled the same way, and every
+        sheet against the core. The core is one potential and holds no net
+        charge, so it sits at the capacitance-weighted mean of the sheets;
+        a sheet that rises u around its turn holds u^2/12 beyond its mean."""
         plan, stack, _ = self.designs[key]
         placements, _, _ = tk.assemble_stack3d(self.d, plan, stack)
         layer = {pl.layer + 1: pl for pl in placements}
@@ -442,7 +494,20 @@ class LtspiceExportTests(unittest.TestCase):
         per_turn = lambda pl: (voltage[pl.winding + "_OUT"] - voltage[pl.winding + "_IN"]) / turns[pl.winding]
         start = lambda pl: voltage[pl.winding + "_IN"] + (pl.turn - 1) * per_turn(pl)
         energy, charge = 0.0, {w.name: 0.0 for w in plan.windings}
-        for face in tk.interface_capacitances(self.d, plan, stack):
+        if key not in self.plates:                          # the two lists, once for each design
+            self.plates[key] = (tk.interface_capacitances(self.d, plan, stack),
+                                tk.stray_capacitances(self.d, plan, stack, self.core))
+        faces = list(self.plates[key][0])
+        beside = self.plates[key][1] if strays else None
+        if beside:
+            faces += beside["skip"]
+            mean = {no: start(layer[no]) + per_turn(layer[no]) / 2 for no in beside["core_pF"]}
+            level = (sum(c * mean[no] for no, c in beside["core_pF"].items())
+                     / sum(beside["core_pF"].values()))
+            for no, c in beside["core_pF"].items():
+                energy += 0.5 * c * ((mean[no] - level) ** 2 + per_turn(layer[no]) ** 2 / 12)
+                charge[layer[no].winding] += c * (mean[no] - level)
+        for face in faces:
             a, b = layer[face["layers"][0]], layer[face["layers"][1]]
             g = ((b.rot_deg - a.rot_deg) / 360.0) % 1.0
             d0, ua, ub = start(a) - start(b), per_turn(a), per_turn(b)
@@ -455,16 +520,20 @@ class LtspiceExportTests(unittest.TestCase):
         return energy, charge
 
     def test_capacitor_network_holds_the_field_energy_for_any_voltages(self):
+        """The default network (plates, sheets one apart, floating core) and
+        the adjacent-plate network of v7.8, each against the closed form."""
         rng = np.random.default_rng(5)
-        for key in self.designs:
-            with self.subTest(design=key):
-                result = self.export(key)                       # the default is the network
-                self.assertEqual(result["model"]["capacitance"], "network")
+        for key, strays in ((k, flag) for k in self.designs for flag in (True, False)):
+            with self.subTest(design=key, strays=strays):
+                result = self.export(key) if strays else self.export(key, strays=False)
+                self.assertEqual(result["model"]["capacitance"], "network")   # the default form
+                self.assertEqual(bool(result["model"]["strays"]), strays)
                 plan = self.designs[key][0]
                 terminals, C = self.drawn_capacitance(result["sheet"], plan)
                 size = abs(C).max()
                 self.assertGreater(np.linalg.eigvalsh(C)[0], -1e-5 * size, "the network must not store negative energy")
-                net = tk.winding_capacitance_network(self.d, plan, self.designs[key][1])
+                net = tk.winding_capacitance_network(self.d, plan, self.designs[key][1],
+                                                     core=self.core if strays else None)
                 self.assertEqual(net["terminals"], terminals)
                 self.assertLess(abs(net["C_pF"].sum(axis=1)).max(), 1e-12 * size)
                 self.assertLess(abs(net["C_pF"] - C).max(), 1e-5 * size)
@@ -472,7 +541,7 @@ class LtspiceExportTests(unittest.TestCase):
                 self.assertLess(abs(np.array(result["model"]["C_matrix_F"]) * 1e12 - C).max(), 1e-5 * size)
                 for _ in range(6):
                     v = rng.normal(size=len(terminals))
-                    energy, charge = self.interface_energy(key, dict(zip(terminals, v)))
+                    energy, charge = self.interface_energy(key, dict(zip(terminals, v)), strays)
                     self.assertAlmostEqual(0.5 * v @ C @ v, energy, delta=2e-5 * size * (v @ v))
                     self.assertAlmostEqual(0.5 * v @ net["C_pF"] @ v, energy, delta=1e-12 * size * (v @ v))
                     q = C @ v                                   # charge pushed into each terminal
@@ -482,9 +551,10 @@ class LtspiceExportTests(unittest.TestCase):
 
     def test_capacitor_network_shows_the_reported_self_pair_and_barrier_values(self):
         """Measured as the Winding capacitance window defines them."""
-        for key in self.designs:
-            with self.subTest(design=key):
-                result, ref = self.export(key), self.reference(key)
+        for key, strays in ((k, flag) for k in self.designs for flag in (True, False)):
+            with self.subTest(design=key, strays=strays):
+                result = self.export(key) if strays else self.export(key, strays=False)
+                ref = self.reference(key, strays=strays)
                 plan, cap = ref["plan"], ref["cap"]
                 terminals, C = self.drawn_capacitance(result["sheet"], plan)
                 names = [w.name for w in plan.windings]
@@ -542,11 +612,20 @@ class LtspiceExportTests(unittest.TestCase):
         self.assertAlmostEqual(sum(want.values()) + c / 3, c, delta=1e-12 * c)   # the four between add up to C
         # aligned slits would give the familiar C/3, C/3, C/6, C/6 with -C/6 across each winding
         self.assertAlmostEqual(1.0 / 3.0 - 0 / 2.0 + 0 / 2.0, 1.0 / 3.0)
-        parts = {p["name"]: p for p in self.export("pair")["sheet"]["parts"] if p["kind"] == "cap"}
+        parts = {p["name"]: p for p in self.export("pair", strays=False)["sheet"]["parts"]
+                 if p["kind"] == "cap"}
         drawn = {tuple(sorted(p["nets"])): spice_number(p["attr"]["Value"]) * 1e12 for p in parts.values()}
         self.assertEqual(len(drawn), 6)
         for nodes, value in want.items():
             self.close(drawn[tuple(sorted(nodes))], value, what=str(nodes))
+        # the default adds the core to the same six: each sheet is a face layer here
+        whole = {tuple(sorted(p["nets"])): spice_number(p["attr"]["Value"]) * 1e12
+                 for p in self.export("pair")["sheet"]["parts"] if p["kind"] == "cap"}
+        self.assertEqual(set(whole), set(drawn))
+        to_core = tk.stray_capacitances(self.d, plan, stack, self.core)["core_pF"]
+        through = to_core[1] * to_core[2] / (to_core[1] + to_core[2])   # the two in series
+        self.close(sum(whole[tuple(sorted(n))] for n in want if n[0][:2] != n[1][:2]), c + through,
+                   places=5, what="P1 to S1, each shorted")
 
     def test_charge_between_windings_depends_on_which_ends_are_quiet(self):
         """The point of the network: the charge a primary swing pushes into
@@ -570,20 +649,40 @@ class LtspiceExportTests(unittest.TestCase):
                     table[quiet_p, quiet_s] = (into_secondary(network), into_secondary(lumped))
         self.assertGreater(max(off), 0.5, "the lumped form was expected to miss at least one case widely")
         # the figures README.md quotes for this stack (pC per volt across the primary)
-        quoted = {("OUT", "OUT"): (-163.37, -326.74), ("OUT", "IN"): (-381.20, -544.57),
-                  ("IN", "OUT"): (381.20, 217.83), ("IN", "IN"): (163.37, 0.0)}
+        quoted = {("OUT", "OUT"): (-163.83, -327.66), ("OUT", "IN"): (-382.27, -546.10),
+                  ("IN", "OUT"): (382.27, 218.44), ("IN", "IN"): (163.83, 0.0)}
         for ends, (net_pc, lumped_pc) in quoted.items():
             self.assertAlmostEqual(table[ends][0], net_pc, delta=0.02, msg=str(ends))
             self.assertAlmostEqual(table[ends][1], lumped_pc, delta=0.02, msg=str(ends))
         # first resonance of the bench in kHz: secondary floating, then its OUT terminal grounded;
         # and the charge the grounded bench reads through Rgnd_S1, the first row of that table
-        for form, floating, grounded, pushed in (("network", 1618.1, 1173.6, -163.37),
-                                                 ("lumped", 1644.8, 756.7, -326.74)):
+        for form, floating, grounded, pushed in (("network", 2031.2, 1476.4, -163.83),
+                                                 ("lumped", 2064.2, 953.4, -327.66)):
             bench = self.export("fwx", capacitance=form)["model"]["bench"]
             self.assertAlmostEqual(bench["f_res_Hz"] / 1e3, floating, delta=0.5, msg=form)
             self.assertAlmostEqual(bench["f_res_grounded_Hz"] / 1e3, grounded, delta=0.5, msg=form)
             self.assertEqual(list(bench["Q_grounded_C"]), ["S1"])
             self.assertAlmostEqual(bench["Q_grounded_C"]["S1"] * 1e12, pushed, delta=0.02, msg=form)
+
+    @staticmethod
+    def first_natural_frequency(L, C_pF, grounded):
+        """Lowest natural frequency (Hz) of the drawn inductors and capacitors
+        without their resistors, the listed terminals grounded. Nodal
+        equations in the terminal voltages V: each winding is an inductive
+        branch between its own two terminals, so (E inv(L) E' - w^2 C) V = 0
+        with E the branch ends. A winding left floating can sit at any level:
+        that is the root at zero, which is skipped."""
+        n = len(L)
+        ends = np.zeros((2 * n, n))
+        for k in range(n):
+            ends[2 * k, k], ends[2 * k + 1, k] = 1.0, -1.0
+        stiffness = ends @ np.linalg.inv(L) @ ends.T
+        free = [k for k in range(2 * n) if k not in grounded]
+        roots = np.linalg.eigvals(np.linalg.solve(C_pF[np.ix_(free, free)] * 1e-12,
+                                                  stiffness[np.ix_(free, free)]))
+        assert abs(roots.imag).max() <= 1e-6 * abs(roots).max(), "complex natural frequency"
+        roots = np.sort(roots.real)
+        return math.sqrt(roots[roots > 1e-9 * roots[-1]][0]) / (2 * math.pi)
 
     def test_floating_windings_settle_where_they_hold_no_net_charge(self):
         """The capacitance the bench shows at the first winding with the
@@ -624,12 +723,49 @@ class LtspiceExportTests(unittest.TestCase):
                 self.close(bench["C_open_F"] * 1e12, 2 * energy, places=5, what="others floating")
                 self.assertLessEqual(bench["C_open_F"], bench["C_grounded_F"] * (1 + 1e-9))
                 self.assertLessEqual(bench["f_res_grounded_Hz"], bench["f_res_Hz"] * (1 + 1e-9))
-                for c_key, f_key in (("C_open_F", "f_res_Hz"), ("C_grounded_F", "f_res_grounded_Hz")):
-                    self.assertAlmostEqual(
-                        bench[f_key] * 2 * math.pi * math.sqrt(L[0, 0] * bench[c_key]), 1.0, places=9)
         single = self.export("choke")["model"]["bench"]
         self.assertNotIn("f_res_grounded_Hz", single)
         self.assertNotIn("C_grounded_F", single)
+
+    def test_first_resonance_is_a_natural_frequency_of_the_drawn_network(self):
+        """v7.9.1: the resonance stated is the lowest natural frequency of the
+        whole network, not 1 / (2 pi sqrt(L C)) of the first winding alone.
+        The two agree for one winding and part where leakage separates the
+        windings; the estimate is always the higher of the two."""
+        gap = {}
+        # one turn under four, not interleaved, on a wide gap: leakage keeps the windings apart
+        apart = (tk.WindingPlan("transformer", [tk.Winding("P1", "primary", 1, 1),
+                                                tk.Winding("S1", "secondary", 4, 1)]),
+                 tk.Stackup(["P1"] + ["S1"] * 4, "2 oz", 0.32, er=3.4, tan_d=0.002))
+        for key, strays in [(k, flag) for k in self.designs for flag in (True, False)] + [("apart", True)]:
+            with self.subTest(design=key, strays=strays):
+                if key == "apart":
+                    folder = os.path.join(self.tmp.name, "apart", "apart")
+                    result = tk.export_ltspice(folder, self.d, *apart, core=self.core, mat=self.mat,
+                                               gap_mm=1.0)
+                    result["sheet"] = read_schematic(os.path.join(folder, "apart.asc"))
+                    plan = apart[0]
+                else:
+                    result = self.export(key) if strays else self.export(key, strays=False)
+                    plan = self.designs[key][0]
+                L, _ = self.drawn_inductance(result["sheet"], plan)
+                _, C = self.drawn_capacitance(result["sheet"], plan)
+                bench = result["model"]["bench"]
+                outs = list(range(1, 2 * len(plan.windings), 2))
+                cases = [("f_res_Hz", "C_open_F", [1])]
+                if len(plan.windings) > 1:
+                    cases.append(("f_res_grounded_Hz", "C_grounded_F", outs))
+                for f_key, c_key, grounded in cases:
+                    found = self.first_natural_frequency(L, C, grounded)
+                    self.assertAlmostEqual(bench[f_key] / found, 1.0, delta=2e-5, msg=f_key)
+                    estimate = 1.0 / (2 * math.pi * math.sqrt(L[0, 0] * bench[c_key]))
+                    self.assertGreaterEqual(estimate, found * (1 - 2e-5), f_key)
+                    gap[key, strays, f_key] = estimate / found - 1.0
+                if len(plan.windings) == 1:
+                    self.assertAlmostEqual(gap[key, strays, "f_res_Hz"], 0.0, delta=2e-5)
+        # where the windings are far apart the single-winding estimate is visibly high
+        self.assertGreater(gap["apart", True, "f_res_Hz"], 0.03)
+        self.assertGreater(gap["apart", True, "f_res_grounded_Hz"], 0.03)
 
     def test_temperature_moves_the_resistors_only(self):
         cold, hot = self.export("fwx"), self.export("fwx", temp_C=100.0)
@@ -694,16 +830,40 @@ class LtspiceExportTests(unittest.TestCase):
         self.assertGreater(abs(into_s1(ratio)), 0.01 * bench["C_grounded_F"])        # a real share
         self.assertGreater(abs(into_s1(0.99 * ratio) / into_s1(ratio) - 1.0), 0.02)
 
+    def test_one_turn_meets_only_the_core(self):
+        """One turn faces no copper at another potential. What is left is its
+        own rise of one turn against the floating core: a twelfth of the
+        capacitance from the copper to the core, on one layer or on two
+        sheets in parallel."""
+        for sheets, form in ((1, "network"), (2, "network"), (2, "lumped")):
+            with self.subTest(sheets=sheets, form=form):
+                plan = tk.WindingPlan("inductor", [tk.Winding("P1", "primary", 1, sheets)])
+                stack = tk.Stackup(["P1"] * sheets, "2 oz", 0.127, er=3.4, tan_d=0.002)
+                folder = os.path.join(self.tmp.name, "core_%d_%s" % (sheets, form), "bare")
+                result = tk.export_ltspice(folder, self.d, plan, stack, core=self.core, mat=self.mat,
+                                           gap_mm=0.1, capacitance=form)
+                sheet = read_schematic(os.path.join(folder, "bare.asc"))
+                parts = {p["name"]: p for p in sheet["parts"]}
+                self.assertEqual(sorted(parts), ["C_P1", "L_P1", "R_P1"])
+                to_core = tk.stray_capacitances(self.d, plan, stack, self.core)
+                self.assertEqual(to_core["skip"], [])
+                self.close(spice_number(parts["C_P1"]["attr"]["Value"]) * 1e12,
+                           to_core["core_total_pF"] / 12.0, what="C_P1")
+                bench = result["model"]["bench"]
+                self.close(bench["f_res_Hz"], 1.0 / (2 * math.pi * math.sqrt(
+                    bench["L_open_H"] * to_core["core_total_pF"] / 12.0 * 1e-12)), places=5,
+                    what="resonance")
+
     def test_one_turn_has_no_capacitor_and_no_resonance_is_promised(self):
-        """One turn faces no copper at another potential, on one layer or on
-        two sheets in parallel: nothing to draw and nothing to promise."""
+        """With the adjacent plates alone there is nothing to draw and nothing
+        to promise, on one layer or on two sheets in parallel."""
         for sheets, form in ((1, "network"), (2, "network"), (2, "lumped")):
             with self.subTest(sheets=sheets, form=form):
                 plan = tk.WindingPlan("inductor", [tk.Winding("P1", "primary", 1, sheets)])
                 stack = tk.Stackup(["P1"] * sheets, "2 oz", 0.127, er=3.4, tan_d=0.002)
                 folder = os.path.join(self.tmp.name, "bare_%d_%s" % (sheets, form), "bare")
                 result = tk.export_ltspice(folder, self.d, plan, stack, core=self.core, mat=self.mat,
-                                           gap_mm=0.1, capacitance=form)
+                                           gap_mm=0.1, capacitance=form, strays=False)
                 sheet = read_schematic(os.path.join(folder, "bare.asc"))
                 self.assertEqual(sorted(p["name"] for p in sheet["parts"]), ["L_P1", "R_P1"])
                 self.assertNotIn("f_res_Hz", result["model"]["bench"])

@@ -69,9 +69,13 @@ class VisualsTests(unittest.TestCase):
         values = [tile["value"] for tile in summary["tiles"]]
         self.assertEqual(values, ["%.1f mT" % res["dB_mT"], vis.eng(res["L_m_H"], "H", 4),
                                   vis.eng(res["core_loss"]["P_W"], "W"),
+                                  vis.eng(res["P_cu_W"], "W"),
                                   vis.eng(res["P_total_W"], "W")])
+        self.assertEqual(summary["tiles"][3]["sub"], "DC %s  +  AC %s" % (
+            vis.eng(res["P_cu_dc_W"], "W"), vis.eng(res["P_cu_ac_W"], "W")))
         self.assertEqual(summary["tiles"][0]["badge"], ("PASS", "ok"))
-        self.assertEqual(summary["badge"], ("ALL CHECKS PASS", "ok"))
+        # v7.9.1: the badge names the checks that were made
+        self.assertEqual(summary["badge"], ("FLUX, FOIL AND VIA CHECKS PASS", "ok"))
         # every winding over a 5 A/mm2 limit: the badge counts the engine's own J_ok flags
         tight = self.op("forward", J_limit_A_mm2=5.)
         self.assertFalse(any(w["J_ok"] for w in tight["windings"].values()))
@@ -107,9 +111,13 @@ class VisualsTests(unittest.TestCase):
                 headings = [t.get_text() for ax in fig.axes for t in ax.texts
                             if t.get_text().startswith("L") and t.get_text()[1:].isdigit()]
                 self.assertEqual(len(headings), len(stack.layer_windings))
-                cap = pm.winding_capacitances(self.d, plan, stack, f_hz=350e3)
-                cap["has_barrier"] = bool(plan.of_role("secondary"))
-                drawn(vis.figure_cap(Figure(figsize=(10.9, 4)), cap, plan, stack, colors))
+                for around in (self.core, None):      # with the far layers and the core, and without
+                    cap = pm.winding_capacitances(self.d, plan, stack, f_hz=350e3, core=around)
+                    cap["has_barrier"] = bool(plan.of_role("secondary"))
+                    drawn(vis.figure_cap(Figure(figsize=(10.9, 4)), cap, plan, stack, colors))
+                    tiles = vis.summarize_cap(cap, plan, colors)["tiles"]
+                    self.assertEqual("Layers to the core" in [t["label"] for t in tiles],
+                                     around is not None)
                 gaps = np.linspace(0, .5, 6)
                 solved = [pm.coupling(self.d, plan, stack, core=self.core, gap_mm=0.,
                                       A_L_nH=pm.resolve_A_L_nH(self.mat, self.core, g)) for g in gaps]

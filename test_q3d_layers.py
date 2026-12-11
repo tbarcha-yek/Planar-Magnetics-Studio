@@ -290,11 +290,12 @@ class LayerScriptTests(_Design):
                              ["part.py", "part_expected_layer_matrix.txt"])
             read = tk.read_capacitance_matrix(str(beside))
             order, _ = self.layers(plan, stack)
-            self.assertEqual(read["names"], [tk.layer_net_name(pl) for pl in order])
+            # v7.9.1: the estimate carries the core as one net, as the model does
+            self.assertEqual(read["names"], [tk.layer_net_name(pl) for pl in order] + ["CORE"])
             self.assertEqual((read["unit"], read["unit_from"], read["form"]),
                              ("pF", "file", "Maxwell"))
-            result = tk.reduce_q3d_layer_matrix(str(beside), self.d, plan, stack)
-            network = tk.winding_capacitance_network(self.d, plan, stack)
+            result = tk.reduce_q3d_layer_matrix(str(beside), self.d, plan, stack, core_dims=self.core)
+            network = tk.winding_capacitance_network(self.d, plan, stack, core=self.core)
             self.assertEqual(result["fea"]["terminals"], network["terminals"])
             np.testing.assert_allclose(result["fea"]["C_pF"], network["C_pF"], atol=2e-5)
             np.testing.assert_allclose(result["app"]["C_pF"], network["C_pF"], atol=1e-9)
@@ -303,18 +304,37 @@ class LayerScriptTests(_Design):
             self.assertRegex(result["report"], r"(?m) 0\.0 %$")
             os.remove(path)
             os.remove(beside)
+            # a model built without its core: no core net, and the far layers stay
+            path = self.export(plan, stack, "part.py", layers_as_nets=True, include_core=False)
+            read = tk.read_capacitance_matrix(str(beside))
+            self.assertEqual(read["names"], [tk.layer_net_name(pl) for pl in order])
+            result = tk.reduce_q3d_layer_matrix(str(beside), self.d, plan, stack, core_dims=self.core)
+            self.assertIsNone(result["fea"]["core"])
+            np.testing.assert_allclose(result["app"]["C_pF"], result["fea"]["C_pF"], atol=2e-5)
+            far = tk.stray_capacitances(self.d, plan, stack, self.core)["skip_total_pF"]
+            self.assertAlmostEqual(result["fea"]["nonadjacent"]["total_pF"], far, places=5)
+            os.remove(path)
+            os.remove(beside)
+            # the adjacent plates alone, as v7.9.0 wrote the file
+            tk.write_q3d_expected_layer_matrix(str(beside), self.d, plan, stack)
+            result = tk.reduce_q3d_layer_matrix(str(beside), self.d, plan, stack)
+            plates = tk.winding_capacitance_network(self.d, plan, stack)
+            np.testing.assert_allclose(result["fea"]["C_pF"], plates["C_pF"], atol=2e-5)
+            np.testing.assert_allclose(result["app"]["C_pF"], plates["C_pF"], atol=1e-9)
+            os.remove(beside)
 
-    def test_layer_build_is_written_where_the_inductance_matrix_is_refused(self):
-        # four windings whose fitted leakage star is not a valid matrix: the
-        # capacitance build does not depend on it
+    def test_layer_build_is_written_for_four_windings(self):
+        # v7.9.0 refused the inductance matrix of this stack (its leakage star did not
+        # fit); v7.9.1 solves it, and the capacitance build never depended on it
         W = tk.Winding
         plan = tk.WindingPlan("transformer", [W("P1", "primary", 1), W("P2", "primary", 1),
                                               W("S1", "secondary", 2), W("S2", "secondary", 2)])
         stack = tk.Stackup(["P2", "S2", "S1", "S1", "S2", "P1"], cu_weight="2 oz",
                            dielectric_mm=0.127, er=3.4, tan_d=0.002)
-        with self.assertRaises(ValueError):
-            tk.coupling(self.d, plan, stack, A_L_nH=tk.resolve_A_L_nH(self.mat, self.core),
-                        core=self.core)
+        solved = tk.coupling(self.d, plan, stack, A_L_nH=tk.resolve_A_L_nH(self.mat, self.core),
+                             core=self.core)
+        self.assertEqual(solved["leakage_form"], "matrix")
+        self.assertGreater(np.linalg.eigvalsh(np.array(solved["L_H"]))[0], 0.0)
         path = self.export(plan, stack, "four.py", layers_as_nets=True)
         self.assertTrue(path.exists())
         self.assertTrue((self.base / "four_expected_layer_matrix.txt").exists())

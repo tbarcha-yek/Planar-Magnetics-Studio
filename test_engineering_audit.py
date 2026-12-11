@@ -105,7 +105,11 @@ class EngineeringAuditTests(unittest.TestCase):
                                       + (g + glue/1000) / c.center_post_area_mm2
                                       + glue/1000 / c.outer_legs_area_mm2)
                 expected = 1e6 * (4e-7 * math.pi) / reduced_reluctance
-                self.assertAlmostEqual(pm.resolve_A_L_nH(self.material, c, g, glue), expected)
+                self.assertAlmostEqual(pm.resolve_A_L_nH(self.material, c, g, glue, mating='ideal'),
+                                       expected)
+                # v7.9.1: the design value is never above the catalog A_L of the set
+                self.assertAlmostEqual(pm.resolve_A_L_nH(self.material, c, g, glue),
+                                       min(expected, self.material['A_L0_nH']))
             for g in (c.window_total_nom, c.window_total_nom+.01, -1, float('nan')):
                 with self.subTest(assembly=c.assembly_type, gap=g), self.assertRaises(ValueError):
                     pm.resolve_A_L_nH(self.material, c, g)
@@ -140,8 +144,13 @@ class EngineeringAuditTests(unittest.TestCase):
         r = np.array(pm.ac_open_r_matrix(self.geometry,self.plan,self.stack,1e6,R_turn_dc=.002)['R_ohm'])
         opposed, quadrature = np.array([1.,-2.]), np.array([1.,-2j])
         self.assertGreater(abs((opposed @ r @ opposed) - (quadrature.conj() @ r @ quadrature).real), 1e-4)
-        rc = self.op(f_sw_hz=1e6, t_on_s=.3e-6, I_rms={'P':1, 'S':2}, R_turn_dc=.002, temp_C=20)
+        # v7.9.1: "sine" is this single-frequency treatment; the default resolves the waveform
+        rc = self.op(f_sw_hz=1e6, t_on_s=.3e-6, I_rms={'P':1, 'S':2}, R_turn_dc=.002, temp_C=20,
+                     waveform='sine')
         self.assertAlmostEqual(rc['P_cu_W'], opposed @ r @ opposed)
+        pulses = self.op(f_sw_hz=1e6, t_on_s=.3e-6, I_rms={'P':1, 'S':2}, R_turn_dc=.002, temp_C=20)
+        self.assertEqual(pulses['waveform']['shape'], 'pulse')
+        self.assertGreater(abs(pulses['P_cu_W'] - rc['P_cu_W']), 1e-4)
 
     def test_scalar_override_and_dielectric_loss_range(self):
         for kw in (dict(R_turn=-.01), dict(R_turn=float('nan')),dict(R_turn=.002,plating_um=0)):
