@@ -1,0 +1,30 @@
+# Maxwell direct short-circuit test
+
+Use this test to obtain the 500 kHz primary-referred resistance and inductance of the PM_FWX_01 5:2 transformer with its secondary shorted. The input is the assembled Maxwell model from the earlier 100 °C comparison. Keeping that geometry preserves the original closure conductors, pins, plated barrels, winding polarity, core and terminal sheets.
+
+## Run in AEDT
+
+1. Open the PM_FWX_01 **Maxwell 3D Eddy Current** project and activate the original Studio-exported design. To start from Studio, load `PM_FWX_01_Q3D_layers_sample/PM_FWX_01_settings.json`, export the **Maxwell Eddy** build script at 500 kHz and 100 °C, and run that build script inside AEDT. Use the two existing solid winding groups `pri` and `sec`. The board has five series primary turns and two secondary turns of three parallel foils each.
+2. In AEDT choose **Tools → Run Script** and run `pm_fwx_01_direct_short.py` from this folder. The script creates its own project, copies the active design, and names a fresh results directory `PM_FWX_01_short_*` beside the original project. The Message Manager shows its exact path.
+3. The script runs **PM_DirectShort_500k** at 500 kHz with **1 A peak, 0°** in the primary. A **0 V** solid winding with zero external R and L closes the secondary at its existing excitation sheet. Maxwell solves the secondary current and its phase. Both winding groups use one external branch; the actual parallel foils are present in the geometry. The script sets the windings’ conductivity to Studio’s 100 °C copper value; the copied core material and mesh operations determine the rest of the model.
+4. Return `short_circuit.csv`, `adaptive.conv` and `run_notes.txt`. The saved project is available to reopen. The setup requests 0.25% adaptive error and three converged passes, with a 20-pass cap. Check whether it reached convergence. In **Solution Data → Convergence**, inspect the last passes’ total magnetic energy and losses where the installed version lists them. At this excitation multiply total average energy in joules by `4e9` for nH; checking its last-pass change estimates sensitivity of the small leakage value. If only an energy-error percentage is offered, or the terminal value is still moving, set `FINE_MESH = True` at the top of the script and rerun it with the **original** design active. This second extraction solves an independent mesh at 0.10% error, with at least 10 and at most 30 adaptive passes. Compare `Lsc_energy_nH`, the terminal values when available and both winding losses between CSVs. A solver residual percentage alone does not establish convergence of short-circuit inductance.
+
+## Reading the result
+
+| CSV quantity | Meaning |
+|---|---|
+| `P1_W`, `S1_W` | Time-average ohmic losses of each *complete* winding body, including its closure arc and pins |
+| `Rsc_copper_mOhm` | Twice the sum of those losses divided by the squared peak primary current, converted to mΩ |
+| `Wmag_avg_J`, `Lsc_energy_nH` | Whole-domain time-average magnetic energy and the corresponding inductance under the short circuit, `4 Wmag / Ipeak²` |
+| `Rsc_terminal_mOhm`, `Lsc_terminal_nH` | Terminal values from the primary winding’s complex input voltage divided by its imposed current, when AEDT exposes the primary terminal voltage |
+| `Isec_peak_real_A`, `Isec_peak_imag_A` | Solved secondary current components in Maxwell’s terminal orientation when available |
+
+When both methods are available, `terminal_minus_energy_L_percent` gives the signed difference relative to the energy result. Raw primary voltage and solved winding currents are exported when available.
+
+The energy and copper integrals use the fields of the directly driven, shorted model. Copper resistance excludes ferrite losses. Terminal real power can also include losses coupled into the electromagnetic solution. The energy-based inductance assumes a linear magnetic model with negligible electric energy, as in this benchmark. The reference plane includes both fixture jumpers and their access pins. Fixture inductance is significant when comparing nanohenries.
+
+The earlier Maxwell impedance matrix predicted approximately 47.32 mΩ and 29.36 nH at these reference planes. That inductance follows from subtracting terms near 194 µH. The new run provides an independent field-energy result and, on supported versions, a terminal-voltage cross-check. Use the observed convergence and winding current to judge agreement.
+
+If a release exposes different report quantities, `run_notes.txt` lists the missing fields and available winding expressions. For manual recovery, select **PM_DirectShort_500k : LastAdaptive** at 500 kHz and record **PerWindingSolidLoss(pri)** and **PerWindingSolidLoss(sec)**. Obtain whole-domain **TotalEnergy** from the convergence table or integrate Maxwell’s magnetic energy density over **AllObjects**. A voltage labeled *InducedVoltage* represents induced EMF and can omit winding voltage drop.
+
+[Ansys instructions for AC coil energy and loss](https://innovationspace.ansys.com/courses/courses/post-processing-in-aedt-maxwell-ii/lessons/calculation-of-inductance-and-resistance-of-a-coil/)

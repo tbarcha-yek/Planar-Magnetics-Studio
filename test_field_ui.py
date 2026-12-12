@@ -50,9 +50,14 @@ class FieldWindowTests(unittest.TestCase):
             self.assertIsNotNone(win.result, win.status.get())
             self.assertEqual(win.result["matrix"]["solver"], "2d")
             self.assertIn("Foil currents and copper loss", win.report_text)
+            self.assertIn("Cycle-average magnetic energy between foils", win.report_text)
+            self.assertNotIn("short", win.view_buttons)
             self.assertNotIn("Layer MMF and AC factor", win.report_text)
             self.assertNotIn("Porosity factor", win.report_text)
             first = win.result["drive"]["P_W"]
+            win.view_buttons["stack"].invoke()
+            self.assertEqual([a.get_title(loc="left") for a in win.canvas.figure.axes],
+                             ["Current (A RMS)", "Phase (°)", "Foil loss (mW)", "Spacer energy (nJ)"])
             win.view_buttons["matrix"].invoke()
             self.assertEqual(matrix.call_count, 1)
             win.entries["I P1"].set("2")

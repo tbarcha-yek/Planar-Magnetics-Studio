@@ -1,18 +1,27 @@
-# Planar Magnetics Studio 7.13.0
+# Planar Magnetics Studio 7.14.0
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
-## AC winding resistance in 7.13.0
+## AC resistance and winding stackup
 
-Open **Design review → AC resistance**. **2D field** is the default. Set the frequency and copper temperature, then open **R matrix** to read the winding-port resistance matrix in mΩ. Positive current enters each winding at IN. The diagonal includes all winding copper loss when that winding is driven alone and the other ports are open.
+Open **Design review → AC resistance**. Set copper temperature, frequency and signed RMS winding currents, then select **Recompute**. Positive current enters the IN terminal. Each result uses the selected solver.
 
-**Winding losses** applies the entered signed RMS currents to the same solution and shows where the heat is generated. For example, enter 1 A in the primary and 0 A in the secondary to see induced secondary heating. The per-layer results show the magnitude and phase of the net sheet current and the power deposited in each foil. Changing only the drive reuses the matrix. Choose **2D field + sweep** for a frequency plot, or **1D layers** for the Dowell comparison and its MMF staircase.
+| View | What to read |
+|---|---|
+| **R matrix** | The winding-port copper resistance matrix in mΩ. A diagonal includes the heat in every winding when that port is excited with every other port open. Opposing currents can reduce the total loss through the mutual terms. |
+| **Winding losses** | Copper heat in each winding for the currents entered. Set primary current to 1 A RMS and secondary current to 0 A to see heating in the open secondary. |
+| **Stackup** | The net current magnitude and phase and the watts in each foil, in physical board order. Link-via loss contributes to the total copper loss. The magnetic energy stored in each interlayer space is reported in joules. A space with substantial stored energy is a candidate for a spacing or winding-order comparison. |
+| **Short circuit** | Choose a driven and shorted winding. The driven port carries 1 A RMS, the shorted winding has zero terminal voltage and every other port is open. Read the input resistance, apparent input inductance and complex current ratio. Select a sweep solver to see how the short-circuit resistance and inductance vary with frequency. |
 
-The 2D solver resolves the radial and through-thickness distribution of copper current. The turn assignments determine which foils connect in parallel and which turns are in series. A circuit solve enforces their current sums, including circulation in open parallel windings and losses in the link-via taps. Each sheet uses the horseshoe DC resistance as its low-frequency baseline. The ER/EQ magnetic model uses the circumferential extent of the nominal yokes and both outer legs at each radius, the modeled center-post gap and bondline, and the board elevation.
+Each spacer extends from one occupied foil face to the next over their common winding width. A blank layer between these foils contributes to the same dielectric span. Its energy is the cycle average for the entered RMS currents. The total displayed spacer energy covers these regions only. The core, copper and the space outside the winding footprint can store additional energy, especially with an open winding.
 
-R is winding copper only. The approximation omits angular variation at slits, tabs and around individual return legs, and the AC redistribution within via barrels. The diagnostic field inductance and the separate catalog/as-built inductance analysis describe different models. **Operating point** still uses its 1D harmonic copper-loss calculation. The independent AC-resistance view supports a single sinusoidal drive at each frequency.
+**2D field** resolves copper current across foil width and thickness, includes physical gap and bondline fringing, and solves the complex currents in parallel foils. The nominal angular extent of the ER/EQ yokes and return legs enters an axisymmetric model. Slits, tabs, terminal fixture loss, angular field variation and AC redistribution within via barrels limit comparison with a 3D model.
 
-At 500 kHz and 100 °C, the gapped six-turn inductor gives 217.42 mΩ against Maxwell's 228.86 mΩ. Removing the gap gives 51.94 mΩ against 50.58 mΩ. The transformer with a three-foil parallel secondary still underestimates balanced copper loss by 35% at that frequency. Full matrices, regional loss, mesh comparisons, fixture assumptions and reproduction commands are in [the Maxwell benchmark](WINDING_FIELD_BENCHMARK.md).
+**1D foil network** is a faster comparison for stack order and parallel sharing. It accounts for through-thickness diffusion and field energy between layers, then solves the series/parallel connections for complex foil currents. Its wide-foil approximation assumes a uniform field across the foil width and omits local gap fringing. Use **2D field + sweep** or **1D foil network + sweep** for a frequency sweep. **1D layers** retains the earlier equal-share Dowell analysis. **Operating point** continues to use its own 1D harmonic copper-loss calculation.
+
+At 500 kHz and 100 °C, the 5:2 PM_FWX_01 transformer's 2D matrix gives 30.58 mΩ at the primary with the secondary shorted. Reducing the Maxwell matrix for the same terminal condition gives 47.32 mΩ. With 1 A peak primary current, those values correspond to 15.29 and 23.66 mW. The separately solved balanced Maxwell excitation produced 23.62 mW. Reported open-circuit self inductance and the apparent inductance seen with a short are distinct terminal conditions.
+
+To reproduce the direct comparison in AEDT, open the solved PM_FWX_01 eddy-current design at 100 °C and run `maxwell_tests/pm_fwx_01_direct_short.py` from **Tools → Run Script**. The script creates a separate test project. The bench guide describes the required winding names, test fixture and exported results. [Maxwell test instructions](maxwell_tests/README.md) · [Studio benchmarks](WINDING_FIELD_BENCHMARK.md)
 
 ## KiCad terminal solder mask
 

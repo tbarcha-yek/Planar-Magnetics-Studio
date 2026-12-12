@@ -1,12 +1,12 @@
 # Winding-field benchmark
 
-Studio 7.13.0 was compared with supplied Ansys Maxwell 3D Eddy Current reports for two independent ER23/3.6/13 windings. All calculations use 100 °C copper, centered stackups and zero adhesive. The resistance matrices represent winding copper. Maxwell's modeled closure conductor and terminal pins remain in its reported solid loss. Studio includes the horseshoe DC resistance and series link-barrel losses. The axisymmetric field model averages out angular variation around slits, terminals, via clusters and outer legs.
+Studio 7.14.0 was compared with supplied Ansys Maxwell 3D Eddy Current reports for two independent ER23/3.6/13 windings. These ER23 comparisons use 100 °C copper, centered stackups and zero adhesive. The resistance matrices represent winding copper. Maxwell's modeled closure conductor and terminal pins remain in its reported solid loss. Studio includes the horseshoe DC resistance and series link-barrel losses. The axisymmetric field model averages out angular variation around slits, terminals, via clusters and outer legs.
 
-Run the comparisons from the release directory with `python benchmark_winding_field.py`. The tables below use the standard mesh and give the signed error relative to Maxwell. Repeat with `python benchmark_winding_field.py --mesh fine` to check mesh sensitivity. The Maxwell reference numbers are transcriptions of simulation results, and are independent of all solver inputs. The benchmark uses the same matrix and loss functions as the AC resistance window.
+Run the comparisons from the release directory with `python benchmark_winding_field.py`. The tables below use the standard mesh and give the signed error relative to Maxwell. Repeat with `python benchmark_winding_field.py --mesh fine` to check mesh sensitivity. The Maxwell reference numbers are transcriptions of simulation results, and are independent of all solver inputs. The benchmark uses the same matrix and loss functions as the AC resistance window. Run `python benchmark_winding_field.py --solver layers` to compare the analytical foil-network solver with the same 3D references. The gapped cases expose the limitations of its wide-foil approximation.
 
 The inductor uses `examples/03_inductor_gapped.json` with the baseline three series turns and two parallel foils per turn, then with all six foils in series. The gapped runs used 1 A peak. The ungapped run used 0.1 A peak. This normalized resistance comparison uses a linear core. For example, the 500 kHz ungapped Maxwell loss is 252.901 µW. At 0.1 A peak this gives 50.5802 mΩ. Maxwell separately reported core losses of 77.4077, 126.333 and 188.508 mW over the sweep. Keep these separate from winding loss.
 
-The transformer uses `PM_FWX_01_Q3D_layers_sample/PM_FWX_01_settings.json`, with P1 five series foils and S1 two turns of three parallel foils. The positive reference direction in Studio is current entering IN. The two raw Maxwell reports have R12 = −11.212 and −11.176828 mΩ. Reversing its secondary reference aligns the matrix and drive with Studio. The balanced drive is then (1, −2.5) A peak, and the primary-only drive is (1, 0) A peak. Copper heat is integrated over both windings for each drive.
+The transformer uses `PM_FWX_01_Q3D_layers_sample/PM_FWX_01_settings.json`, with P1 five series foils and S1 two turns of three parallel foils. The positive reference direction in Studio is current entering IN. Maxwell and Studio use opposite secondary terminal references in these designs. Reversing S1 changes the sign of the mutual resistance, mutual inductance and secondary current together. In Studio order and polarity the balanced drive is (1, −2.5) A peak and the primary-only drive is (1, 0) A peak. For secondary-only heat, reversing a single nonzero current leaves the heat unchanged. Copper heat is integrated over both windings for each drive.
 
 ## Six-layer inductor
 
@@ -53,6 +53,56 @@ The transformer uses `PM_FWX_01_Q3D_layers_sample/PM_FWX_01_settings.json`, with
 | Both ports driven | 600 | P1 loss (mW) | 8.1378 | 11.0804 | -26.6% |
 | Both ports driven | 600 | S1 loss (mW) | 7.1863 | 13.0941 | -45.1% |
 | Both ports driven | 600 | Total solid loss (mW) | 15.3241 | 24.1744 | -36.6% |
+
+### Secondary-only sweep
+
+Maxwell imposed 0 A on the primary and 1 A peak on the secondary. Its solid loss equals half its reported R22 numerically when using mW and mΩ. The CoreLoss channel contains separately postprocessed core heat and is excluded. The tables use Studio’s positive secondary reference, including the sign reversal of the Maxwell mutual term.
+
+| Frequency | Studio R11 / R12 / R22 (mΩ) | Maxwell R11 / R12 / R22 (mΩ) |
+|---|---|---|
+| 400 kHz | 51.5344 / 12.7043 / 6.7977 | 50.532982 / 10.457495 / 7.639334 |
+| 500 kHz | 55.3781 / 14.1189 / 7.3275 | 53.844392 / 11.549736 / 8.196151 |
+| 600 kHz | 58.5748 / 15.3058 / 7.7764 | 56.589038 / 12.459768 / 8.665560 |
+
+| Frequency | P1 heat, Studio / Maxwell (mW) | S1 heat, Studio / Maxwell (mW) | Total copper, Studio / Maxwell (mW) |
+|---|---|---|---|
+| 400 kHz | 0.5373 / 0.9907 | 2.8616 / 2.8290 | 3.3988 / 3.8197 |
+| 500 kHz | 0.5785 / 1.0896 | 3.0852 / 3.0085 | 3.6638 / 4.0981 |
+| 600 kHz | 0.6123 / 1.1715 | 3.2759 / 3.1613 | 3.8882 / 4.3328 |
+
+The 2D model underpredicts heating in the open primary by 46–48% and predicts heating in the driven secondary within 4%. Applying the balanced drive to the three secondary-only Maxwell resistance matrices gives 22.9957, 23.6608 and 24.2250 mW, respectively. Each is within 0.21% of its independently solved balanced case.
+
+For the balanced 500 kHz drive, the 2D stackup view partitions its 15.2904 mW into 15.0660 mW across the eleven foils and 0.2243 mW in the series-link barrels. The ten inter-foil dielectric spaces store 0.8216 nJ in total on the standard mesh and 0.8215 nJ on the fine mesh. These figures cover the radial overlap of the winding, and the selected peak currents were divided by √2 for the RMS inputs. No regional Maxwell energy measurement is available for comparison.
+
+### Shorted secondary at 500 kHz
+
+For a short at S1, its voltage is zero and its terminal current is solved. In this two-winding case, form `Z = R + jωL` and compute `I_S/I_P = −Z_SP/Z_SS` and `Z_in = Z_PP + Z_PS(I_S/I_P)`. Studio uses RMS phasors. With 1 A **peak** primary drive the winding copper loss is half the short-circuit resistance in these models.
+
+| Primary-referred quantity | Studio 2D | Maxwell matrix reduction |
+|---|---:|---:|
+| Short-circuit resistance | 30.5807 mΩ | 47.3176 mΩ |
+| Copper loss at 1 A peak | 15.2903 mW | 23.6588 mW |
+| Short-circuit inductance, Im(Z_in)/ω | 4.0646 nH | 29.3559 nH |
+| Magnitude of secondary / primary current | 2.499998 | 2.499773 |
+
+The reference uses the secondary-only run’s R matrix above and its full-precision L11, L12 and L22 of 193.822436, 77.524272 and 31.012525 µH in Studio polarity. The open-primary case with 1 A peak driven in the secondary is the unshorted source of the matrix. For the shorted terminal condition, the input resistance from the matrix agrees with the independent balanced loss of 23.6209 mW to 0.2% after current normalization. Its apparent inductance results from cancellation of terms near 194 µH. Numerical convergence of that small residual and the winding fixture contribution remain to be checked. Only the 500 kHz reduction is included because the available 400 and 600 kHz secondary-only reports contain R and loss, with no matching L matrices.
+
+The fast 1D foil network gives 30.6284 mΩ and 4.2786 nH for this short. At the balanced drive it gives 15.31 mW, close to the 2D result of 15.29 mW. Differences between those solvers become large for other drives. With only the secondary excited, the 1D network predicts 0.0064 mW of open-primary heat, the 2D field solver predicts 0.5785 mW, and Maxwell reports 1.0896 mW. The paper’s wide-foil approximation was validated on a shorted transformer.
+
+Use the [direct Maxwell test](maxwell_tests/) to impose zero voltage at the same secondary winding terminal reference planes and compare convergence. The values in the table were reduced from matrices. The direct Maxwell result is pending.
+
+### Published analytical comparison
+
+The fast foil network implements the wide-foil formulation of Pniak et al. Its separate, reproducible benchmark uses the paper’s ten-layer 5:1 example at 300 kHz and its shorted single-turn secondary made from five parallel foils. The calculation uses 58 MS/m copper conductivity and an assumed 100 mm mean core path. The geometry, 180 µm air gap and permeability come from Table I. The resistance ratio uses the DC copper loss under balanced ampere-turns as its reference. The leakage column uses winding-window energy under the shorted drive, excluding common core energy.
+
+| Layer order (A primary, B secondary) | RAC / RDC, Studio | RAC / RDC, Table II | Leakage, Studio (nH) | Leakage, Table II (nH) |
+|---|---:|---:|---:|---:|
+| ABABABABAB | 1.163 | 1.16 | 12.07 | 12.1 |
+| ABBAABBAAB | 1.444 | 1.44 | 24.54 | 24.6 |
+| AABBBAAABB | 2.546 | 2.53 | 43.44 | 43.5 |
+| AAAAABBBBB | 11.106 | 11.0 | 271.91 | 271 |
+
+Run `python -m unittest test_layer_energy` from the release directory to check these stackups. The paper reports hardware measurements for the grouped transformer and 2D finite-element comparisons for the interleaved layouts. The analytical comparison tests the foil equations and constraints on that rectangular geometry. The ER23 copper and leakage results above are separate 3D comparisons. See Pniak et al., *IEEE Transactions on Power Electronics*, January 2023, Eqs. 21, 36, 48 and 55 and Tables I–II. [DOI](https://doi.org/10.1109/TPEL.2022.3203515)
 
 ## Interpretation
 

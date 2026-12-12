@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.13.0  (__version__ below)
+TOOLKIT VERSION v7.14.0  (__version__ below)
+  v7.14.0 The AC analysis compares coupled analytical foil and 2D solutions,
+        reports shorted-port impedance and resolves spacer magnetic energy.
   v7.13.0 AC resistance matrices use a coupled axisymmetric winding-field
         and parallel-branch solve. The 1D layer solution remains selectable.
   v7.12.0 A single KiCad export keeps the original device and optionally
@@ -966,7 +968,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.13.0"
+__version__ = "7.14.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -5719,14 +5721,16 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
     only in the 1D solver. Use matrix_copper_loss to apply either result to
     complex currents, including dissipated power in an open winding.
 
-    solver='1d' selects Dowell layers. For existing callers an explicit face
+    solver='layers' uses frequency-dependent foil impedance and solves parallel
+    current sharing in a one-dimensional window. solver='1d' selects the legacy
+    equal-sharing Dowell layers. For existing callers an explicit face
     return, per-layer MMF shares or disabled porosity also selects 1D when
     solver is omitted. mesh selects the resolution of the 2D field calculation.
     """
     legacy_options = not porosity or not (isinstance(mmf_return, str) and mmf_return == "core")
     if solver is None:
         solver = "1d" if legacy_options else "2d"
-    if solver == "2d":
+    if solver in ("2d", "layers"):
         if legacy_options:
             raise ValueError("MMF shares and porosity overrides require solver='1d'")
         from planar_magnetics_field_network import solve_winding_matrix
@@ -5734,9 +5738,9 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
             d, plan, stack, f_hz, temp_C, core=core or CoreDims(), mat=mat,
             gap_mm=gap_mm or 0.0, t_adh_um=t_adh_um,
             pcb_bottom_clearance_mm=pcb_bottom_clearance_mm, R_turn_dc=R_turn_dc,
-            grid_mm=grid_mm, mesh=mesh, mating=mating)
+            grid_mm=grid_mm, mesh=mesh, mating=mating, solver=solver)
     if solver != "1d":
-        raise ValueError("solver must be '1d' or '2d'")
+        raise ValueError("solver must be '1d', 'layers' or '2d'")
     return _ac_resistance_matrix_1d(
         d, plan, stack, f_hz, temp_C, core, porosity, R_turn_dc, grid_mm, gap_mm,
         t_adh_um, mat, pcb_bottom_clearance_mm, mmf_return, mating)
@@ -5889,6 +5893,80 @@ def matrix_copper_loss(matrix: dict, currents: dict) -> dict:
     return out
 
 
+def shorted_winding_impedance(matrix: dict, driven: str, shorted: str) -> dict:
+    """Input impedance at one port with an ideal short on another, all others open.
+
+    Use matrices from the same solution and terminal convention. The current
+    ratio is the complex shorted-port current per ampere entering the driven
+    port. L_H is the apparent series inductance Im(Zin)/omega at this frequency.
+    """
+    names = tuple(matrix["names"])
+    if driven == shorted or driven not in names or shorted not in names:
+        raise ValueError("Select two distinct winding ports in the matrix")
+    if "L_field_H" not in matrix:
+        raise ValueError("Short-circuit analysis requires both resistance and inductance matrices")
+    f = matrix["f_hz"]
+    if not np.isfinite(f) or f <= 0:
+        raise ValueError("Short-circuit analysis requires a positive, finite frequency")
+    r = np.asarray(matrix["R_ohm"], dtype=float)
+    l = np.asarray(matrix["L_field_H"], dtype=float)
+    if (r.shape != (len(names), len(names)) or l.shape != r.shape or
+            not np.isfinite(r).all() or not np.isfinite(l).all()):
+        raise ValueError("Expected finite square port matrices in winding order")
+    omega = 2 * np.pi * f
+    z = r + 1j * omega * l
+    p, s = names.index(driven), names.index(shorted)
+    if z[s, s] == 0:
+        raise ValueError("The shorted winding has zero self impedance")
+    ratio = -z[s, p] / z[s, s]
+    zin = z[p, p] + z[p, s] * ratio
+    currents = dict.fromkeys(names, 0j)
+    currents.update({driven: 1.0 + 0j, shorted: complex(ratio)})
+    return {"Z_ohm": complex(zin), "R_ohm": float(zin.real),
+            "L_H": float(zin.imag / omega), "current_ratio": complex(ratio),
+            "currents": currents}
+
+
+def _region_quadratics(current, real, imaginary):
+    """Evaluate Hermitian region matrices using complex RMS port currents."""
+    if not len(real):
+        return np.empty(0)
+    regions = np.asarray(real) + 1j * np.asarray(imaginary)
+    return np.einsum("i,kij,j->k", current.conj(), regions, current).real
+
+
+def _foil_profile(matrix, current):
+    sheets = np.asarray(matrix["sheet_current_real"]) + 1j * np.asarray(matrix["sheet_current_imag"])
+    watts = _region_quadratics(current, matrix["foil_regions_ohm"], matrix["foil_regions_imag_ohm"])
+    return [{"layer": layer + 1, "I_A": complex(amps), "P_W": float(power)}
+            for layer, amps, power in zip(matrix["active_layer_indices"], sheets @ current, watts)]
+
+
+def stackup_field_profile(matrix: dict, currents: dict) -> dict:
+    """Foil heat, series-link heat and cycle-averaged magnetic energy between foils.
+
+    Layer numbers are one based, from the top of the PCB. A spacer extends between
+    adjacent populated foils across their radial overlap, including intervening
+    blank layers. These regional energies exclude the core, copper and outer air.
+    """
+    if "spacer_L_H" not in matrix:
+        raise ValueError("Stackup energy requires a coupled foil or 2D field solution")
+    loss = matrix_copper_loss(matrix, currents)
+    current = np.array([complex(currents[name]) for name in matrix["names"]])
+    energy = 0.5 * _region_quadratics(current, matrix["spacer_L_H"], matrix["spacer_L_imag_H"])
+    spacers = [{"top_layer": top + 1, "bottom_layer": bottom + 1,
+                "thickness_mm": float(thickness), "energy_J": float(value)}
+               for (top, bottom), thickness, value in
+               zip(matrix["spacer_layer_pairs"], matrix["spacer_thickness_mm"], energy)]
+    link_heat = {}
+    for name in matrix["names"]:
+        region = (np.asarray(matrix["via_regions_ohm"][name])
+                  + 1j * np.asarray(matrix["via_regions_imag_ohm"][name]))
+        link_heat[name] = float((current.conj() @ region @ current).real)
+    return {"foils": _foil_profile(matrix, current), "spacers": spacers,
+            "link_loss_W": link_heat, "P_W": loss["P_W"], "spacer_energy_J": float(energy.sum())}
+
+
 def acr_drive(plan: WindingPlan, winding_currents: dict = None) -> dict:
     """The set of winding currents an AC-resistance result is reported for.
 
@@ -5971,8 +6049,9 @@ def ac_resistance_report(res: dict) -> str:
 
 def acr_field_result(d, plan, stack, f_hz, temp_C=20.0, core=None, gap_mm=None,
                      t_adh_um=0.0, mat=None, pcb_bottom_clearance_mm=None,
-                     winding_currents=None, *, matrix=None, grid_mm=0.05, mesh="standard"):
-    """Apply a signed RMS drive to a 2D winding matrix for this design.
+                     winding_currents=None, *, matrix=None, grid_mm=0.05, mesh="standard",
+                     solver=None):
+    """Apply a signed RMS drive to a coupled-foil winding matrix for this design.
 
     A caller changing only the drive can reuse the same solved matrix.
     Foil heating excludes the interconnects, which enter the winding totals.
@@ -5982,9 +6061,10 @@ def acr_field_result(d, plan, stack, f_hz, temp_C=20.0, core=None, gap_mm=None,
         matrix = ac_resistance_matrix(
             d, plan, stack, f_hz, temp_C, core=core, gap_mm=gap_mm, t_adh_um=t_adh_um,
             mat=mat, pcb_bottom_clearance_mm=pcb_bottom_clearance_mm, grid_mm=grid_mm,
-            solver="2d", mesh=mesh)
+            solver=solver or "2d", mesh=mesh)
     names = matrix["names"]
-    if (matrix.get("solver") != "2d" or matrix["f_hz"] != f_hz or matrix["temp_C"] != temp_C
+    if (matrix.get("solver") not in ("2d", "layers") or solver not in (None, matrix["solver"])
+            or matrix["f_hz"] != f_hz or matrix["temp_C"] != temp_C
             or tuple(names) != tuple(w.name for w in plan.windings)):
         raise ValueError("A field report requires the matching winding matrix, frequency and temperature")
     drive = acr_drive(plan, winding_currents)
@@ -5995,18 +6075,14 @@ def acr_field_result(d, plan, stack, f_hz, temp_C=20.0, core=None, gap_mm=None,
         windings[name] = {"R_dc": matrix["R_dc_ohm"][name], "R_ac": item["R_eff_ohm"],
                           "P_cu_W": item["P_W"], "Fr_eff": item["Fr_eff"]}
     currents = np.asarray([drive["currents"][name] for name in names])
-    sheets = np.asarray(matrix["sheet_current_real"]) + 1j * np.asarray(matrix["sheet_current_imag"])
-    sheet_currents = sheets @ currents
-    # The drive editor uses real signed RMS currents. The imaginary antisymmetric
-    # part of each Hermitian foil-loss matrix cancels for such a drive.
-    foil_loss = np.einsum("i,kij,j->k", currents, matrix["foil_regions_ohm"], currents)
     turn = stack.turns_map(plan)
     profile = [{"winding": w, "turn": None if w == BLANK_LAYER else turn[i],
                 "I_real": 0.0, "I_imag": 0.0, "P_foil_W": 0.0}
                for i, w in enumerate(stack.layer_windings)]
-    for i, current, watts in zip(matrix["active_layer_indices"], sheet_currents, foil_loss):
-        profile[i].update(I_real=float(current.real), I_imag=float(current.imag), P_foil_W=float(watts))
-    result = {"f_hz": f_hz, "temp_C": temp_C, "drive": drive, "windings": windings,
+    for foil in _foil_profile(matrix, currents):
+        current = foil["I_A"]
+        profile[foil["layer"] - 1].update(I_real=current.real, I_imag=current.imag, P_foil_W=foil["P_W"])
+    result = {"solver": matrix["solver"], "f_hz": f_hz, "temp_C": temp_C, "drive": drive, "windings": windings,
               "matrix": matrix, "net_MMF": drive["net_At"], "gapped": bool(gap_mm),
               "profile": profile, "delta_mm": matrix["delta_mm"], "mmf_return": None,
               "sweep": None}
@@ -6039,14 +6115,14 @@ def render_acr_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
     depend on the drive), "sweep" (the curves drawn) and "report"
     (ac_resistance_report()).
     """
-    if solver == "2d":
+    if solver in ("2d", "layers"):
         from planar_magnetics_visuals import figure_acr
         res = acr_field_result(d, plan, stack, f_hz, temp_C, core, gap_mm, t_adh_um,
-                               mat, pcb_bottom_clearance_mm, winding_currents)
+                               mat, pcb_bottom_clearance_mm, winding_currents, solver=solver)
         figure_acr(fig, res, None, plan, stack, winding_colors(plan), view="losses")
         return res
     if solver != "1d":
-        raise ValueError("solver must be '1d' or '2d'")
+        raise ValueError("solver must be '1d', 'layers' or '2d'")
     R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C)
     where = dict(gap_mm=gap_mm, t_adh_um=t_adh_um, mat=mat,
                  pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)

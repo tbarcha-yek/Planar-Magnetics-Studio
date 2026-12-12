@@ -9,6 +9,7 @@ The Q3D reference checks exercise the field solver used by the present export.
 """
 import math
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1041,10 +1042,13 @@ class WindowTests(unittest.TestCase):
 
     def test_fields_views_and_tiles(self):
         win = self.win
-        self.assertEqual([(key, caption, default) for key, caption, default, _ in win.fields if key != "solver"],
+        self.assertEqual([(key, caption, default) for key, caption, default, _ in win.fields if key not in ("solver", "ports")],
                          [("f", "Frequency (kHz)", "350"), ("t", "Copper temp (°C)", "25"),
                           ("I P1", "P1 current (A)", None), ("I S1", "S1 current (A)", None)])
-        self.assertEqual(win.views, (("losses", "Winding losses"), ("matrix", "R matrix")))
+        self.assertEqual(win.views, (("losses", "Winding losses"), ("matrix", "R matrix"),
+                                     ("stack", "Stackup"), ("short", "Short circuit")))
+        self.assertIn("disabled", win.view_buttons["stack"].state())  # legacy equal-share model
+        self.assertIn("disabled", win.view_buttons["short"].state())
         self.assertEqual(win.view.get(), "losses")
         result = win._shown[0]
         self.assertEqual(result["drive"]["kind"], "balanced")
@@ -1064,6 +1068,38 @@ class WindowTests(unittest.TestCase):
         self.assertIn("NORMALIZED BALANCED DRIVE", [t.get_text() for t in win.canvas.figure.texts])
         for button in win.view_buttons.values():
             self.assertTrue(str(button.cget("takefocus")) not in ("0", "False"))   # reachable by Tab
+
+    def test_coupled_foil_short_sweep_reuses_port_matrix_and_normalizes_drive(self):
+        win = self.win
+        self.assertEqual(win.entries["ports"].get(), "P1 → S1")
+        win.entries["solver"].set("1D foil network + sweep")
+        win.entries["ports"].set("S1 → P1")
+        win.entries["I P1"].set("0")
+        win.entries["I S1"].set("2")
+        win.compute()
+        deadline = time.monotonic() + 30
+        while win._running:
+            self.app.update()
+            self.assertLess(time.monotonic(), deadline, win.status.get())
+            time.sleep(.01)
+        self.assertEqual(win.result["matrix"]["solver"], "layers", win.status.get())
+        self.assertEqual(win.result["short_ports"], ("S1", "P1"))
+        self.assertEqual(win.result["short"]["currents"]["S1"], 1)
+        self.assertEqual(win.result["drive"]["currents"]["S1"], 2)
+        self.assertIn("S1 input, P1 shorted, other windings open", win.report_text)
+        self.assertIn("Copper loss reconciliation", win.report_text)
+        self.assertIn("first winding self-resonance", win.report_text)
+        win.view_buttons["short"].invoke()
+        axes = win.canvas.figure.axes
+        self.assertEqual([a.get_title(loc="left") for a in axes], ["Input resistance (mΩ)", "Input inductance (nH)"])
+        freqs, points = zip(*win.result["short_sweep"])
+        np.testing.assert_allclose(axes[0].lines[0].get_xdata(), np.array(freqs) / 1e3)
+        np.testing.assert_allclose(axes[1].lines[0].get_ydata(), [p["L_H"] * 1e9 for p in points])
+        self.assertIn(win.result["f_hz"], freqs)
+        self.assertGreater(len(freqs), 20)
+        self.solve(solver="1D layers")
+        self.assertEqual(win.view.get(), "losses")
+        self.assertIn("disabled", win.view_buttons["short"].state())
 
     def test_copied_report_gives_back_the_case_and_its_watts(self):
         # acceptance check 04

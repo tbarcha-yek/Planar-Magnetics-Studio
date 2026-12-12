@@ -11,8 +11,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 from math import ceil, pi
 from threading import Lock
+from typing import Optional
 
 import numpy as np
+from planar_magnetics_field_geometry import dielectric_spans_mm
 
 
 _MU0 = 4e-7 * pi
@@ -25,6 +27,9 @@ class FoilSolution:
     region_resistance: np.ndarray     # [heated sheet, driven sheet, driven sheet]
     dc_resistance_ohm: np.ndarray     # exact DC result for each modeled annulus
     mesh_shape: tuple                 # (radial cells, axial cells)
+    # [spacer, foil, foil]; 0.5 * I_rms† L I_rms is the mean joules in the
+    # annular dielectric span. The DC resistance-only shortcut has no field.
+    spacer_inductance_H: Optional[np.ndarray] = None
 
 
 def _graded_edges(breaks, edge_size, max_size, growth):
@@ -95,24 +100,29 @@ def _mesh(geometry, rho, f_hz, refinement):
             np.r_[z_lower[:-1], z_device[:-1], z_upper] * .001)
 
 
-def _field_matrix(r_edges, z_edges, mu_relative, copper_mass, omega):
-    """FV for u=r*A_phi: -div[(mu*r)^(-1) grad u]+j*omega*sigma*u/r.
+def _face_reluctances(r_edges, z_edges, mu):
+    """Half-cell integrals of mu*r along the flux paths between centers."""
+    dr, dz = np.diff(r_edges), np.diff(z_edges)
+    r = .5 * (r_edges[:-1] + r_edges[1:])
+    nu = 1 / (mu * r[:, None])
+    face = r_edges[1:-1]
+    radial_left = 0.5 * mu[:-1] * (face**2 - r[:-1]**2)[:, None] / dz
+    radial_right = 0.5 * mu[1:] * (r[1:]**2 - face**2)[:, None] / dz
+    axial_bottom = dz[:-1] / (2 * nu[:, :-1] * dr[:, None])
+    axial_top = dz[1:] / (2 * nu[:, 1:] * dr[:, None])
+    return radial_left, radial_right, axial_bottom, axial_top
 
-    Each face transmissivity includes both half-cell reluctances, including
-    faces across air/ferrite interfaces. u vanishes on the symmetry axis
-    and remote exterior boundaries.
-    """
+
+def _field_matrix(r_edges, z_edges, mu_relative, copper_mass, omega):
+    """FV for u=r*A_phi, with u=0 on the axis and remote exterior boundaries."""
     from scipy.sparse import diags
 
     dr, dz = np.diff(r_edges), np.diff(z_edges)
     r = .5 * (r_edges[:-1] + r_edges[1:])
     mu = _MU0 * mu_relative
     nu = 1 / (mu * r[:, None])
-    face = r_edges[1:-1]
-    # Exact integral of mu*r dr across the two radial half-cells.
-    radial = 2 * dz / (mu[:-1] * (face**2 - r[:-1]**2)[:, None]
-                       + mu[1:] * (r[1:]**2 - face**2)[:, None])
-    axial = dr[:, None] / (dz[:-1] / (2 * nu[:, :-1]) + dz[1:] / (2 * nu[:, 1:]))
+    left, right, bottom, top = _face_reluctances(r_edges, z_edges, mu)
+    radial, axial = 1 / (left + right), 1 / (bottom + top)
     diag = np.zeros_like(mu)
     diag[:-1] += radial
     diag[1:] += radial
@@ -131,15 +141,14 @@ def _field_matrix(r_edges, z_edges, mu_relative, copper_mass, omega):
                  [-nz, -1, 0, 1, nz], shape=(nr*nz, nr*nz), format="csc")
 
 
-def _voltage_response(matrix, cells, conductances):
+def _voltage_response(matrix, cells, conductances, observed):
     from scipy.sparse.linalg import splu
 
     try:
         from threadpoolctl import threadpool_limits
     except ImportError:
         threadpool_limits = None
-    active = np.concatenate(cells)
-    fields = np.empty((len(active), len(cells)), dtype=complex)
+    fields = np.empty((len(observed), len(cells)), dtype=complex)
     rhs = np.zeros(matrix.shape[0], dtype=complex)
     # Sparse elimination's many small BLAS operations can become orders of
     # magnitude slower with multiple BLAS workers. The setting is scoped but
@@ -148,12 +157,56 @@ def _voltage_response(matrix, cells, conductances):
         limit = threadpool_limits(limits=1, user_api="blas") if threadpool_limits else nullcontext()
         with limit:
             factor = splu(matrix, permc_spec="MMD_AT_PLUS_A")
-            # Keep only the copper values of each full-domain voltage solve.
+            # Keep the winding window and one neighboring cell on each side.
             for k, (idx, g) in enumerate(zip(cells, conductances)):
                 rhs[idx] = g
-                fields[:, k] = factor.solve(rhs)[active]
+                fields[:, k] = factor.solve(rhs)[observed]
                 rhs[idx] = 0.
     return fields
+
+
+def _weighted_gram(gradient, weights):
+    samples = gradient.reshape(-1, gradient.shape[-1])
+    weighted = samples * np.sqrt(weights.ravel())[:, None]
+    return np.einsum("ni,nj->ij", weighted.conj(), weighted)
+
+
+def _spacer_inductances(r_edges, z_edges, mu, spans_m, field, voltage):
+    """Integrate |B|²/mu in each annular spacer, in the foil-current basis.
+
+    The first/last radial cells are halo cells. FV flux is continuous at a
+    face, so the energy in either half-cell is its reluctance times the
+    squared face flux. This partitions boundary faces even on graded meshes.
+    With u=r*A_phi the full angular integral contributes the factor 2*pi.
+    """
+    n = voltage.shape[0]
+    grams = np.zeros((len(spans_m), n, n), dtype=complex)
+    if not len(spans_m):
+        return grams
+    left, right, bottom, top = _face_reluctances(r_edges, z_edges, mu)
+    radial_total = left + right
+    radial_weight = 1 / radial_total
+    radial_weight[0] *= right[0] / radial_total[0]
+    radial_weight[-1] *= left[-1] / radial_total[-1]
+    axial_total = bottom[1:-1] + top[1:-1]
+    # Differentiate before changing basis: common flux at neighboring cells
+    # can greatly exceed the flux change across a thin dielectric interval.
+    radial_diff = np.einsum("rzi,ij->rzj", np.diff(field, axis=0), voltage)
+    axial_diff = np.einsum("rzi,ij->rzj", np.diff(field[1:-1], axis=1), voltage)
+    z = 0.5 * (z_edges[:-1] + z_edges[1:])
+    for k, (lo, hi) in enumerate(spans_m):
+        lower, upper = np.searchsorted(z, (lo, hi))
+        if lower == upper:
+            continue
+        inside = slice(lower, upper)
+        faces = slice(lower - 1, upper)
+        axial_weight = 1 / axial_total[:, faces]
+        axial_weight[:, 0] *= top[1:-1, lower - 1] / axial_total[:, lower - 1]
+        axial_weight[:, -1] *= bottom[1:-1, upper - 1] / axial_total[:, upper - 1]
+        gram = (_weighted_gram(radial_diff[:, inside], radial_weight[:, inside])
+                + _weighted_gram(axial_diff[:, faces], axial_weight))
+        grams[k] = pi * (gram + gram.conj().T)
+    return grams
 
 
 @lru_cache(maxsize=8)
@@ -189,6 +242,7 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0):
         ids = np.arange(n)
         regions[ids, ids, ids] = dc
         mesh_shape = (0, 0)
+        spacers = None
     else:
         r_edges, z_edges = _mesh(geometry, rho, f_hz, refinement)
         r = .5 * (r_edges[1:] + r_edges[:-1])
@@ -215,8 +269,16 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0):
 
         omega = 2*pi*f_hz
         matrix = _field_matrix(r_edges, z_edges, mu, mass, omega)
-        fields = _voltage_response(matrix, cells, conductances)
-        electromotive = -1j * 2*pi*omega * fields
+        # The physical winding region is interior to the domain. Retain one
+        # halo for flux across its faces and preserve the original foil order.
+        active = np.concatenate(cells)
+        copper_z = active % len(z)
+        r_start, r_stop = ir[0] - 1, ir[-1] + 2
+        z_start, z_stop = copper_z.min() - 1, copper_z.max() + 2
+        observed = (np.arange(r_start, r_stop)[:, None] * len(z)
+                    + np.arange(z_start, z_stop)).ravel()
+        fields = _voltage_response(matrix, cells, conductances, observed)
+        electromotive = -1j * 2*pi*omega * fields[np.searchsorted(observed, active)]
         offsets = np.r_[0, np.cumsum([len(idx) for idx in cells])]
         admittance = np.empty((n, n), dtype=complex)
         for k, g in enumerate(conductances):
@@ -224,6 +286,12 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0):
             e[:, k] += 1.
             admittance[k] = np.einsum("i,ij->j", g, e)
         voltage = np.linalg.solve(admittance, np.eye(n))
+        spacers = _spacer_inductances(
+            r_edges[r_start:r_stop+1], z_edges[z_start:z_stop+1],
+            _MU0 * mu[r_start:r_stop, z_start:z_stop], np.asarray(dielectric_spans_mm(bounds))*.001,
+            fields.reshape(r_stop-r_start, z_stop-z_start, n), voltage,
+        )
+        spacers.setflags(write=False)
         regions = np.empty((n, n, n), dtype=complex)
         for k, g in enumerate(conductances):
             e = electromotive[offsets[k]:offsets[k+1]]
@@ -238,4 +306,4 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0):
 
     for a in (impedance, regions, dc):
         a.setflags(write=False)
-    return FoilSolution(impedance, regions, dc, mesh_shape)
+    return FoilSolution(impedance, regions, dc, mesh_shape, spacers)

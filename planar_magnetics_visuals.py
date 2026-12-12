@@ -687,7 +687,7 @@ def summarize_acr(res, plan, colors, cu_weight):
 
     def skin(count):
         ratio = t_um / (res["delta_mm"] * 1e3)
-        if matrix.get("solver") == "2d":
+        if matrix.get("solver") in ("2d", "layers"):
             return _kpi("Skin depth", "%.0f µm" % (res["delta_mm"] * 1e3),
                         "%s copper = %.2f δ" % (cu_weight, ratio))
         return _kpi("Skin depth", "%.0f µm" % (res["delta_mm"] * 1e3), pick(
@@ -745,7 +745,25 @@ def summarize_acr(res, plan, colors, cu_weight):
                          accent=colors[w.name]))
     if back is not None:
         grid.append(returns(count))
-    return {"tiles": tiles, "badge": None, "views": {"losses": tiles, "matrix": grid}}
+    views = {"losses": tiles, "matrix": grid}
+    profile = res.get("stack_profile")
+    if profile:
+        views["stack"] = [
+            _kpi("Foil heat", eng(sum(f["P_W"] for f in profile["foils"]), "W", 4),
+                 drive["label"], tone="navy"),
+            _kpi("Link-via heat", eng(sum(profile["link_loss_W"].values()), "W", 4),
+                 "Included in winding copper loss"),
+            _kpi("Interfoil energy", eng(profile["spacer_energy_J"], "J", 4),
+                 "Cycle average in winding overlap")]
+    short = res.get("short")
+    if short:
+        driven, shorted = res["short_ports"]
+        views["short"] = [
+            _kpi("Input resistance", eng(short["R_ohm"], "Ω", 5), f"Re(Z) at {driven}", tone="navy"),
+            _kpi("Input inductance", eng(short["L_H"], "H", 5), f"Im(Z) / ω at {khz:g} kHz"),
+            _kpi("Shorted current ratio", f"{abs(short['current_ratio']):.5g}",
+                 f"|I({shorted}) / I({driven})|")]
+    return {"tiles": tiles, "badge": None, "views": views}
 
 
 def summarize_cap(res, plan, colors):
@@ -1507,7 +1525,7 @@ def _acr_losses(fig, res, sweep, plan, stack, colors, pal):
     Heights and widths are in inches of type (see _fit_scale); a figure with
     less room drops the layer strip, then the charts. Returns the type scale."""
     drive = res["drive"]
-    field = res["matrix"].get("solver") == "2d"
+    field = res["matrix"].get("solver") in ("2d", "layers")
     names = [w.name for w in plan.windings]
     columns = ("Winding", "I (A)", "R dc (mΩ)", "Cu loss (mW)", "R eff (mΩ)", "R eff / R dc")
     rows = []
@@ -1707,12 +1725,96 @@ def _acr_matrix(fig, res, plan, colors, pal):
     return scale
 
 
+def _acr_stack(fig, res, colors, pal):
+    """Line up foil currents and heat with the energy in each adjacent dielectric."""
+    profile = res["stack_profile"]
+    layers = res["profile"]
+    count = len(layers)
+    foils, gaps = profile["foils"], profile["spacers"]
+    layer_numbers = [f["layer"] for f in foils]
+    foil_colors = [colors[layers[i - 1]["winding"]] for i in layer_numbers]
+    solver = "2D field" if res["matrix"]["solver"] == "2d" else "1D foil network"
+    _section(fig, .026, .95, f"{solver}   ·   {res['f_hz'] / 1000:g} kHz   ·   {res['drive']['label']}", pal)
+    # Each column has its own units and shares the top-to-bottom PCB coordinates.
+    first = max(1, int(np.ceil(count / 14)))
+    ticks = np.arange(1, count + 1, first)
+    for col, (left, width, heading) in enumerate([
+            (.115, .16, "Current (A RMS)"), (.34, .155, "Phase (°)"),
+            (.55, .155, "Foil loss (mW)"), (.78, .18, "Spacer energy (nJ)")]):
+        ax = fig.add_axes([left, .19, width, .61])
+        _note(fig, ax.set_title(heading, color=pal["ink"], fontsize=10, loc="left"), 10)
+        ax.set_ylim(count + .55, .45)
+        ax.set_yticks(ticks)
+        ax.set_yticklabels([f"L{i}  {layers[i-1]['winding']}" for i in ticks] if col == 0 else [])
+        _ticks(ax, 9, pal)
+        ax.tick_params(axis="y", length=0)
+        ax.grid(True, axis="x", lw=.5, color=pal["rule"])
+        if col == 1:
+            ax.set_xlim(-195, 195)
+            ax.set_xticks([-180, 0, 180])
+            for f, color in zip(foils, foil_colors):
+                if abs(f["I_A"]) > 1e-12:
+                    ax.plot(np.angle(f["I_A"], deg=True), f["layer"], "o", ms=4, color=color)
+            continue
+        if col == 3:
+            y = [(s["top_layer"] + s["bottom_layer"]) / 2 for s in gaps]
+            ax.barh(y, [s["energy_J"] * 1e9 for s in gaps], height=.42,
+                    color=pal["navy"], zorder=2)
+        else:
+            vals = [abs(f["I_A"]) if col == 0 else f["P_W"] * 1e3 for f in foils]
+            ax.barh(layer_numbers, vals, height=.56, color=foil_colors, zorder=2)
+        ax.set_xlim(left=0)
+        ax.locator_params(axis="x", nbins=3)
+    _txt(fig, .026, .049, "Magnetic energy is integrated between foils over their radial overlap.",
+         9, pal["muted"])
+
+
+def _acr_short(fig, res, pal):
+    """Terminal short test, with the current ratio computed from the same complex Z."""
+    driven, shorted = res["short_ports"]
+    _section(fig, .035, .95, f"{driven} driven   ·   {shorted} shorted   ·   other ports open", pal)
+    solver = "2D field" if res["matrix"]["solver"] == "2d" else "1D foil network"
+    _txt(fig, .035, .85, f"{solver}   ·   1 A RMS at {driven}, zero voltage across {shorted}",
+         9.5, pal["muted"])
+    points = res.get("short_sweep")
+    if not points:
+        rows = [(n, "Driven" if n == driven else "Shorted" if n == shorted else "Open",
+                 f"{abs(i):.5g}", f"{np.angle(i, deg=True):+.2f}" if i else "—")
+                for n, i in res["short"]["currents"].items()]
+        height = min(.48, .10 * (len(rows) + 1))
+        _table(fig, [.045, .73 - height, .84, height],
+               ("Winding", "Terminal", "|I| (A RMS)", "Phase (°)"), rows, pal,
+               first=.24, size=11)
+        _txt(fig, .045, .10, "Select a model with “+ sweep” and recompute for resistance and inductance versus frequency.",
+             9.5, pal["muted"])
+        return
+    freqs = [f / 1e3 for f, _ in points]
+    for left, key, factor, title in ((.085, "R_ohm", 1e3, "Input resistance (mΩ)"),
+                                     (.575, "L_H", 1e9, "Input inductance (nH)")):
+        ax = fig.add_axes([left, .19, .38, .50])
+        ax.semilogx(freqs, [point[key] * factor for _, point in points],
+                    "o-", color=pal["navy"], ms=3.3, lw=1.5)
+        ax.axvline(res["f_hz"] / 1e3, color=pal["muted"], ls=":", lw=1)
+        _note(fig, ax.set_title(title, color=pal["ink"], fontsize=10, loc="left"), 10)
+        _note(fig, ax.set_xlabel("Frequency (kHz)", fontsize=9, color=pal["ink"]), 9)
+        _ticks(ax, 9, pal)
+        ax.grid(True, lw=.5, color=pal["rule"])
+
+
 def figure_acr(fig, res, sweep, plan, stack, colors, pal=LIGHT, view="losses"):
     """`sweep` = (frequencies in Hz, {winding: R_ac/R_dc array, or None for an
     open winding}) from the engine. v7.10.0: view "losses" puts the drive
     and the watts in each winding above the charts, view "matrix" shows the
     copper resistance matrix. A result without a drive (an ac_resistance()
     dict as it is) draws the charts alone."""
+    if view in ("stack", "short"):
+        _prep(fig, pal)
+        if view == "stack":
+            _acr_stack(fig, res, colors, pal)
+        else:
+            _acr_short(fig, res, pal)
+        _responsive(fig, what="the stackup" if view == "stack" else "the short-circuit results")
+        return fig
     if not res.get("drive"):
         _prep(fig, pal)
         _acr_charts(fig, res, sweep, plan, stack, colors, pal)

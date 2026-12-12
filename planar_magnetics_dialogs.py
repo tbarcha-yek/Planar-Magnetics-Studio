@@ -357,11 +357,13 @@ def _report_data(kind, result):
                 _number(v["R_total"], 4, 1e3)) for n, v in r["windings"].items()))
     elif kind == "acr":
         drive, matrix = r["drive"], r["matrix"]
-        field = matrix.get("solver") == "2d"
+        solver = matrix.get("solver")
+        coupled = solver in ("2d", "layers")
+        model_name = "2D field" if solver == "2d" else "1D foil network"
         metrics = [("Analysis frequency", f"{r['f_hz'] / 1000:g} kHz"),
                    ("Copper skin depth", f"{r['delta_mm'] * 1000:.1f} µm")]
-        if field:
-            metrics.append(("Winding-loss model", "2D field"))
+        if coupled:
+            metrics.append(("Winding-loss model", model_name))
         else:
             metrics.append(("Porosity factor η", f"{r['eta']:.3f}"))
         back = r.get("mmf_return")
@@ -389,11 +391,12 @@ def _report_data(kind, result):
                  ("Model", model["kind"]),
                  ("Model, net MMF", model["net_mmf"]),
                  ("Model, gap fringing", model["gap_fringing"])]
-        if field:
+        if solver == "2d":
             facts.extend([("Field mesh (radial × axial cells)", " × ".join(map(str, matrix["mesh_shape"]))),
                           ("Core model", "Lossless linear ferrite, µr = %g" % model["mu_r"]),
-                          ("Core mating", model["mating"]),
-                          ("Parallel foils", "Coupled foil currents with resistive via taps"),
+                          ("Core mating", model["mating"])])
+        if coupled:
+            facts.extend([("Parallel foils", "Coupled foil currents with resistive via taps"),
                           ("Slits and landing pads", "DC path correction only")])
         if back:            # every matrix entry is a drive with a net MMF, so the share belongs to it
             facts.append(("Net MMF returned at the joint (%)", f"{100 * back['joint_share']:.0f}"))
@@ -406,7 +409,7 @@ def _report_data(kind, result):
               [(f"{who[0]} diagonal" if len(who) == 1 else f"{who[0]} × {who[1]} pair",
                 _number(round(watts * 1e3, 4) + 0.0, 4)) for who, watts in drive["terms"]]
               + [("Total", _number(drive["P_matrix_W"], 4, 1e3))])
-        if field:
+        if coupled:
             sheets = []
             for i, sheet in enumerate(r["profile"], 1):
                 if sheet["turn"] is None:
@@ -418,13 +421,38 @@ def _report_data(kind, result):
                                _number(phase, 2), _number(sheet["P_foil_W"], 5, 1e3)))
             table("Foil currents and copper loss, excluding link vias",
                   ("Layer", "Winding", "Turn", "|I| RMS (A)", "Phase (°)", "Foil loss (mW)"), sheets)
+            profile = r.get("stack_profile")
+            if profile:
+                table("Copper loss reconciliation", ("Contribution", "Loss (mW)"),
+                      [("All foils", _number(sum(item["P_W"] for item in profile["foils"]), 5, 1e3)),
+                       *((f"{n} link vias", _number(watts, 5, 1e3))
+                         for n, watts in profile["link_loss_W"].items()),
+                       ("Total winding copper", _number(profile["P_W"], 5, 1e3))])
+                if profile["spacers"]:
+                    table("Cycle-average magnetic energy between foils in their radial overlap",
+                          ("From layer", "To layer", "Spacing (mm)", "Energy (nJ)"),
+                          [(f"L{s['top_layer']}", f"L{s['bottom_layer']}", _number(s["thickness_mm"], 4),
+                            _number(s["energy_J"], 5, 1e9))
+                           for s in profile["spacers"]]
+                          + [("Total between foils", "", "", _number(profile["spacer_energy_J"], 5, 1e9))])
             sweep = r.get("sweep")
             if sweep and len(sweep["f_hz"]) > 1:
-                table("2D field sweep, effective AC to DC resistance ratio",
+                table(f"{model_name} sweep, effective AC to DC resistance ratio",
                       ("Frequency (kHz)", *names),
                       [(_number(f, 3, .001), *(_number(sweep["Fr_eff"][name][i], 5)
                         if sweep["Fr_eff"][name] is not None else "—" for name in names))
                        for i, f in enumerate(sweep["f_hz"])])
+            if r.get("short"):
+                driven, shorted = r["short_ports"]
+                points = r.get("short_sweep", [(r["f_hz"], r["short"])])
+                table(f"{driven} input, {shorted} shorted, other windings open",
+                      ("Frequency (kHz)", "R in (mΩ)", "L in (nH)", "|Is / Id|", "Phase (°)"),
+                      [(_number(f, 3, .001), _number(v["R_ohm"], 6, 1e3),
+                        _number(v["L_H"], 5, 1e9), _number(abs(v["current_ratio"]), 6),
+                        _number(math.degrees(math.atan2(v["current_ratio"].imag,
+                                                       v["current_ratio"].real)), 3)
+                        if abs(v["current_ratio"]) > 0 else "—")
+                       for f, v in points])
         else:
             table("Layer MMF and AC factor", ("Layer", "Winding", "F start", "F end", "m", "AC factor"),
                   ((i, v["winding"], _number(v["F0"]), _number(v["Fh"]),
@@ -867,7 +895,7 @@ class AnalysisWindow(tk.Toplevel):
             kind, "   Plots   "))
         self.plot_host = self.plot_page
         if self.views:
-            # A two-state switch inside the Plots tab: no extra tab.
+            # Switch the displayed analysis inside the Plots tab.
             bar = tk.Frame(self.plot_page, bg=PAPER, padx=10, pady=5)
             bar.pack(side="top", fill="x")
             _label(bar, "Show", 9, MUTED).pack(side="left", padx=(0, 6))
@@ -1024,8 +1052,8 @@ class AnalysisWindow(tk.Toplevel):
         self.status_label.configure(foreground=MUTED)
         if solve is not None:
             self.copy_button.configure(state="disabled")
-            self.status.set("Computing field sweep…" if "sweep" in values.get("solver", "")
-                            else "Solving winding field and foil currents…")
+            self.status.set("Computing winding-loss sweep…" if "sweep" in values.get("solver", "")
+                            else "Solving winding currents and losses…")
             stopped, future = Event(), Future()
             self._stop = stopped
             Thread(target=_solve_numeric, args=(solve, stopped, future), daemon=True).start()
@@ -1068,6 +1096,15 @@ class AnalysisWindow(tk.Toplevel):
             metrics, tables = _report_data(self.kind, result)
             if self.kind == "acr":
                 notes += "\n\n" + result["report"]      # v7.10.0: the drive, the watts and the matrix
+                if "short" in result:
+                    notes += ("\n\nShort-circuit sweep validity\nThe winding R–L model assumes an ideal short "
+                              "at the terminals. Interwinding capacitance and fixture impedance are excluded. "
+                              "Use the sweep below the first winding self-resonance, which can occur below 10 MHz.")
+                for view, data in (("stack", "stack_profile"), ("short", "short")):
+                    if view in getattr(self, "view_buttons", {}):
+                        self.view_buttons[view].configure(state="normal" if data in result else "disabled")
+                        if self.view.get() == view and data not in result:
+                            self.view.set("losses")
                 risks = [f"{name}: {w['circulating_risk']}" for name, w in result["windings"].items()
                          if w.get("circulating_risk")]
                 if risks:
@@ -1134,6 +1171,8 @@ class AnalysisWindow(tk.Toplevel):
                 said = []
                 if result["matrix"].get("solver") == "2d":
                     said.append("Axisymmetric field solution at %g kHz." % (result["f_hz"] / 1e3))
+                elif result["matrix"].get("solver") == "layers":
+                    said.append("1D foil diffusion with solved parallel currents. Gap-fringing fields are omitted.")
                 elif result.get("gapped") and abs(result.get("net_MMF", 0.0)) > 1e-9:
                     said.append("Gapped core with a net MMF: the field the gap throws through the "
                                 "copper is outside this 1-D model. Expect a field solve higher.")

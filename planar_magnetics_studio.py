@@ -12,6 +12,8 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.14.0 AC analysis adds shorted-secondary impedance, coupled analytical
+          layers and a stackup view of foil heat and spacer magnetic energy.
   v7.13.0 The AC resistance window solves radial and axial winding fields
           and parallel foil currents. A 1D comparison and an optional field
           frequency sweep are available in the same window.
@@ -2648,16 +2650,26 @@ class CoilApp(tk.Tk):
             views=(("current", "Current density"), ("potential", "Potential")))
 
     def show_acr(self):
-        from planar_magnetics_toolkit import ac_resistance_matrix, acr_field_result
+        from planar_magnetics_toolkit import (ac_resistance_matrix, acr_field_result,
+                                             shorted_winding_impedance, stackup_field_profile)
 
         core, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
         colors = winding_colors(plan)
-        models = ("2D field", "2D field + sweep", "1D layers")
+        models = ("2D field", "2D field + sweep", "1D foil network", "1D foil network + sweep", "1D layers")
         fields = [("solver", "Winding-loss model", models[0], models),
                   ("f", "Frequency (kHz)", f"{self.default_f_khz:g}"),
                   ("t", "Copper temp (°C)", f"{self.default_temp_C:g}")]
         fields += [("I " + w.name, f"{w.name} current (A)", None) for w in plan.windings]
+        names = [w.name for w in plan.windings]
+        port_pairs = {f"{a} → {b}": (a, b) for a in names for b in names if a != b}
+        views = [("losses", "Winding losses"), ("matrix", "R matrix"), ("stack", "Stackup")]
+        if port_pairs:
+            default_pair = next(iter(port_pairs))
+            if plan.kind == "transformer":
+                default_pair = f"{plan.of_role('primary')[0].name} → {plan.of_role('secondary')[0].name}"
+            fields.append(("ports", "Driven → shorted", default_pair, tuple(port_pairs)))
+            views.append(("short", "Short circuit"))
         where = dict(gap_mm=self.gap_mm, t_adh_um=self.t_adh_um, mat=self._current_mat(),
                      pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
 
@@ -2681,15 +2693,15 @@ class CoilApp(tk.Tk):
 
         # Geometry, port directions and material belong to this one design window.
         # A different drive uses the same unit-current bases at each frequency.
-        @lru_cache(maxsize=16)
-        def field_matrix(f_hz, temp):
+        @lru_cache(maxsize=32)
+        def field_matrix(f_hz, temp, solver):
             try:
-                return ac_resistance_matrix(d, plan, stack, f_hz, temp, core=core, solver="2d",
+                return ac_resistance_matrix(d, plan, stack, f_hz, temp, core=core, solver=solver,
                                             **where)
             except ModuleNotFoundError as exc:
                 if (exc.name or "").split(".")[0] == "scipy":
                     raise ImportError("The 2D field solver requires SciPy. Install scipy in the "
-                                      "Studio Python environment or select 1D layers.") from exc
+                                      "Studio Python environment or select 1D foil network.") from exc
                 raise
 
         def background(p):
@@ -2697,27 +2709,40 @@ class CoilApp(tk.Tk):
                 return None
             drive = currents(p)
             freq, temp = p["f"] * 1e3, p["t"]
+            solver = "layers" if p["solver"].startswith("1D foil") else "2d"
+            pair = port_pairs.get(p.get("ports"))
 
             def solve(stopped):
+                matrix = field_matrix(freq, temp, solver)
                 res = acr_field_result(d, plan, stack, freq, temp, core=core,
-                                       winding_currents=drive, matrix=field_matrix(freq, temp),
+                                       winding_currents=drive, matrix=matrix,
                                        **where)
-                if p["solver"] == "2D field + sweep":
-                    # Nine actual solutions over the original 10 kHz–10 MHz sweep.
-                    # Include the selected analysis frequency even outside that range.
-                    freqs = sorted({freq, *(10 ** (4 + 3 * i / 8) for i in range(9))})
+                res["stack_profile"] = stackup_field_profile(matrix, res["drive"]["currents"])
+                if pair:
+                    res["short_ports"] = pair
+                    res["short"] = shorted_winding_impedance(matrix, *pair)
+                if p["solver"].endswith("+ sweep"):
+                    steps = 8 if solver == "2d" else 24
+                    freqs = sorted({freq, *(10 ** (4 + 3 * i / steps) for i in range(steps + 1))})
                     curves = {w.name: [] if res["windings"][w.name]["Fr_eff"] is not None
                               else None for w in plan.windings}
+                    shorts = []
                     for f in freqs:
                         if stopped.is_set():
                             return
+                        point_matrix = matrix if f == freq else field_matrix(f, temp, solver)
                         point = res if f == freq else acr_field_result(
                             d, plan, stack, f, temp, core=core, winding_currents=drive,
-                            matrix=field_matrix(f, temp), **where)
+                            matrix=point_matrix, **where)
                         for name, curve in curves.items():
                             if curve is not None:
                                 curve.append(point["windings"][name]["Fr_eff"])
+                        if pair:
+                            shorts.append(res["short"] if f == freq
+                                          else shorted_winding_impedance(point_matrix, *pair))
                     res["sweep"] = {"f_hz": freqs, "Fr_eff": curves}
+                    if pair:
+                        res["short_sweep"] = list(zip(freqs, shorts))
                 return res
             return solve
 
@@ -2729,7 +2754,7 @@ class CoilApp(tk.Tk):
         return self._analysis_window(
             "acr", "AC resistance", fields, render, present,
             lambda result, p: visuals.summarize_acr(result, plan, colors, stack.cu_weight),
-            views=(("losses", "Winding losses"), ("matrix", "R matrix")), background=background)
+            views=views, background=background)
 
     def show_caps(self):
         core, _, d, _ = self.coil_state

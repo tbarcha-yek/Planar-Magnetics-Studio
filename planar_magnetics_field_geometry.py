@@ -41,6 +41,12 @@ def _angular_fraction(polygon, radii):
     return np.clip(np.abs(angle - inside_angle.sum(axis=1)) / (2 * np.pi), 0., 1.)
 
 
+def dielectric_spans_mm(foil_z_mm):
+    """Contiguous dielectric spans between active copper faces, top down."""
+    foils = sorted(foil_z_mm, key=lambda limits: limits[0], reverse=True)
+    return tuple((lower[1], upper[0]) for upper, lower in zip(foils, foils[1:]))
+
+
 @dataclass(frozen=True)
 class AxisymmetricGeometry:
     foil_inner_mm: float
@@ -55,6 +61,15 @@ class AxisymmetricGeometry:
     plate_z_mm: tuple
     plate_polygon_mm: tuple
     one_leg_polygon_mm: tuple
+
+    @property
+    def spacer_z_mm(self):
+        """Dielectric spans between successive active copper faces, top down.
+
+        An unused layer contains no metal, so the surrounding dielectric
+        forms one continuous span. External PCB-to-core clearance is excluded.
+        """
+        return dielectric_spans_mm(self.foil_z_mm)
 
     def permeability(self, r_mm, z_mm):
         """Relative permeability at broadcastable radial/axial coordinates."""
