@@ -1006,18 +1006,32 @@ class MaxwellNoteTests(_ExportBench):
     """Audit page 6: the voltage-drive note against a circuit that carries the
     magnetizing current of the mated set, and one loss fit across a sweep."""
 
+    @staticmethod
+    def fixtures(d, plan, stack, frequency, temp):
+        """Series resistance of the exported circular strip and its two 1 mm pins."""
+        _, _, geometry = pm.assemble_stack3d(d, plan, stack)
+        pin_radius, strip_radius = geometry["via_cyl_r"], geometry["via_ring_r"]
+        depth = pm.skin_depth_mm(frequency, temp)
+        width, height = 2 * pin_radius, .32
+        shield = lambda dimension: max(0., dimension - 2 * depth)
+        strip_area = width * height - shield(width) * shield(height)
+        pin_area = math.pi * (pin_radius**2 - max(pin_radius - depth, 0.)**2)
+        pitch = math.radians(pm.via_pitch_deg(d))
+        pad_angle = math.asin(pin_radius / strip_radius)
+        lengths = np.array([2 * strip_radius * (w.turns * pitch + pad_angle) for w in plan.windings])
+        return pm._rho_cu(temp) * (lengths / strip_area + 2.0 / pin_area)
+
     def ports(self, d, plan, stack, core, mat, gap, V, loads, mating):
-        """Every port solved together on the inductance matrix: |I| by winding."""
+        """Solve the coupled terminal equations independently for peak winding currents."""
         A_L = pm.resolve_A_L_nH(mat, core, gap, 0.0, mating=mating)
         L = np.array(pm.coupling(d, plan, stack, A_L_nH=A_L, gap_mm=0.0, core=core)["L_H"])
         names = [w.name for w in plan.windings]
-        r_turn = pm.turn_dcr_fdm(d, stack.cu_weight, 25.0)
-        ac = pm.ac_resistance(d, plan, stack, 350e3, 25.0, core=core, R_turn_dc=r_turn)
-        factor = pm.acr_3d_factor_at(350e3, d, plan, stack, core=core)
-        R = np.array([ac["windings"][n]["R_ac"] * factor for n in names])
+        copper = pm.ac_resistance_matrix(d, plan, stack, 350e3, 25.0, core=core, mat=mat,
+                                         gap_mm=gap, solver="2d")
+        rw = np.array(copper["R_ohm"])
         load = np.array([0.0] + [V * w.turns / plan.windings[0].turns / loads[w.name]
                                  for w in plan.windings[1:]])
-        Z = 2j * math.pi * 350e3 * L + np.diag(R + load)
+        Z = rw + 2j * math.pi * 350e3 * L + np.diag(load + self.fixtures(d, plan, stack, 350e3, 25.0))
         drive = np.zeros(len(names), dtype=complex)
         drive[0] = V
         return dict(zip(names, np.abs(np.linalg.solve(Z, drive))))
@@ -1025,6 +1039,42 @@ class MaxwellNoteTests(_ExportBench):
     @staticmethod
     def noted(script):
         return {name: float(value) for name, value in re.findall(r"#   I_(\w+) ~ ([0-9.]+) A pk", script)}
+
+    def test_current_note_matrix_sign_and_per_winding_average_heat(self):
+        amp = 0.1
+        transformer, xf_stack, xf_gap = self.forward
+        inductor = pm.WindingPlan("inductor", [pm.Winding("P1", "primary", 6)])
+        for plan, stack, gap in ((inductor, pm.Stackup(["P1"] * 6, **self.film), 0.),
+                                 (transformer, xf_stack, xf_gap)):
+            with self.subTest(windings=len(plan.windings)):
+                script = self.eddy("current_heat", self.wide, plan, stack, gap=gap, drive="current",
+                                   I_primary_A=amp)
+                field = pm.ac_resistance_matrix(self.wide, plan, stack, 350e3, 25., core=self.core,
+                                                mat=self.mat, gap_mm=gap, solver="2d")
+                r = np.asarray(field["R_ohm"])
+                # Reference axes for these stock designs: pri normal positive, sec negative.
+                ports = ["pri", "sec"][:len(plan.windings)]
+                self.assertIn("#   port order " + " ".join(ports), script)
+                sign = np.array([1., -1.])[:len(ports)]
+                rows = [np.fromstring(re.search(r"^#   " + n + r"  (.+)$", script, re.M)[1], sep=" ")
+                        for n in ports]
+                np.testing.assert_allclose(rows, r * np.outer(sign, sign) * 1e3, atol=5.1e-7)
+                # All the current sources here have zero Maxwell phase. In the Studio
+                # IN basis the secondary current is signed opposite to the primary.
+                ipk = np.array([amp * sign[k] * plan.windings[0].turns / w.turns
+                                for k, w in enumerate(plan.windings)])
+                fixtures = self.fixtures(self.wide, plan, stack, 350e3, 25.)
+                for i, name in enumerate(field["names"]):
+                    m = re.search(r"#   P_cu_" + name + r" ~ ([0-9.]+) mW winding \+ "
+                                  r"([0-9.]+) mW fixture = ([0-9.]+) mW", script)
+                    self.assertIsNotNone(m, name)
+                    # Real drive: the Hermitian imaginary regional terms give zero.
+                    copper = .5 * ipk @ np.array(field["regions_ohm"][name]) @ ipk * 1e3
+                    leads = .5 * ipk[i]**2 * fixtures[i] * 1e3
+                    np.testing.assert_allclose([float(v) for v in m.groups()],
+                                               [copper, leads, copper + leads], atol=5.1e-7)
+                    if len(ports) == 1:
+                        self.assertAlmostEqual(copper, 500 * amp**2 * r[0, 0], places=12)
 
     def test_the_note_names_the_inductance_it_rests_on(self):
         plan, stack, gap = self.forward
@@ -1046,7 +1096,7 @@ class MaxwellNoteTests(_ExportBench):
                            I_load_A=1.0)
         self.assertNotIn("These currents rest on", script)
         solved = self.ports(self.wide, plan, stack, self.core, self.mat, gap, 20.0, {"S1": 1.0}, "catalog")
-        self.assertAlmostEqual(self.noted(script)["P1"] / solved["P1"], 1.0, delta=0.01)
+        self.assertAlmostEqual(self.noted(script)["P1"], solved["P1"], delta=5.1e-4)
 
     def test_three_windings_on_the_energy_matrix_are_solved_as_ports(self):
         entry = self.cores["ER14.5/3/7"]
@@ -1060,13 +1110,13 @@ class MaxwellNoteTests(_ExportBench):
         loads = {"S1": 2.0, "S2": 1.0}
         script = self.eddy("three_ports", d, plan, stack, core=core, mat=mat, gap=0.9, drive="voltage",
                            V_in_V=1.0, I_load_A=loads)
-        self.assertIn("Predicted from the inductance matrix (window-energy leakage) circuit model", script)
+        al = pm.resolve_A_L_nH(mat, core, .9, 0., mating="ideal")
+        self.assertEqual(pm.coupling(d, plan, stack, A_L_nH=al, core=core)["leakage_form"], "matrix")
         solved = self.ports(d, plan, stack, core, mat, 0.9, 1.0, loads, "ideal")
         noted = self.noted(script)
         self.assertEqual(sorted(noted), ["P1", "S1", "S2"])
         for name, value in noted.items():
-            # the note also carries the jumper of each loop, a few parts in a thousand here
-            self.assertAlmostEqual(value / solved[name], 1.0, delta=3e-3, msg=name)
+            self.assertAlmostEqual(value, solved[name], delta=5.1e-4, msg=name)
 
     def test_sweep_points_outside_the_loss_band_are_named(self):
         """3C95 at 350 kHz: the 300-400 kHz set gives 1.505 kW/m3 at 50 kHz and
@@ -1519,7 +1569,7 @@ class MatrixFormulaTests(_Bench):
         res = pm.render_acr_fig(Figure(), self.wide, plan, stack, 350e3, 25.0, core=self.core,
                                 gap_mm=gap, mat=self.mat)
         fig = Figure(figsize=(10.9, 3.9))
-        vis.figure_acr(fig, res, (res["sweep"]["f_hz"], res["sweep"]["Fr_eff"]), plan, stack,
+        vis.figure_acr(fig, res, None, plan, stack,
                        pm.winding_colors(plan), view="matrix")
         shown = self.drawn(fig)
         self.assertIn("Copper loss of any drive of signed RMS currents at this frequency: "

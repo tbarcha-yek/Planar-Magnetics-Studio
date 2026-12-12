@@ -88,7 +88,7 @@ class EngineeringRegressionTests(unittest.TestCase):
         calc = pm.ac_resistance(self.d, self.plan, stack, 350e3, 25,
                                 core=self.core, R_turn_dc=.001)
         open_r = pm.ac_open_r_matrix(self.d, self.plan, stack, 350e3, 25,
-                                     core=self.core, R_turn_dc=.001)
+                                     core=self.core, R_turn_dc=.001, solver="1d")
         r = np.asarray(open_r["R_ohm"])
         c = pm.balance_vector(self.plan)
         loss = sum(current**2 * calc["windings"][name]["R_ac"]

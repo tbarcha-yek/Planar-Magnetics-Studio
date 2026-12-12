@@ -4,7 +4,8 @@ The figures come from the AC resistance reporting audit of v7.8.0 (its two
 matrices, its balanced totals and its open-winding case, all on the top-face
 rule it was written against), from a layer sum written out by hand, and from
 ac_resistance(), which walks the layers for one drive at a time and shares no
-code with the quadratic form. The last group drives the real window.
+code with the quadratic form. Those fixtures explicitly select the 1D comparator.
+The Q3D reference checks exercise the field solver used by the present export.
 """
 import math
 import tempfile
@@ -77,6 +78,7 @@ class _Bench(unittest.TestCase):
         d, plan, stack, gap, mat = self.cases[name]
         options.setdefault("gap_mm", gap)
         options.setdefault("mat", mat)
+        options.setdefault("solver", "1d")
         return pm.ac_resistance_matrix(d, plan, stack, options.pop("f_hz", F0), TEMP, core=self.core,
                                        R_turn_dc=self.r_turn[name], **options)
 
@@ -94,7 +96,7 @@ class _Bench(unittest.TestCase):
         if key not in self.reports:
             d, plan, stack, gap, mat = self.cases[name]
             self.reports[key] = pm.render_acr_fig(Figure(), d, plan, stack, F0, TEMP, core=self.core,
-                                                  gap_mm=gap, mat=mat, winding_currents=currents)
+                                                  gap_mm=gap, mat=mat, winding_currents=currents, solver="1d")
         return self.reports[key]
 
     @staticmethod
@@ -285,7 +287,7 @@ class MatrixPropertyTests(_Bench):
         for name in ("three", "apart"):
             d, plan, stack, gap, mat = self.cases[name]
             over = pm.Stackup(stack.layer_windings[::-1], layer_turns=stack.layer_turns[::-1], **self.film)
-            kw = dict(core=self.core, R_turn_dc=self.r_turn[name], gap_mm=gap, mat=mat)
+            kw = dict(core=self.core, R_turn_dc=self.r_turn[name], gap_mm=gap, mat=mat, solver="1d")
             with self.subTest(design=name):
                 up = pm.ac_resistance_matrix(d, plan, stack, F0, TEMP, **kw)
                 down = pm.ac_resistance_matrix(d, plan, over, F0, TEMP, **kw)
@@ -373,7 +375,7 @@ class MatrixPropertyTests(_Bench):
     def test_one_winding_returns_one_cell(self):
         d, plan, stack, gap, mat = self.cases["inductor"]
         kw = dict(core=self.core, R_turn_dc=self.r_turn["inductor"], gap_mm=gap, mat=mat)
-        matrix = pm.ac_open_r_matrix(d, plan, stack, F0, TEMP, **kw)     # no longer refused
+        matrix = pm.ac_open_r_matrix(d, plan, stack, F0, TEMP, solver="1d", **kw)
         self.assertEqual(matrix["names"], ("P1",))
         for current in (1.0, 3.2856):
             walked = pm.ac_resistance(d, plan, stack, F0, TEMP, winding_currents={"P1": current}, **kw)
@@ -384,7 +386,7 @@ class MatrixPropertyTests(_Bench):
 
     def test_joint_of_the_catalog_and_of_touching_faces(self):
         d, plan, stack, _gap, mat = self.cases["forward"]
-        kw = dict(core=self.core, R_turn_dc=self.r_turn["forward"], mat=mat)
+        kw = dict(core=self.core, R_turn_dc=self.r_turn["forward"], mat=mat, solver="1d")
         catalog = pm.ac_resistance_matrix(d, plan, stack, F0, TEMP, **kw)
         ideal = pm.ac_resistance_matrix(d, plan, stack, F0, TEMP, mating="ideal", **kw)
         self.assertGreater(catalog["mmf_return"]["joint_share"], .2)       # the vendor's A_L implies a joint
@@ -405,7 +407,7 @@ class MatrixPropertyTests(_Bench):
         _d, plan, stack, *_ = self.cases["apart"]
         over = pm.Stackup(stack.layer_windings[::-1], layer_turns=stack.layer_turns[::-1], **self.film)
         rt = pm.turn_dcr_fdm(dp, "2 oz", TEMP)
-        up, down = (pm.ac_resistance_matrix(dp, plan, s, F0, TEMP, core=plate, R_turn_dc=rt, gap_mm=.2)
+        up, down = (pm.ac_resistance_matrix(dp, plan, s, F0, TEMP, core=plate, R_turn_dc=rt, gap_mm=.2, solver="1d")
                     for s in (stack, over))
         self.assertEqual(up["mmf_return"]["joint_depth_mm"], 0.0)
         self.assertFalse(np.allclose(up["R_ohm"], down["R_ohm"], rtol=1e-3))
@@ -419,7 +421,7 @@ class MatrixPropertyTests(_Bench):
         with self.assertRaises(ValueError):
             pm.ac_resistance_matrix(d, plan, stack, F0, TEMP, mmf_return=[.5] * 3, **kw)
         with self.assertRaises(ValueError):
-            pm.ac_resistance_matrix(d, plan, stack, 0.0, TEMP, **kw)
+            pm.ac_resistance_matrix(d, plan, stack, 0.0, TEMP, solver="1d", **kw)
         matrix = pm.ac_resistance_matrix(d, plan, stack, F0, TEMP, **kw)
         for bad in ({"P1": 1.0}, {"P1": 1.0, "S1": 1.0, "S2": 1.0}, {"P1": 1.0, "S1": float("nan")},
                     {"P1": float("inf"), "S1": 0.0}):
@@ -474,7 +476,7 @@ class DriveTests(_Bench):
         # a secondary left open: watts, no effective resistance, no curve
         fig = Figure()
         lone = pm.render_acr_fig(fig, d, plan, stack, F0, TEMP, core=self.core, gap_mm=gap, mat=mat,
-                                 winding_currents={"P1": 1.0, "S1": 0.0})
+                                 winding_currents={"P1": 1.0, "S1": 0.0}, solver="1d")
         FigureCanvasAgg(fig).draw()
         self.assertEqual((lone["drive"]["kind"], lone["drive"]["open"]), ("entered", ["S1"]))
         self.assertEqual(lone["net_MMF"], 5.0)
@@ -535,7 +537,7 @@ class ReferenceFileTests(_Bench):
         start = next(i for i, line in enumerate(lines) if line.startswith(title))
         return np.array([[float(x) for x in lines[start + 2 + i].split()[1:]] for i in range(size)])
 
-    def test_q3d_reference_file_returns_a_net_mmf_through_the_core(self):
+    def test_q3d_reference_file_uses_the_exported_core_and_2d_copper_matrix(self):
         with tempfile.TemporaryDirectory() as base:
             for name in ("forward", "three"):
                 with self.subTest(design=name):
@@ -548,33 +550,39 @@ class ReferenceFileTests(_Bench):
                     np.testing.assert_allclose(written, np.array(drawn["R_ohm"]) * 1e3, atol=5.1e-5)
                     old = pm.ac_open_r_matrix(d, plan, stack, F0, TEMP, mmf_return="face", **kw)
                     self.assertFalse(np.allclose(written, np.array(old["R_ohm"]) * 1e3, atol=1e-2))
-                    self.assertIn("return through the", text)
-                    self.assertIn("counted from zero at the top face up to v7.9.1", text)
-                    self.assertIn("The entries depend on that; c'Rc below does not.", text)
-                    # the balanced line is the one of v7.9.1
+                    self.assertIn("2D", text.upper().replace("2-D", "2D"))
                     c = pm.balance_vector(plan)
-                    balanced = float(c @ np.array(old["R_ohm"]) @ c) * 1e3
-                    self.assertIn("c'Rc = %.4f mohm. Sum of c_i^2 R_i = %.4f mohm." % (balanced, balanced), text)
-                    design = pm.ac_open_r_matrix(d, plan, stack, F0, TEMP, **kw)
-                    differs = not np.allclose(design["R_ohm"], drawn["R_ohm"], rtol=1e-6)
-                    self.assertEqual("The app's AC resistance window gives the joint" in text, differs)
-            # ungapped faces that touch have no joint; the app's design value has one
-            self.assertIn("along the ferrite alone", self.export("forward", base))
-            # a model exported without its core has nothing to return a net MMF: the file says so
+                    balanced = float(c @ np.array(drawn["R_ohm"]) @ c) * 1e3
+                    self.assertIn("c'Rc = %.4f mohm. Sum of regional copper losses at "
+                                  "1 A RMS reference = %.4f mW." % (balanced, balanced), text)
+                    # Decompose the actual printed matrix; allow its 4-decimal rounding.
+                    dec = pm.decompose_q3d_acr(written, d, plan, stack, F0, TEMP, core=self.core,
+                                               mat=mat, gap_mm=gap, solver="2d")
+                    self.assertLess(np.abs(dec["residual_mohm"]).max(), 1e-4)
+                    np.testing.assert_allclose(dec["copper_model_mohm"], written, atol=5.1e-5)
+                    # Per-winding heating apportions the same balanced total.
+                    currents = dict(zip(drawn["names"], c))
+                    applied = pm.matrix_copper_loss(drawn, currents)
+                    self.assertAlmostEqual(1e3 * sum(w["P_W"] for w in applied["windings"].values()),
+                                           balanced, places=8)
+            # Omitting the ferrite also removes it from the field reference.
             d, plan, stack, gap, mat = self.cases["three"]
             path = Path(base) / "bare_q3d.py"
             pm.export_q3d_script(str(path), d, plan, stack, core=self.core, mat=mat, gap_mm=gap,
                                  material_grade="grade", temp_C=TEMP, adaptive_freq_hz=F0,
                                  include_core=False)
             bare = (Path(base) / "bare_q3d_expected_matrices.txt").read_text(encoding="utf-8")
-            self.assertIn("exported without its core: compare c'Rc below with its solve", bare)
-            self.assertNotIn("core of the model as drawn", bare)
+            self.assertIn("air core", bare)
+            air = pm.ac_open_r_matrix(d, plan, stack, F0, TEMP, core=self.core, gap_mm=gap,
+                                      mat=dict(mu_i=1, A_L_model="mu_i_chain"), solver="2d")
+            np.testing.assert_allclose(self.block(bare, "AC R Matrix @ 350 kHz", 3),
+                                       np.asarray(air["R_ohm"]) * 1e3, atol=5.1e-5)
             with_core = self.export("three", base)
-            np.testing.assert_array_equal(self.block(bare, "AC R Matrix @ 350 kHz", 3),
-                                          self.block(with_core, "AC R Matrix @ 350 kHz", 3))
-            self.assertNotIn("exported without its core", with_core)
+            self.assertFalse(np.allclose(self.block(bare, "AC R Matrix @ 350 kHz", 3),
+                                         self.block(with_core, "AC R Matrix @ 350 kHz", 3),
+                                         rtol=1e-3))
 
-    def test_decomposition_subtracts_the_matrix_of_the_reference_file(self):
+    def test_decomposition_preserves_the_legacy_1d_reference(self):
         # the ungapped forward example, where the drawn model and the catalog joint differ,
         # and the gapped three-winding one
         for name in ("forward", "three"):
@@ -582,7 +590,7 @@ class ReferenceFileTests(_Bench):
                 d, plan, stack, gap, mat = self.cases[name]
                 where = dict(gap_mm=gap, mat=mat)
                 kw = dict(core=self.core, R_turn_dc=self.r_turn[name], **where)
-                copper = np.array(pm.ac_open_r_matrix(d, plan, stack, F0, TEMP, mating="ideal",
+                copper = np.array(pm.ac_open_r_matrix(d, plan, stack, F0, TEMP, mating="ideal", solver="1d",
                                                       **kw)["R_ohm"]) * 1e3
                 N = np.array([float(w.turns) for w in plan.windings])
                 measured = copper + 0.75 * np.outer(N, N)
@@ -891,7 +899,8 @@ class ChartTests(_Bench):
     def test_negative_cell_keeps_its_sign(self):
         # the four-winding stack without its gap: some fields subtract, and R(i,j) < 0
         d, plan, stack, _gap, mat = self.cases["four"]
-        res = pm.render_acr_fig(Figure(), d, plan, stack, F0, TEMP, core=self.core, gap_mm=0.0, mat=mat)
+        res = pm.render_acr_fig(Figure(), d, plan, stack, F0, TEMP, core=self.core, gap_mm=0.0, mat=mat,
+                                solver="1d")
         R = np.array(res["matrix"]["R_ohm"]) * 1e3
         self.assertLess(R.min(), -0.01)
         self.assertGreater(np.linalg.eigvalsh(R).min(), 0.0)
@@ -1002,6 +1011,8 @@ class WindowTests(unittest.TestCase):
     def setUp(self):
         self.win = self.app.show_acr()
         self.addCleanup(self.win.destroy)
+        self.assertEqual(self.win.entries["solver"].get(), "2D field")
+        self.win.entries["solver"].set("1D layers")
         self.app.update()                                         # the first solve runs when idle
         self.assertIsNotNone(self.win._shown, self.win.status.get())
 
@@ -1030,7 +1041,7 @@ class WindowTests(unittest.TestCase):
 
     def test_fields_views_and_tiles(self):
         win = self.win
-        self.assertEqual([(key, caption, default) for key, caption, default, _ in win.fields],
+        self.assertEqual([(key, caption, default) for key, caption, default, _ in win.fields if key != "solver"],
                          [("f", "Frequency (kHz)", "350"), ("t", "Copper temp (°C)", "25"),
                           ("I P1", "P1 current (A)", None), ("I S1", "S1 current (A)", None)])
         self.assertEqual(win.views, (("losses", "Winding losses"), ("matrix", "R matrix")))
