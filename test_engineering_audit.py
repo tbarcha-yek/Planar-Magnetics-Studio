@@ -141,7 +141,9 @@ class EngineeringAuditTests(unittest.TestCase):
                 self.assertAlmostEqual(spectrum[winding]['R_eff'], total / (4+1+.16))
 
     def test_distinct_current_phases_change_multiterminal_heat(self):
-        r = np.array(pm.ac_open_r_matrix(self.geometry,self.plan,self.stack,1e6,R_turn_dc=.002)['R_ohm'])
+        # The operating-point sine model uses the same legacy layer equations.
+        r = np.array(pm.ac_open_r_matrix(self.geometry, self.plan, self.stack, 1e6,
+                                         R_turn_dc=.002, solver='1d')['R_ohm'])
         opposed, quadrature = np.array([1.,-2.]), np.array([1.,-2j])
         self.assertGreater(abs((opposed @ r @ opposed) - (quadrature.conj() @ r @ quadrature).real), 1e-4)
         # v7.9.1: "sine" is this single-frequency treatment; the default resolves the waveform

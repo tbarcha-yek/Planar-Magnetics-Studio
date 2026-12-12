@@ -21,7 +21,9 @@ v7.5.0  Presentation layout: a verdict badge and KPI tiles above each result,
         covers its widget (no stale row of pixels after a resize).
 """
 
+from concurrent.futures import Future
 import math
+from threading import Event, Thread
 import tkinter as tk
 from tkinter import font as tkfont, ttk
 
@@ -354,11 +356,15 @@ def _report_data(kind, result):
                 v["n_link_vias"], _number(v["R_link_vias"], 2, 1e6),
                 _number(v["R_total"], 4, 1e3)) for n, v in r["windings"].items()))
     elif kind == "acr":
-        metrics = [("Analysis frequency", f"{r['f_hz'] / 1000:g} kHz"),
-                   ("Copper skin depth", f"{r['delta_mm'] * 1000:.1f} µm"),
-                   ("Porosity factor η", f"{r['eta']:.3f}")]
-        back = r.get("mmf_return")
         drive, matrix = r["drive"], r["matrix"]
+        field = matrix.get("solver") == "2d"
+        metrics = [("Analysis frequency", f"{r['f_hz'] / 1000:g} kHz"),
+                   ("Copper skin depth", f"{r['delta_mm'] * 1000:.1f} µm")]
+        if field:
+            metrics.append(("Winding-loss model", "2D field"))
+        else:
+            metrics.append(("Porosity factor η", f"{r['eta']:.3f}"))
+        back = r.get("mmf_return")
         if back and abs(r.get("net_MMF", 0.0)) > 1e-9:
             metrics.append(("Net MMF returned at the joint", f"{100 * back['joint_share']:.0f} %"))
         # v7.10.0: the signed current and the watts stand beside every effective
@@ -383,6 +389,12 @@ def _report_data(kind, result):
                  ("Model", model["kind"]),
                  ("Model, net MMF", model["net_mmf"]),
                  ("Model, gap fringing", model["gap_fringing"])]
+        if field:
+            facts.extend([("Field mesh (radial × axial cells)", " × ".join(map(str, matrix["mesh_shape"]))),
+                          ("Core model", "Lossless linear ferrite, µr = %g" % model["mu_r"]),
+                          ("Core mating", model["mating"]),
+                          ("Parallel foils", "Coupled foil currents with resistive via taps"),
+                          ("Slits and landing pads", "DC path correction only")])
         if back:            # every matrix entry is a drive with a net MMF, so the share belongs to it
             facts.append(("Net MMF returned at the joint (%)", f"{100 * back['joint_share']:.0f}"))
         table("Drive and model", ("Quantity", "Value"), facts)
@@ -394,9 +406,29 @@ def _report_data(kind, result):
               [(f"{who[0]} diagonal" if len(who) == 1 else f"{who[0]} × {who[1]} pair",
                 _number(round(watts * 1e3, 4) + 0.0, 4)) for who, watts in drive["terms"]]
               + [("Total", _number(drive["P_matrix_W"], 4, 1e3))])
-        table("Layer MMF and AC factor", ("Layer", "Winding", "F start", "F end", "m", "AC factor"),
-              ((i, v["winding"], _number(v["F0"]), _number(v["Fh"]),
-                _number(v.get("m")), _number(v.get("Fr"))) for i, v in enumerate(r["profile"], 1)))
+        if field:
+            sheets = []
+            for i, sheet in enumerate(r["profile"], 1):
+                if sheet["turn"] is None:
+                    sheets.append((i, "Blank", "—", "—", "—", "—"))
+                    continue
+                current = complex(sheet["I_real"], sheet["I_imag"])
+                phase = math.degrees(math.atan2(current.imag, current.real)) if abs(current) > 1e-12 else None
+                sheets.append((i, sheet["winding"], sheet["turn"], _number(abs(current), 5),
+                               _number(phase, 2), _number(sheet["P_foil_W"], 5, 1e3)))
+            table("Foil currents and copper loss, excluding link vias",
+                  ("Layer", "Winding", "Turn", "|I| RMS (A)", "Phase (°)", "Foil loss (mW)"), sheets)
+            sweep = r.get("sweep")
+            if sweep and len(sweep["f_hz"]) > 1:
+                table("2D field sweep, effective AC to DC resistance ratio",
+                      ("Frequency (kHz)", *names),
+                      [(_number(f, 3, .001), *(_number(sweep["Fr_eff"][name][i], 5)
+                        if sweep["Fr_eff"][name] is not None else "—" for name in names))
+                       for i, f in enumerate(sweep["f_hz"])])
+        else:
+            table("Layer MMF and AC factor", ("Layer", "Winding", "F start", "F end", "m", "AC factor"),
+                  ((i, v["winding"], _number(v["F0"]), _number(v["Fh"]),
+                    _number(v.get("m")), _number(v.get("Fr"))) for i, v in enumerate(r["profile"], 1)))
     elif kind == "cap":
         metrics = [("P–S barrier capacitance", "No barrier" if not r["has_barrier"]
                     else f"{r['C_iso_pF']:.2f} pF"),
@@ -726,6 +758,14 @@ def tile_row(parent, tiles, background=PAPER):
                                                   0 if column == len(tiles) - 1 else 5))
 
 
+def _solve_numeric(solve, stopped, future):
+    """Run only the numerical kernel here; Tk and all figures stay on the UI thread."""
+    try:
+        future.set_result(solve(stopped))
+    except Exception as exc:
+        future.set_exception(exc)
+
+
 class AnalysisWindow(tk.Toplevel):
     """A modeless viewer whose callbacks are bound to one confirmed design.
 
@@ -739,7 +779,7 @@ class AnalysisWindow(tk.Toplevel):
     """
 
     def __init__(self, parent, kind, title, context, fields, render,
-                 present=None, summarize=None, views=None):
+                 present=None, summarize=None, views=None, background=None):
         super().__init__(parent)
         self.title(title)
         self.configure(bg=PAPER)
@@ -748,6 +788,10 @@ class AnalysisWindow(tk.Toplevel):
         fields = [tuple(f) + (None,) * (4 - len(f)) for f in (fields or [])]
         self.kind, self.fields, self.render = kind, fields, render
         self.present, self.summarize = present, summarize
+        self.background = background
+        self._stop = None
+        self._poll_id = None
+        self._recompute_pending = False
         self.views = tuple(views or ())
         self.view = tk.StringVar(value=self.views[0][0] if self.views else "")
         self._shown = None                  # (result, values, report figure)
@@ -796,8 +840,7 @@ class AnalysisWindow(tk.Toplevel):
         if fields:
             for key, _, default, _choices in fields:
                 var = tk.StringVar(value="" if default is None else str(default))
-                var.trace_add("write", lambda *_: self.status.set(
-                    "Inputs changed. Select Recompute to update the displayed result."))
+                var.trace_add("write", self._inputs_changed)
                 self.entries[key] = var
             self.controls, self.recompute = self._input_form(self)
             self.controls.pack(fill="x")
@@ -873,6 +916,10 @@ class AnalysisWindow(tk.Toplevel):
         def cancel_initial_render(event):
             if event.widget is self:
                 self.after_cancel(initial_render)
+                if self._stop is not None:
+                    self._stop.set()
+                if self._poll_id is not None:
+                    self.after_cancel(self._poll_id)
         self.bind("<Destroy>", cancel_initial_render, add="+")
 
     def _fit_controls(self, event):
@@ -934,8 +981,18 @@ class AnalysisWindow(tk.Toplevel):
         recompute.grid(row=0, column=1, padx=(10, 2), sticky="e")
         return controls, recompute
 
+    def _inputs_changed(self, *_):
+        if self._stop is not None:
+            self._stop.set()
+            self._recompute_pending = False
+        self.status.set("Inputs changed. Select Recompute to update the displayed result.")
+
     def compute(self):
         if self._running:
+            if self._stop is not None:
+                self._stop.set()
+                self._recompute_pending = True
+                self.status.set("Preparing updated calculation…")
             return
         values = {}
         for key, caption, default, choices in self.fields:
@@ -957,16 +1014,57 @@ class AnalysisWindow(tk.Toplevel):
                 self._error(f"Enter a finite number for {caption}.")
                 return
             values[key] = value
+        try:
+            solve = self.background(values) if self.background is not None else None
+        except (ValueError, RuntimeError, ArithmeticError) as exc:
+            self._error(str(exc))
+            return
         self._running = True
         self.configure(cursor="watch")
         self.status_label.configure(foreground=MUTED)
+        if solve is not None:
+            self.copy_button.configure(state="disabled")
+            self.status.set("Computing field sweep…" if "sweep" in values.get("solver", "")
+                            else "Solving winding field and foil currents…")
+            stopped, future = Event(), Future()
+            self._stop = stopped
+            Thread(target=_solve_numeric, args=(solve, stopped, future), daemon=True).start()
+            self._poll_id = self.after(50, self._poll_result, future, values)
+            return
         self.status.set("Computing…")
         self.update_idletasks()
+        self._finish_compute(values)
+
+    def _poll_result(self, future, values):
+        if not future.done():
+            self._poll_id = self.after(50, self._poll_result, future, values)
+            return
+        self._poll_id = None
+        if self.result is not None:
+            self.copy_button.configure(state="normal")
+        stale = self._stop.is_set()
+        self._stop = None
+        if stale:
+            self._running = False
+            self.configure(cursor="")
+            if self._recompute_pending:
+                self._recompute_pending = False
+                self.compute()
+            return
+        self._finish_compute(values, future)
+
+    def _finish_compute(self, values, future=None):
         try:
-            fig = Figure(figsize=(10, 5), dpi=100, facecolor=PAPER,
-                         layout=None if self.kind == "via" else "constrained")
-            result = self.render(fig, values)
-            notes = _chart_only(fig, self.kind)
+            if future is None:
+                fig = Figure(figsize=(10, 5), dpi=100, facecolor=PAPER,
+                             layout=None if self.kind == "via" else "constrained")
+                result = self.render(fig, values)
+                notes = _chart_only(fig, self.kind)
+            else:
+                # The field solver returns numerical data. The chart is mounted below.
+                fig = None
+                result = future.result()
+                notes = ""
             metrics, tables = _report_data(self.kind, result)
             if self.kind == "acr":
                 notes += "\n\n" + result["report"]      # v7.10.0: the drive, the watts and the matrix
@@ -1015,7 +1113,7 @@ class AnalysisWindow(tk.Toplevel):
                     foreground=ERROR if warnings else TONES["warn"] if cautions else MUTED)
             elif self.kind == "op":
                 over = [name for name, passed in result["checks"] if passed is False]
-                notes = [result["flux_note"], "Copper: " + result["waveform"]["text"] + "."]
+                notes = [result["flux_note"], "1D winding-loss model. " + result["waveform"]["text"] + "."]
                 notes += result["waveform"]["notes"]
                 mismatch = result["waveform"].get("mismatch") or []
                 if result["gap_fringe_excluded"]:
@@ -1034,7 +1132,9 @@ class AnalysisWindow(tk.Toplevel):
             elif self.kind == "acr":
                 drive = result["drive"]
                 said = []
-                if result.get("gapped") and abs(result.get("net_MMF", 0.0)) > 1e-9:
+                if result["matrix"].get("solver") == "2d":
+                    said.append("Axisymmetric field solution at %g kHz." % (result["f_hz"] / 1e3))
+                elif result.get("gapped") and abs(result.get("net_MMF", 0.0)) > 1e-9:
                     said.append("Gapped core with a net MMF: the field the gap throws through the "
                                 "copper is outside this 1-D model. Expect a field solve higher.")
                 elif result.get("gapped"):
@@ -1081,6 +1181,8 @@ class AnalysisWindow(tk.Toplevel):
                 self.status_label.configure(foreground=MUTED)
             else:
                 self.status.set("Results updated." if self.fields else "")
+        except MemoryError:
+            self._error("Insufficient memory for this analysis.")
         except (ValueError, RuntimeError, ArithmeticError, ImportError) as exc:
             self._error(str(exc))
         finally:

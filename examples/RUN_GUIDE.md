@@ -1,4 +1,4 @@
-# Three rehearsal designs for Planar Magnetics Studio 7.12.0
+# Three rehearsal designs for Planar Magnetics Studio 7.13.0
 
 These are provisional teaching examples. All three use the same ER23/3.6/13 core set so a change in center-post gap or winding turns has a visible effect on inductance. Voltages, currents, gaps and targets are illustrative assumptions for the presentation.
 
@@ -42,22 +42,24 @@ The **Layer-by-layer via check** opens with an amber badge on all three. A via l
 
 **A second one, new in 7.10.1.** In the inductor window enter 1.0 for **P1 RMS current (A)** and select **Recompute**. The badge turns amber and reads **CURRENTS DO NOT FIT THE VOLT-SECONDS**: 7 V for 1.190476 µs ramps the current by 4.641 A, and a ramp of that size is 1.730 A RMS even when it starts from zero. The numbers are still shown, for a waveform scaled to the 1.0 A entered. Restore 3.2856.
 
-## AC resistance: the drive and the R matrix
+## AC resistance and the winding matrix
 
-Open **AC resistance** from **Design review**. It works at one frequency and opens at the saved 350 kHz and 25 °C. With the current fields blank it uses a balanced set: 1 A RMS in P1, and in S1 the current that cancels its ampere-turns. The inductor has nothing to balance its one winding, so its 1 A is a reference excitation.
+Open **Design review → AC resistance** with the default **Winding-loss model** set to **2D field**. The three examples open at 350 kHz and 25 °C. Blank current fields use 1 A RMS into P1 and a secondary current that balances the primary ampere-turns. The single-winding inductor uses 1 A RMS as its reference. This flyback reference is a sinusoidal matrix test. The switching-waveform demonstration is in **Operating point**.
 
 | Quantity | Forward | Flyback | Inductor |
 |---|---:|---:|---:|
-| Drive with the fields blank (A RMS) | P1 +1, S1 −2.5 | P1 +1, S1 −2 | P1 +1 |
-| Copper loss of that drive (mW) | 29.4288 | 31.2748 | 4.2128 |
-| P1 effective resistance (mΩ) and its ratio to DC | 12.9721, 1.0047 | 10.7171, 1.0421 | 4.2128, 1.0822 |
-| S1 effective resistance (mΩ) and its ratio to DC | 2.6331, 1.0022 | 5.1394, 1.0089 | No S1 winding |
-| R matrix, P1 row (mΩ) | 13.210536, 0.159485 | 11.208428, 0.112673 | 4.212819 |
-| R matrix, S1 row (mΩ) | 0.159485, 2.722508 | 0.112673, 5.129266 | No S1 winding |
+| Reference drive (A RMS) | P1 +1, S1 −2.5 | P1 +1, S1 −2 | P1 +1 |
+| P1 copper loss (mW) | 12.9860 | 10.8243 | 40.2144 |
+| S1 copper loss (mW) | 16.9706 | 20.8164 | — |
+| Total copper loss (mW) | 29.9566 | 31.6407 | 40.2144 |
+| P1 effective resistance (mΩ), ratio to DC | 12.9860, 1.0058 | 10.8243, 1.0525 | 40.2144, 10.3308 |
+| S1 effective resistance (mΩ), ratio to DC | 2.7153, 1.0336 | 5.2041, 1.0216 | — |
+| R matrix, P1 row (mΩ) | 32.594727, 8.457256 | 72.343259, 31.488990 | 40.214369 |
+| R matrix, S1 row (mΩ) | 8.457256, 6.343706 | 31.488990, 21.313343 | — |
 
-**A useful live comparison.** In the forward window enter 1 for **P1 current (A)** and 0 for **S1 current (A)**, then select **Recompute**. The primary alone loses 13.2105 mW. The open secondary still takes 0.0706 mW of that and shows a dash for its effective resistance. Select **R matrix**: the matrix is the same as before, because no drive changes it, and its first cell is the 13.2105 mΩ just seen. Clear both fields and recompute to return to the balanced set. The balanced loss follows from the matrix by hand: `13.210536 + 2.722508 × 2.5² − 2 × 0.159485 × 2.5 = 29.4288 mW`.
+In the forward example, enter **1** for **P1 current (A)** and **0** for **S1 current (A)**, then select **Recompute**. The winding loses **32.5947 mW** in total. Of this, **23.8304 mW** heats P1 and **8.7643 mW** heats S1. The open secondary has zero net current, so its effective resistance shows a dash. Its copper can still carry eddy currents and its parallel sheets can exchange current. Open **R matrix** to see the same R11 of **32.5947 mΩ**. Clear both fields and recompute to restore the balanced drive. Its total loss is `32.594727 + 6.343706 × 2.5² − 2 × 8.457256 × 2.5 = 29.9566 mW`.
 
-The matrix is the one-dimensional layer model for every drive at once. A cell for one winding driven alone depends on where the core takes the net ampere-turns, and a field solve will read higher, most of all on the two gapped examples.
+Select **2D field + sweep** to see how the driven windings’ effective AC-to-DC resistance ratios change with frequency. Select **1D layers** to compare the through-thickness estimate. In the 2D model the local field can concentrate currents across the foil width, including near the center gap, and the electrical connections determine current division among parallel sheets. Each matrix describes a single frequency and temperature. Changing just the winding currents changes loss and heat distribution while preserving that matrix.
 
 ## Engineering worksheet
 
@@ -103,7 +105,7 @@ Assume an ideal 12 V to 5 V continuous-conduction buck with 3.0 A DC output. Dur
 
 The material reference is a catalog-model value at 25 °C. Each percentage compares that reference with the pulse endpoints under the stated initial condition. The comparison covers one on-pulse. Startup, flux walking, bias-dependent permeability and the assembled part’s hot behavior require separate inputs or measurements.
 
-The copper calculation gives each winding a textbook waveform with the RMS current entered, chosen by **Winding currents**. **by design type** takes flat on-time pulses for the forward transformer, the two ramps of a discontinuous flyback for the flyback, and DC with a triangular ripple for the inductor. The DC part of each current meets the DC resistance. The harmonics, 57 of them up to 20 MHz here, meet the one-dimensional layer model each at its own frequency and with its own phase, so the flyback’s primary and secondary, which never conduct together, do not cancel each other. The 57 harmonics hold 99.2 %, 98.8 % and all but a millionth of the AC current squared. From 7.10.1 what they do not hold is billed at the resistance of the top harmonics, which adds 0.14, 3.22 and 0.0001 mW; 7.10.0 left it out. Parallel sheets are taken to share current equally. Choosing **sine** treats the whole RMS as one sine at 350 kHz, as earlier versions did: 10.59, 49.44 and 45.48 mW. The inductor’s figure was 58.53 mW in 7.9.0, where its ampere-turns were returned below the stack and not at the gap.
+The **Operating point** copper calculation gives each winding a textbook waveform with the RMS current entered, chosen by **Winding currents**. **by design type** takes flat on-time pulses for the forward transformer, the two ramps of a discontinuous flyback for the flyback, and DC with a triangular ripple for the inductor. The DC part of each current meets the DC resistance. The harmonics, 57 of them up to 20 MHz here, meet the one-dimensional layer model each at its own frequency and with its own phase, so the flyback’s primary and secondary, which never conduct together, do not cancel each other. The 57 harmonics hold 99.2 %, 98.8 % and all but a millionth of the AC current squared. From 7.10.1 what they do not hold is billed at the resistance of the top harmonics, which adds 0.14, 3.22 and 0.0001 mW; 7.10.0 left it out. Parallel sheets are taken to share current equally. Choosing **sine** treats the whole RMS as one sine at 350 kHz, as earlier versions did: 10.59, 49.44 and 45.48 mW. The inductor’s figure was 58.53 mW in 7.9.0, where its ampere-turns were returned below the stack and not at the gap.
 
 The flyback and the inductor are gapped, and their copper-loss tile carries a **LOWER BOUND** badge. The field a gap throws sideways through the copper is outside the layer model and can multiply the AC part several times. Enter a **3D AC factor** from a field solve to include it; the factor multiplies the AC part only. Real converter currents also differ from these shapes in their edges and ringing. Core loss uses an ordinary Steinmetz estimate with AC amplitude ΔB/2.
 

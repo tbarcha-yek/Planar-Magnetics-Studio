@@ -687,6 +687,9 @@ def summarize_acr(res, plan, colors, cu_weight):
 
     def skin(count):
         ratio = t_um / (res["delta_mm"] * 1e3)
+        if matrix.get("solver") == "2d":
+            return _kpi("Skin depth", "%.0f µm" % (res["delta_mm"] * 1e3),
+                        "%s copper = %.2f δ" % (cu_weight, ratio))
         return _kpi("Skin depth", "%.0f µm" % (res["delta_mm"] * 1e3), pick(
             count, "%s copper = %.2f δ  ·  porosity η %.2f" % (cu_weight, ratio, res["eta"]),
             "%s = %.2f δ  ·  porosity η %.2f" % (cu_weight, ratio, res["eta"]),
@@ -1458,12 +1461,53 @@ def _acr_charts(fig, res, sweep, plan, stack, colors, pal, top=0.925, bottom=0.0
         _pads(ax2, scale)
 
 
+def _acr_field_charts(fig, res, sweep, colors, pal, top, bottom, u):
+    """Actual foil losses and branch currents, or an explicitly requested field sweep."""
+    layers = res["profile"]
+    x = np.arange(1, len(layers) + 1)
+    col = [colors.get(layer["winding"], pal["track"]) for layer in layers]
+    y = bottom + .36 * u
+    h = top - .28 * u - y
+    left_box, right_box = (.085, y, .39, h), (.575, y, .38, h)
+
+    def bars(box, title, values):
+        ax = fig.add_axes(box)
+        ax.bar(x, values, color=col, width=.72, zorder=2)
+        stride = max(1, math.ceil(len(layers) / 14))
+        ticks = x[::stride]
+        ax.set_xticks(ticks, [f"L{i}" for i in ticks])
+        ax.set_xlim(.35, len(layers) + .65)
+        ax.set_ylim(0, max(max(values, default=0), 1e-8) * 1.12)
+        ax.locator_params(axis="y", nbins=4)
+        _ticks(ax, 9, pal)
+        ax.grid(True, axis="y", lw=.5, color=pal["rule"])
+        _section(fig, box[0] - .05, top, title, pal)
+
+    bars(left_box, "FOIL LOSS  (mW)", [layer["P_foil_W"] * 1e3 for layer in layers])
+    if sweep is None or len(sweep[0]) < 2:
+        bars(right_box, "NET FOIL CURRENT  (A RMS)",
+             [abs(complex(layer["I_real"], layer["I_imag"])) for layer in layers])
+        return
+
+    _section(fig, right_box[0] - .05, top, "EFFECTIVE AC / DC RESISTANCE", pal)
+    ax = fig.add_axes(right_box)
+    freqs, curves = sweep
+    for name, vals in curves.items():
+        if vals is not None:
+            ax.semilogx(np.asarray(freqs) / 1e3, vals, "o-", color=colors[name], lw=1.4, ms=3)
+    ax.axvline(res["f_hz"] / 1e3, color=pal["muted"], lw=1, ls=":")
+    _note(fig, ax.set_xlabel("Frequency (kHz)", fontsize=9, color=pal["ink"]), 9)
+    _ticks(ax, 9, pal)
+    ax.grid(True, lw=.5, color=pal["rule"])
+
+
 def _acr_losses(fig, res, sweep, plan, stack, colors, pal):
     """Winding losses: the drive that produced the numbers, the watts in each
     winding's copper and its effective resistance, above the familiar charts.
     Heights and widths are in inches of type (see _fit_scale); a figure with
     less room drops the layer strip, then the charts. Returns the type scale."""
     drive = res["drive"]
+    field = res["matrix"].get("solver") == "2d"
     names = [w.name for w in plan.windings]
     columns = ("Winding", "I (A)", "R dc (mΩ)", "Cu loss (mW)", "R eff (mΩ)", "R eff / R dc")
     rows = []
@@ -1490,7 +1534,7 @@ def _acr_losses(fig, res, sweep, plan, stack, colors, pal):
         return max(_table_wide_in(columns, rows, 0.93, measure=m),
                    FIT * (m(title, 9.5, "bold") + m(total, 11.5, "bold") + 0.30) / 0.93,
                    FIT * m(warning, 9.5) / 0.93,
-                   _acr_charts_wide_in(res, plan, stack, m))
+                   6.8 if field else _acr_charts_wide_in(res, plan, stack, m))
 
     scale = _fit_scale(fig, table_in + under_in + 1.75 + 0.14, wide_in)   # the smallest full charts
     measure = _ruler(fig, scale)
@@ -1515,7 +1559,10 @@ def _acr_losses(fig, res, sweep, plan, stack, colors, pal):
     y -= 0.247 * u
     bottom = max(0.035, 0.05 * u)
     room = (y - bottom) / u                           # inches of type left under the table
-    if room >= 1.40:
+    if field:
+        if room >= 1.4:
+            _acr_field_charts(fig, res, sweep, colors, pal, y, bottom, u)
+    elif room >= 1.40:
         _acr_charts(fig, res, sweep, plan, stack, colors, pal, top=y, bottom=bottom, u=u, v=v,
                     strip_rows=room >= 1.75, measure=measure)
     elif y >= 0.10 * u:                               # a window too short for them
@@ -1651,9 +1698,10 @@ def _acr_matrix(fig, res, plan, colors, pal):
 
     # ---- the limits of the model, under both
     band = max(end, end_r) + 0.14
+    tone = pal["navy"] if matrix.get("solver") == "2d" else pal["warn"]
     fig.add_artist(Rectangle((0.035, y_of(band + 0.28)), 0.93, 0.28 * u, transform=fig.transFigure,
-                             ec="none", fc=_mix(pal["warn"], pal["bg"], 0.88)))
-    _txt(fig, 0.05, y_of(band + 0.14), matrix["model"], 10, pal["warn"], "bold", va="center")
+                             ec="none", fc=_mix(tone, pal["bg"], 0.88)))
+    _txt(fig, 0.05, y_of(band + 0.14), matrix["model"], 10, tone, "bold", va="center")
     if with_formula:
         _txt(fig, 0.035, y_of(band + 0.28 + 0.17), formula, 10, pal["muted"], va="center")
     return scale

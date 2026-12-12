@@ -1,6 +1,18 @@
-# Planar Magnetics Studio 7.12.0
+# Planar Magnetics Studio 7.13.0
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
+
+## AC winding resistance in 7.13.0
+
+Open **Design review → AC resistance**. **2D field** is the default. Set the frequency and copper temperature, then open **R matrix** to read the winding-port resistance matrix in mΩ. Positive current enters each winding at IN. The diagonal includes all winding copper loss when that winding is driven alone and the other ports are open.
+
+**Winding losses** applies the entered signed RMS currents to the same solution and shows where the heat is generated. For example, enter 1 A in the primary and 0 A in the secondary to see induced secondary heating. The per-layer results show the magnitude and phase of the net sheet current and the power deposited in each foil. Changing only the drive reuses the matrix. Choose **2D field + sweep** for a frequency plot, or **1D layers** for the Dowell comparison and its MMF staircase.
+
+The 2D solver resolves the radial and through-thickness distribution of copper current. The turn assignments determine which foils connect in parallel and which turns are in series. A circuit solve enforces their current sums, including circulation in open parallel windings and losses in the link-via taps. Each sheet uses the horseshoe DC resistance as its low-frequency baseline. The ER/EQ magnetic model uses the circumferential extent of the nominal yokes and both outer legs at each radius, the modeled center-post gap and bondline, and the board elevation.
+
+R is winding copper only. The approximation omits angular variation at slits, tabs and around individual return legs, and the AC redistribution within via barrels. The diagnostic field inductance and the separate catalog/as-built inductance analysis describe different models. **Operating point** still uses its 1D harmonic copper-loss calculation. The independent AC-resistance view supports a single sinusoidal drive at each frequency.
+
+At 500 kHz and 100 °C, the gapped six-turn inductor gives 217.42 mΩ against Maxwell's 228.86 mΩ. Removing the gap gives 51.94 mΩ against 50.58 mΩ. The transformer with a three-foil parallel secondary still underestimates balanced copper loss by 35% at that frequency. Full matrices, regional loss, mesh comparisons, fixture assumptions and reproduction commands are in [the Maxwell benchmark](WINDING_FIELD_BENCHMARK.md).
 
 ## KiCad terminal solder mask
 
@@ -92,7 +104,7 @@ The forward example is the one with a blank outer layer, so its capacitances mov
 - **Results, Report text and Copy results** carry the drive, the watts, the effective resistances and the whole matrix to six decimals, with the winding names in order, the units, the frequency, the copper temperature, the sign convention and the model the numbers come from.
 - **Small windows.** Both views are laid out in the size of their type, and every line is measured in the font in use. In a small window the type gets smaller before anything can overlap. Once it would be too small to read, **Winding losses** names the layers on the axis in place of the layer strip, then leaves the charts out and keeps the table. **R matrix** leaves out its notes, then gives the total of the drive without its terms, and keeps the grid and the model label. A window too small for the table says so. Winding names at the ends of frequency curves that finish together no longer overlap.
 
-## The copper resistance matrix
+## The 7.10.0 copper resistance matrix and 1D model
 
 At one frequency the layer model is a quadratic form in the winding currents. The matrix is that form written out, so it is exact for the model and no drive has to be solved to fill it. The app builds a second set of matrices for the heat that lands in each winding's own copper, which is what an effective resistance needs. A matrix between the terminals alone gives the total heat of a drive and not where it is.
 
@@ -353,14 +365,14 @@ Cut-out margins are diametral. At 0.15 mm the core clears the board by 0.075 mm 
 
 ## Run the app
 
-Extract the folder and keep the four Python modules and two JSON catalogs together. On Windows, open a terminal in the extracted folder and run
+Extract the full release folder. Keep all planar_magnetics Python modules and both JSON catalogs together. On Windows, open a terminal in the extracted folder and run
 
 ```powershell
-py -m pip install numpy matplotlib scipy
+py -m pip install numpy matplotlib scipy threadpoolctl
 py planar_magnetics_studio.py
 ```
 
-On Linux or macOS, replace `py` with `python3`. On Linux, install your distribution's Tk package if `python3 -m tkinter` cannot open a window. SciPy accelerates the sheet-resistance solver. A NumPy solver is also included.
+On Linux or macOS, replace `py` with `python3`. On Linux, install your distribution's Tk package if `python3 -m tkinter` cannot open a window. SciPy is required for the 2D sparse field solve. The recommended threadpoolctl package avoids excess BLAS threads during sparse factorization. The 1D layer calculation can also use the bundled NumPy DC solver.
 
 ## Examples
 
@@ -416,6 +428,9 @@ py -m unittest discover -v
 `--pcb2core` is the global cut-out margin. `--c`, `--core-radius` and `--cutout-radius-rec` describe a core that is not in the catalog. The third command reproduces the sharp-leg model of 7.3 and earlier.
 
 For scripts that import the toolkit:
+
+- `ac_resistance_matrix(..., solver="2d", mesh="standard")` returns the default 2D matrix. Supply the design’s core, material, gap, adhesive and PCB position. Calls that omit a material use the bundled 3F36 nominal permeability and mark that assumption in the result. Use `mesh="fine"` for a mesh comparison. `solver="1d"` uses the earlier layer model. Explicit legacy face-return or MMF-share arguments select that model when the solver is omitted.
+- Pass signed or complex RMS currents to `matrix_copper_loss(matrix, currents)` for total and regional heating. A 2D region's Hermitian loss matrix is encoded in `regions_ohm` and `regions_imag_ohm`. The full device matrix is real and symmetric. Sheet-current transfer matrices and zero-based active layer indices are returned for independent checks.
 
 - `Margins()` now means a coated board with a 0.3 mm slit and an automatic cut-out radius. It was 0.6 mm and a sharp cut-out. Pass `cu2cu=0.6, conformal_coated=False` for the earlier spacing.
 - `Margins(slot_height_mode=…)`, `Derived.slot_height_mode`, `Derived.slot_height_requested_mm` and `render_slot_axes()` are removed. `render_layer_check_fig()` no longer returns `slot_detail`.

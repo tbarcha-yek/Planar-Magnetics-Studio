@@ -12,6 +12,9 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.13.0 The AC resistance window solves radial and axial winding fields
+          and parallel foil currents. A 1D comparison and an optional field
+          frequency sweep are available in the same window.
   v7.12.0 The KiCad board export optionally opens the solder mask on both
         faces of the winding terminals.
   v7.11.1 The KiCad test board continues each winding terminal straight
@@ -200,12 +203,13 @@ header, which is the authoritative record):
   v6.3  KiCad / Allegro export buttons, testboard build.
 
 Requires: planar_magnetics_toolkit.py in the same directory,
-          matplotlib, numpy, tkinter (python3-tk).
+          matplotlib, numpy, scipy, tkinter (python3-tk).
 
 Run:  python planar_magnetics_studio.py
 ================================================================================
 """
 
+from functools import lru_cache
 import json
 import math
 import tempfile
@@ -2607,13 +2611,13 @@ class CoilApp(tk.Tk):
             "current sources and inductance matrix. Review the setup, then Analyze." % path)
 
     def _analysis_window(self, kind, title, fields, render, present=None,
-                         summarize=None, views=None):
+                         summarize=None, views=None, background=None):
         spec = " / ".join(f"{w.name} {w.turns}T × {w.parallel}p"
                           for w in self.winding_plan.windings)
         context = (f"{self.core_var.get()}   ·   {self.core_material}"
                    f"   ·   {self.stackup.cu_weight}   ·   {spec}")
         return AnalysisWindow(self, kind, title, context, fields, render,
-                              present=present, summarize=summarize, views=views)
+                              present=present, summarize=summarize, views=views, background=background)
 
     @staticmethod
     def _report_curves(report, axis_index):
@@ -2644,22 +2648,20 @@ class CoilApp(tk.Tk):
             views=(("current", "Current density"), ("potential", "Potential")))
 
     def show_acr(self):
+        from planar_magnetics_toolkit import ac_resistance_matrix, acr_field_result
+
         core, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
         colors = winding_colors(plan)
-        fields = [("f", "Frequency (kHz)", f"{self.default_f_khz:g}"),
+        models = ("2D field", "2D field + sweep", "1D layers")
+        fields = [("solver", "Winding-loss model", models[0], models),
+                  ("f", "Frequency (kHz)", f"{self.default_f_khz:g}"),
                   ("t", "Copper temp (°C)", f"{self.default_temp_C:g}")]
-        # v7.10.0: the drive the losses are for. Blank is the balanced set (1 A
-        # in an inductor's only winding); a signed RMS current per winding is
-        # any other drive, and 0 leaves a winding open.
         fields += [("I " + w.name, f"{w.name} current (A)", None) for w in plan.windings]
-
-        # v7.9.1: a net MMF (a single winding has nothing to balance it) returns
-        # through the core where its gap is, for this board position
         where = dict(gap_mm=self.gap_mm, t_adh_um=self.t_adh_um, mat=self._current_mat(),
                      pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
 
-        def render(fig, p):
+        def currents(p):
             if p["f"] <= 0:
                 raise ValueError("Frequency must be positive.")
             entered = {w.name: p["I " + w.name] for w in plan.windings}
@@ -2671,19 +2673,63 @@ class CoilApp(tk.Tk):
                 raise ValueError("At least one winding needs a current. Leave the current "
                                  "fields blank for the %s." % (
                                      "balanced set" if len(plan.windings) > 1 else "1 A reference"))
-            return render_acr_fig(fig, d, plan, stack, f_hz=p["f"] * 1e3,
-                                  temp_C=p["t"], core=core,
-                                  winding_currents=entered if all(given) else None, **where)
+            return entered if all(given) else None
+
+        def render(fig, p):
+            return render_acr_fig(fig, d, plan, stack, f_hz=p["f"] * 1e3, temp_C=p["t"],
+                                  core=core, winding_currents=currents(p), solver="1d", **where)
+
+        # Geometry, port directions and material belong to this one design window.
+        # A different drive uses the same unit-current bases at each frequency.
+        @lru_cache(maxsize=16)
+        def field_matrix(f_hz, temp):
+            try:
+                return ac_resistance_matrix(d, plan, stack, f_hz, temp, core=core, solver="2d",
+                                            **where)
+            except ModuleNotFoundError as exc:
+                if (exc.name or "").split(".")[0] == "scipy":
+                    raise ImportError("The 2D field solver requires SciPy. Install scipy in the "
+                                      "Studio Python environment or select 1D layers.") from exc
+                raise
+
+        def background(p):
+            if p["solver"] == "1D layers":
+                return None
+            drive = currents(p)
+            freq, temp = p["f"] * 1e3, p["t"]
+
+            def solve(stopped):
+                res = acr_field_result(d, plan, stack, freq, temp, core=core,
+                                       winding_currents=drive, matrix=field_matrix(freq, temp),
+                                       **where)
+                if p["solver"] == "2D field + sweep":
+                    # Nine actual solutions over the original 10 kHz–10 MHz sweep.
+                    # Include the selected analysis frequency even outside that range.
+                    freqs = sorted({freq, *(10 ** (4 + 3 * i / 8) for i in range(9))})
+                    curves = {w.name: [] if res["windings"][w.name]["Fr_eff"] is not None
+                              else None for w in plan.windings}
+                    for f in freqs:
+                        if stopped.is_set():
+                            return
+                        point = res if f == freq else acr_field_result(
+                            d, plan, stack, f, temp, core=core, winding_currents=drive,
+                            matrix=field_matrix(f, temp), **where)
+                        for name, curve in curves.items():
+                            if curve is not None:
+                                curve.append(point["windings"][name]["Fr_eff"])
+                    res["sweep"] = {"f_hz": freqs, "Fr_eff": curves}
+                return res
+            return solve
 
         def present(fig, result, p, _report, view="losses"):
-            sweep = result["sweep"]               # the curves the report was drawn from
-            visuals.figure_acr(fig, result, (sweep["f_hz"], sweep["Fr_eff"]), plan, stack,
-                               colors, view=view)
+            sweep = result.get("sweep")
+            curves = (sweep["f_hz"], sweep["Fr_eff"]) if sweep else None
+            visuals.figure_acr(fig, result, curves, plan, stack, colors, view=view)
 
         return self._analysis_window(
             "acr", "AC resistance", fields, render, present,
             lambda result, p: visuals.summarize_acr(result, plan, colors, stack.cu_weight),
-            views=(("losses", "Winding losses"), ("matrix", "R matrix")))
+            views=(("losses", "Winding losses"), ("matrix", "R matrix")), background=background)
 
     def show_caps(self):
         core, _, d, _ = self.coil_state
