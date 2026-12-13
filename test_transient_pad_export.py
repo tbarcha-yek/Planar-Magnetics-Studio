@@ -35,6 +35,10 @@ class TransientExportTests(unittest.TestCase):
             exec(compile(code, str(path), "exec"), script)
             self.assertNotIn("run_padport_aedt", script)  # No frequency-domain version gate in this file.
             self.assertEqual(script["_td_formulation"]("2024.2"), "TransientAPhiFormulation")
+            self.assertNotIn("build_core_and_region", script)
+            editor = Mock()
+            script["build_region"](Mock(), Mock(), editor)
+            self.assertEqual([call[0] for call in editor.method_calls], ["CreateRegion"])
             native = Mock()
             script["run_transient_padport_aedt"] = native
             desktop = Mock()
@@ -53,6 +57,18 @@ class TransientExportTests(unittest.TestCase):
             self.assertEqual(inputs["contact_geometry"], "jumper-model barrels")
             self.assertEqual(inputs["transient_settings"], kwargs["settings"])
             self.assertTrue(kwargs["settings"]["refine"])
+            self.assertIs(kwargs["precheck_only"], False)
+            self.assertEqual(inputs["mu_r"], args[2]["core_mu_r"])
+            self.assertGreater(inputs["mu_r"], 1.)
+            self.assertEqual([slab["name"] for slab in args[2]["core_slabs"]],
+                             ["BottomYoke", "BottomPosts", "TopPosts", "TopYoke"])
+
+            script["PRECHECK_ONLY"] = True
+            checked = Path(script["run_padport_comparison"](desktop))
+            self.assertIs(native.call_args.kwargs["precheck_only"], True)
+            self.assertEqual(native.call_args.args[2], args[2])
+            self.assertTrue(json.loads((checked / "run_inputs.json").read_text())["precheck_only"])
+            self.assertIn("validation complete", desktop.AddMessage.call_args.args[-1])
 
 
 if __name__ == "__main__":

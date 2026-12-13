@@ -1,0 +1,122 @@
+"""Regression checks for the embedded A-Phi assembly's PCB and ferrite volumes."""
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import planar_magnetics_pad_layout_aedt as runtime
+
+
+class TypedList(list):
+    def Add(self, value):
+        self.append(value)
+
+
+class Footprint:
+    """Exact Boolean areas for a small grid of 1 mm² cells, returned in EDB's m²."""
+    def __init__(self, *cells):
+        self.cells = set(cells)
+
+    def IsNull(self):
+        return False
+
+    def Area(self):
+        return len(self.cells) * 1.e-6
+
+    @staticmethod
+    def combined(items):
+        return set().union(*(p.cells for p in items))
+
+    @staticmethod
+    def result(cells):
+        return [Footprint(*cells)] if cells else []
+
+    @classmethod
+    def Unite(cls, polys):
+        return cls.result(cls.combined(polys))
+
+    @classmethod
+    def Subtract(cls, a, b):
+        return cls.result(cls.combined(a) - cls.combined(b))
+
+    @classmethod
+    def Intersect(cls, a, b):
+        return cls.result(cls.combined(a) & cls.combined(b))
+
+
+def layer(name, z, thickness, signal):
+    return dict(name=name, z_mm=z, thickness_mm=thickness, signal=signal)
+
+
+def sample():
+    # x=3 is a routed aperture. x=0 is a plated barrel and x=1 its land.
+    return dict(layers=[layer("L01", 2., 1., True), layer("D01", 1., 1., False),
+                        layer("L02", 0., 1., True)],
+                outline=list(range(8)), cutouts=[[3]],
+                foils=[dict(layer="L01", contour=[1, 2])], sites=[{}],
+                drill_mm=2., land_diameter_mm=3., plating_percent=100.,
+                core_slabs=[dict(name="CorePole", z_mm=.5, thickness_mm=2., contours=[[3]]),
+                            dict(name="CorePlate", z_mm=3., thickness_mm=1., contours=[[0, 1, 2, 3]])])
+
+
+def build(spec):
+    draws = {}
+    def create(layout, name, net, footprint):
+        draws.setdefault(name, set()).update(footprint.cells)
+        return SimpleNamespace(GetPolygonData=lambda: footprint)
+
+    def disc(edb, sites, diameter):
+        cells = [0, 1] if diameter == 3. else [0]
+        return [Footprint(*cells)]
+
+    polygon_api = SimpleNamespace(Create=create)
+    edb = SimpleNamespace(Geometry=SimpleNamespace(PolygonData=Footprint),
+                          Cell=SimpleNamespace(Primitive=SimpleNamespace(Polygon=polygon_api)))
+    with patch.dict(sys.modules, {"System.Collections.Generic": SimpleNamespace(List=TypedList)}), \
+            patch.object(runtime, "_pp_edb_contour", lambda edb, shape: Footprint(*shape)), \
+            patch.object(runtime, "_pp_drill_discs", disc):
+        runtime._pp_edb_embedded_solids(edb, None, spec, None)
+    return draws
+
+
+class EmbeddedCoreTests(unittest.TestCase):
+    def test_real_aperture_and_copper_volumes(self):
+        result = build(sample())
+        self.assertEqual(result["CorePole"], {3})
+        self.assertEqual(result["CorePlate"], {0, 1, 2, 3})
+        self.assertEqual(result["D01"], {1, 2, 4, 5, 6, 7})
+        self.assertEqual(result["PM_Substrate_L01"], {4, 5, 6, 7})
+        self.assertEqual(result["PM_Substrate_L02"], {2, 4, 5, 6, 7})
+
+    def test_real_resin_and_intruding_copper_intersections_both_stop(self):
+        spec = sample()
+        spec["cutouts"] = [[7]]
+        with self.assertRaisesRegex(RuntimeError, r"CorePole overlaps PCB layer L01 by 1 mm2"):
+            build(spec)
+        spec = sample()
+        spec["foils"][0]["contour"].append(3)
+        with self.assertRaisesRegex(RuntimeError, "CorePole overlaps PCB layer L01"):
+            build(spec)
+
+    def test_bore_remains_empty_and_plating_is_occupied(self):
+        spec = sample()
+        spec["core_slabs"][0]["contours"] = [[0]]
+        with self.assertRaisesRegex(RuntimeError, "Physical ferrite intersection"):
+            build(spec)
+        spec["plating_percent"] = 50.
+        self.assertEqual(build(spec)["CorePole"], {0})
+
+    def test_only_native_winding_strata_use_copper_on_both_paths(self):
+        spec = sample()
+        strata = list(runtime._pp_stackup(spec))
+        self.assertEqual([name for _, name, _, mat in strata if mat == "PM_Pad_Cu"], ["L01", "L02"])
+        self.assertEqual([name for _, name, signal, mat in strata if signal and mat == "PM_Pad_Ferrite"],
+                         ["CorePole", "CorePlate"])
+        self.assertEqual(sorted((item["z_mm"], item["thickness_mm"]) for item, _, signal, _ in strata if not signal),
+                         [(0., 1.), (1., 1.), (2., 1.)])
+        del spec["core_slabs"]
+        self.assertEqual([name for _, name, _, _ in runtime._pp_stackup(spec)], ["L01", "D01", "L02"])
+
+
+if __name__ == "__main__":
+    unittest.main()

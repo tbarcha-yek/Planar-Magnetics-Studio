@@ -1,4 +1,4 @@
-# Planar Magnetics Studio 7.18.1
+# Planar Magnetics Studio 7.18.2
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
@@ -14,7 +14,7 @@ In **Export → Maxwell Eddy Current**, use **Winding terminals** to choose the 
 
 Both pad-port modes require Maxwell 3D and HFSS 3D Layout. They excite the IN and OUT via clusters on the top board surface. **PCB annular lands** models the fabricated board. Choose **Match jumper-model barrels** for the same internal foil and barrel copper as the original fixture. For a transformer, choose the driven and shorted windings and the peak drive current.
 
-For PM_FWX_01 in **AEDT 2024 R2**, run the standalone transient script as downloaded. It builds the five-turn/two-turn transformer with matched barrels at **500 kHz and 100 °C** in a fresh Maxwell project for each solve. You can start with an empty AEDT session. [2024 R2 transient script](maxwell_tests/pm_fwx_01_transient_pad_ports.py) · [Run instructions](maxwell_tests/README.md#run-the-2024-r2-transient-pad-port-comparison) · [Frequency-domain script](maxwell_tests/pm_fwx_01_pad_ports.py)
+For PM_FWX_01 in **AEDT 2024 R2**, run the standalone transient script as downloaded. It builds the five-turn/two-turn transformer with matched barrels at **500 kHz and 100 °C** in a fresh Maxwell project for each solve. The transient script imports the ferrite and windings as one layout component. To check the geometry and ports before running a field solve, set `PRECHECK_ONLY = True` near the top of the file. [2024 R2 transient script](maxwell_tests/pm_fwx_01_transient_pad_ports.py) · [Run instructions](maxwell_tests/README.md#run-the-2024-r2-transient-pad-port-comparison) · [Frequency-domain script](maxwell_tests/pm_fwx_01_pad_ports.py)
 
 ## AC resistance and winding stackup
 

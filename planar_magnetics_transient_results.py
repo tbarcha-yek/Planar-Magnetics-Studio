@@ -233,7 +233,7 @@ def _td_extract(names, primary, secondary, amplitude, results, frequency):
 
 def td_write_comparison(directory, names, frequency_hz, primary, secondary, analyze_case,
                         short_peak_A=1., steps_per_cycle=64, cycles=8, max_cycles=32,
-                        repeat_tolerance=.005, refine=True):
+                        repeat_tolerance=.005, refine=True, precheck_only=False):
     """Compare periodic time-domain drives at one frequency and optionally half the time step."""
     names = list(names)
     if (not names or len(set(names)) != len(names) or primary not in names
@@ -257,6 +257,8 @@ def td_write_comparison(directory, names, frequency_hz, primary, secondary, anal
             while True:
                 run = "%s_s%d_c%d" % (label,steps,duration)
                 traces = analyze_case(run,drives,steps,duration)
+                if precheck_only:
+                    return traces  # The case callback saved the validated, unsolved project.
                 record = _td_cycle_metrics(traces,drives,frequency_hz,steps,duration,repeat_tolerance)
                 convergence.append((run,steps,duration,"settled" if not record["issues"] else "unsettled",
                                     100.*record["residual"],record["residual_channel"],record["copper_W"],
@@ -301,7 +303,7 @@ def td_write_comparison(directory, names, frequency_hz, primary, secondary, anal
                 warnings.append("%s: terminal-only copper estimate unavailable without settled, "
                                 "time-step-consistent positive input power." % label)
     rac,z,short = _td_extract(names,primary,secondary,short_peak_A,final,frequency_hz)
-    old_r,_,old_short = _td_extract(names,primary,secondary,short_peak_A,coarse,frequency_hz) if refine else ({},{},{})
+    old_r,old_z,old_short = _td_extract(names,primary,secondary,short_peak_A,coarse,frequency_hz) if refine else ({},{},{})
     header = ["Transient pad ports | %.6g kHz" % (frequency_hz/1000.),
               "Peak sine reference, positive current into IN. Copper resistance matrix (mOhm).",
               "Rows and columns: " + ", ".join(names)]
@@ -327,6 +329,24 @@ def td_write_comparison(directory, names, frequency_hz, primary, secondary, anal
     _td_csv(os.path.join(directory,"rac_matrix.csv"),
             ("row_port","column_port","frequency_Hz","Rac_mOhm","Rterminal_mOhm",
              "Lterminal_uH","coarse_Rac_mOhm","Rac_timestep_change_pct"),matrix_rows)
+
+    header.extend(["", "Open-circuit self inductance (uH), with all other terminal currents set to zero."])
+    for name in names:
+        basis = (name, name)
+        terminal = z.get(basis)
+        if terminal is None:
+            header.append("Lopen(%s) = unavailable" % name)
+            warnings.append("Lopen(%s): missing differential voltage or unsettled open-circuit case." % name)
+            continue
+        header.append("Lopen(%s) = %.8g uH" % (name, 1.e6*terminal.imag/omega))
+        if refine:
+            previous = old_z.get(basis)
+            if previous is None:
+                warnings.append("Lopen(%s): no accepted coarse value for time-step comparison." % name)
+            else:
+                error = _td_delta(terminal.imag, previous.imag, 1.e-12)
+                if error > step_limit:
+                    warnings.append("Lopen(%s): time-step change %.4g%%." % (name, 100.*error))
 
     if secondary is not None:
         header.extend(["","Direct short: drive "+primary+", floating 0 V on "+secondary])

@@ -64,7 +64,26 @@ class TransientResultsTests(unittest.TestCase):
                         "Rsc_from_copper_matrix_at_measured_I_mOhm"):
                 self.assertAlmostEqual(short[key],short["Rsc_copper_mOhm"])
             self.assertAlmostEqual(short["Isec_peak_imag_A"],(-.25*complex(.011,7.98)/complex(.008,3.2)).imag)
-            self.assertIn("passed periodic and time-step", (Path(tmp)/"pad_port_summary.txt").read_text())
+            summary = (Path(tmp)/"pad_port_summary.txt").read_text()
+            self.assertIn("passed periodic and time-step", summary)
+            for port, reactance in (("P", 20.), ("S", 3.2), ("T", 2.)):
+                self.assertIn("Lopen(%s) = %.8g uH" % (port, 1.e6*reactance/(math.tau*500e3)), summary)
+
+    def test_open_self_inductance_flags_missing_voltage_and_time_step_disagreement(self):
+        def analyze(label, drives, steps, cycles):
+            traces = network_trace(label, drives, steps, cycles)
+            if label.startswith("Open01") and steps == 32:
+                traces["ports"]["P"]["V"] = [1.1*v for v in traces["ports"]["P"]["V"]]
+            if label.startswith("Open02"):
+                del traces["ports"]["S"]["V"]
+            return traces
+        with tempfile.TemporaryDirectory() as tmp:
+            td_write_comparison(tmp, ["P","S"], 500e3, "P", None, analyze,
+                                steps_per_cycle=32, cycles=4, max_cycles=4)
+            summary = (Path(tmp)/"pad_port_summary.txt").read_text()
+            self.assertIn("Lopen(P): time-step change", summary)
+            self.assertIn("Lopen(S) = unavailable", summary)
+            self.assertIn("review diagnostics", summary)
 
     def test_terminal_fallback_with_step_dependent_loss_is_withheld(self):
         def analyze(*args):

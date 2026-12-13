@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import planar_magnetics_pad_aedt as harmonic
 import planar_magnetics_transient_aedt as transient
+from planar_magnetics_transient_results import td_write_comparison
 
 
 class Proxy:
@@ -94,7 +95,7 @@ class TransientAssemblyTests(unittest.TestCase):
 
         def post(folder, windings, frequency, primary, secondary, analyze_case, **settings):
             self.assertEqual((windings, frequency, primary, secondary), (names, 500e3, "P", "S"))
-            self.assertEqual(settings, {"short_peak_A": .125, "refine": True})
+            self.assertEqual(settings, {"short_peak_A": .125, "refine": True, "precheck_only": False})
             for label, drives, steps, count in cases:
                 self.assertEqual(analyze_case(label, drives, steps, count), {"read": True})
             return "complete"
@@ -106,14 +107,14 @@ class TransientAssemblyTests(unittest.TestCase):
                     build_pad_layout=Mock(return_value=(board, bindings)),
                     _pad_clone=harmonic._pad_clone, _pad_insert_component=Mock(),
                     _pad_proxy_names=Mock(return_value=ports),
-                    build_core_and_region=Mock(), _td_set_drives=Mock(),
+                    build_region=Mock(), _td_set_drives=Mock(),
                     transient_read_traces=Mock(return_value={"read": True}), td_write_comparison=post):
                 result = transient.run_transient_padport_aedt(desktop, folder, {}, names, 500e3, "P", "S",
                                                                short_peak_A=.125, settings={"refine": True})
                 self.assertEqual(result, "complete")
                 transient.build_pad_layout.assert_called_once_with(desktop, folder, {})
                 self.assertEqual(desktop.NewProject.call_count, 2)
-                self.assertEqual(transient.build_core_and_region.call_count, 2)
+                self.assertEqual(transient.build_region.call_count, 2)
                 for i, (project, (label, drives, steps, count)) in enumerate(zip(projects, cases)):
                     case = project.SetActiveDesign.return_value
                     editor = case.SetActiveEditor.return_value
@@ -123,8 +124,7 @@ class TransientAssemblyTests(unittest.TestCase):
                     self.assertEqual(target, Path(folder, "cases", label, label + ".aedt"))
                     self.assertTrue(target.parent.is_dir())
                     self.assertEqual(transient._pad_insert_component.call_args_list[i].args, (project, editor, board))
-                    # The core builder also registers its ferrite in the project's material manager.
-                    self.assertEqual(transient.build_core_and_region.call_args_list[i].args, (project, case, editor))
+                    self.assertEqual(transient.build_region.call_args_list[i].args, (project, case, editor))
                     self.assertEqual(transient._td_set_drives.call_args_list[i].args, (case, ports, drives, 500e3))
                     module = case.GetModule.return_value
                     module.InsertSetup.assert_called_once_with("TransientAPhiFormulation",
@@ -165,6 +165,58 @@ class TransientAssemblyTests(unittest.TestCase):
             case.Analyze.assert_not_called()
             notes = Path(folder, "Open01_s64_c8_report_notes.txt").read_text()
             self.assertIn("layout import failed", notes)
+
+    def test_precheck_validates_first_configured_case_and_leaves_it_for_inspection(self):
+        desktop = Mock()
+        desktop.GetVersion.return_value = "2024.2"
+        desktop.GetProjectList.return_value = []
+        project, case = desktop.NewProject.return_value, Mock()
+        case.ValidateDesign.return_value = 1
+        ports = {"S": "PCB_S", "P": "PCB_P"}
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(
+                transient, create=True, build_pad_layout=Mock(return_value=("w.aedb", list(ports.items()))),
+                _td_build_case=Mock(return_value=(case, ports)), _td_set_drives=Mock(),
+                transient_read_traces=Mock(), td_write_comparison=td_write_comparison):
+            path = transient.run_transient_padport_aedt(
+                desktop, folder, {}, ["S", "P"], 500e3, "P", "S", precheck_only=True,
+                settings={"steps_per_cycle": 32, "cycles": 5})
+            label = "Open01_s32_c5"
+            self.assertEqual(path, str(Path(folder, "cases", label, label + ".aedt")))
+            desktop.NewProject.assert_called_once()
+            transient._td_set_drives.assert_called_once_with(
+                case, ports, {"S": ("Current", 1.), "P": ("Current", 0.)}, 500e3)
+            case.GetModule.return_value.InsertSetup.assert_called_once_with(
+                "TransientAPhiFormulation", transient._td_setup_args(500e3, 32, 5))
+            case.ValidateDesign.assert_called_once()
+            project.Save.assert_called()
+            case.Analyze.assert_not_called()
+            transient.transient_read_traces.assert_not_called()
+            desktop.CloseProject.assert_not_called()
+            self.assertFalse(list(Path(folder).glob("*.csv")))
+            self.assertIn("Precheck complete", Path(folder, label + "_report_notes.txt").read_text())
+
+    def test_failed_validation_copies_scoped_message_into_case_report_and_exception(self):
+        desktop = Mock()
+        desktop.GetVersion.return_value = "2024.2"
+        desktop.GetProjectList.return_value = []
+        project, case = desktop.NewProject.return_value, Mock()
+        label = "Open01_s64_c8"
+        project.GetName.return_value = label
+        case.ValidateDesign.return_value = 0
+        diagnostic = "Intersection between object 'CORE_BOT' and layout component 'PM_PCB1' is not allowed."
+        desktop.GetMessages.side_effect = [[], [diagnostic]]
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(
+                transient, create=True, build_pad_layout=Mock(return_value=("w.aedb", [("P", "PCB_P")])),
+                _td_build_case=Mock(return_value=(case, {"P": "PCB_P"})), _td_set_drives=Mock(),
+                td_write_comparison=td_write_comparison):
+            with self.assertRaises(RuntimeError) as caught:
+                transient.run_transient_padport_aedt(desktop, folder, {}, ["P"], 500e3, "P", None)
+            self.assertIn(diagnostic, str(caught.exception))
+            self.assertIn(diagnostic, Path(folder, label + "_report_notes.txt").read_text())
+            self.assertEqual([call.args for call in desktop.GetMessages.call_args_list],
+                             [(label, label, 2), (label, "", 2)])
+            case.Analyze.assert_not_called()
+            desktop.CloseProject.assert_not_called()
 
 
 if __name__ == "__main__":

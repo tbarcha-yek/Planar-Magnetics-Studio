@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.18.1  (__version__ below)
+TOOLKIT VERSION v7.18.2  (__version__ below)
+  v7.18.2 The transient pad-port layout includes the ferrite and supports a validation-only run.
   v7.18.1 The transient Maxwell export builds each pad-port test directly in its own project.
   v7.18.0 Maxwell pad ports support transient A-Phi sinusoidal extraction in AEDT 2024 R2.
   v7.17.0 Maxwell AC magnetic export adds differential pad ports for
@@ -976,7 +977,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.18.1"
+__version__ = "7.18.2"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache

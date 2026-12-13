@@ -86,7 +86,7 @@ def _td_build_case(project, path, label, formulation, edb_path, bindings):
     editor.SetModelUnits(["NAME:Units Parameter", "Units:=", "mm", "Rescale:=", False])
     _pad_insert_component(project, editor, edb_path)
     ports = _pad_proxy_names(design, bindings)
-    build_core_and_region(project, design, editor)
+    build_region(project, design, editor)
     # A-Phi defaults to normal flux at the outer boundary. Apply the
     # tangential flux used by the conventional Eddy Current benchmark.
     region_faces = [int(face_id) for face_id in editor.GetFaceIDs("Region")]
@@ -103,8 +103,27 @@ def _td_build_case(project, path, label, formulation, edb_path, bindings):
     return design, ports
 
 
+def _td_validate_case(desktop, project, case, label):
+    try:
+        if int(case.ValidateDesign()) == 1:
+            return
+        reason = u"Maxwell validation failed for %s." % label
+    except Exception as exc:
+        reason = u"Maxwell validation call failed for %s: %s" % (label, exc)
+    # Severity 2 includes both errors and fatal errors. Every project built here
+    # has just one design. Some validation errors appear at project level.
+    for scope in (label, ""):
+        try:
+            messages = [u"%s" % msg for msg in (desktop.GetMessages(project.GetName(), scope, 2) or ())]
+        except Exception:
+            continue
+        if messages:
+            raise RuntimeError(reason + u"\n" + u"\n".join(messages))
+    raise RuntimeError(reason + u" AEDT returned no error text for this project. See Message Manager.")
+
+
 def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency_hz,
-                               primary, secondary, short_peak_A=1., settings=None):
+                               primary, secondary, short_peak_A=1., settings=None, precheck_only=False):
     """Solve each drive in an independent project referencing the same physical winding layout."""
     formulation = _td_formulation(desktop.GetVersion())
     edb_path, bindings = build_pad_layout(desktop, directory, layout_spec)
@@ -139,9 +158,14 @@ def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency
             _td_set_drives(case, ports, drives, frequency_hz)
             case.GetModule("AnalysisSetup").InsertSetup(formulation, _td_setup_args(frequency_hz, steps_per_cycle, cycles))
             project.Save()
-            stage = "validating and solving"
-            if int(case.ValidateDesign()) != 1:
-                raise RuntimeError("Maxwell validation failed for " + label + ". See Message Manager.")
+            stage = "validating the model"
+            _td_validate_case(desktop, project, case, label)
+            notes.append("Maxwell ValidateDesign passed.")
+            if precheck_only:
+                project.Save()
+                notes.append("Precheck complete. Saved the validated project for inspection without solving.")
+                return path
+            stage = "solving the transient case"
             desktop.AddMessage(project.GetName(), label, 0, "Solving " + label)
             case.Analyze("Setup1")
             project.Save()
@@ -159,4 +183,5 @@ def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency
                 out.write(u"\n".join(notes) + u"\n")
 
     return td_write_comparison(directory, names, frequency_hz, primary, secondary,
-                               analyze_case, short_peak_A=short_peak_A, **(settings or {}))
+                               analyze_case, short_peak_A=short_peak_A, precheck_only=precheck_only,
+                               **(settings or {}))

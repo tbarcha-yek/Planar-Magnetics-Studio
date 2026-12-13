@@ -57,18 +57,33 @@ def _pp_layer_handle(layer):
     return layer
 
 
+def _pp_stackup(spec):
+    """Yield actual EDB strata; only winding strata are electrical padstack layers."""
+    embedded = "core_slabs" in spec
+    for item in spec["layers"]:
+        signal = item["signal"]
+        yield item, item["name"], signal, "PM_Pad_Cu" if signal else "PM_Pad_Diel"
+        if embedded and signal:
+            # In an overlapping stackup, laminate fill around a trace cannot be
+            # assumed. Draw the remaining substrate at this copper elevation.
+            yield item, "PM_Substrate_" + item["name"], False, "PM_Pad_Diel"
+    for slab in spec.get("core_slabs", []):
+        yield slab, slab["name"], True, "PM_Pad_Ferrite"
+
+
 def _pp_edb_layers(edb, layout, spec):
     cell, val = edb.Cell, edb.Utility.Value
     layers = cell.LayerCollection()
     _pp_edb_check(layers.SetMode(cell.LayerCollectionMode.Overlapping), "explicit stack elevations")
-    for item in spec["layers"]:
-        signal = item["signal"]
+    embedded = "core_slabs" in spec
+    for item, name, signal, material in _pp_stackup(spec):
         kind = cell.LayerType.SignalLayer if signal else cell.LayerType.DielectricLayer
-        layer = cell.StackupLayer(item["name"], kind, val(item["thickness_mm"] * .001),
-                                  val(item["z_mm"] * .001), "PM_Pad_Cu" if signal else "PM_Pad_Diel")
+        layer = cell.StackupLayer(name, kind, val(item["thickness_mm"] * .001),
+                                  val(item["z_mm"] * .001), material)
         if signal:
-            _pp_edb_check(layer.SetFillMaterial("PM_Pad_Diel"), "dielectric filling")
-        _pp_edb_check(layers.AddStackupLayerAtElevation(layer), "stack layer " + item["name"])
+            fill = "PM_Pad_Vacuum" if embedded else "PM_Pad_Diel"
+            _pp_edb_check(layer.SetFillMaterial(fill), "fill for " + name)
+        _pp_edb_check(layers.AddStackupLayerAtElevation(layer), "stack layer " + name)
         _pp_layer_handle(layer)
     outline_layer = cell.Layer("PM_Outline", cell.LayerType.OutlineLayer)
     _pp_edb_check(layers.AddLayerBottom(outline_layer), "outline layer")
@@ -76,28 +91,43 @@ def _pp_edb_layers(edb, layout, spec):
     _pp_edb_check(layout.SetLayerCollection(layers), "ordered PCB stackup")
     actual = layout.GetLayerCollection()
     signals = []
-    for item in spec["layers"]:
-        layer = _pp_layer_handle(_pp_edb_object(cell.Layer.FindByName(actual, item["name"]), item["name"]))
-        if item["signal"]:
+    for item, name, signal, material in _pp_stackup(spec):
+        layer = _pp_layer_handle(_pp_edb_object(cell.Layer.FindByName(actual, name), name))
+        if material == "PM_Pad_Cu":
             signals.append(layer)
         if abs(float(layer.GetLowerElevation()) - .001 * item["z_mm"]) > 1.e-9:
-            raise RuntimeError("Imported PCB elevation differs for " + item["name"])
+            raise RuntimeError("Imported elevation differs for " + name)
+        if embedded:
+            top = .001 * (item["z_mm"] + item["thickness_mm"])
+            if abs(float(layer.GetUpperElevation()) - top) > 1.e-9 or layer.GetMaterial() != material:
+                raise RuntimeError("Imported thickness or material differs for " + name)
     return signals
 
 
 def _pp_edb_materials(edb, db, spec):
     definition = edb.Definition
     properties = definition.MaterialPropertyId
-    for name, sigma, er in (("PM_Pad_Cu", spec["sigma_S_m"], 1.),
-                            ("PM_Pad_Diel", 0., spec["er"])):
+    materials = [("PM_Pad_Cu", spec["sigma_S_m"], 1., 1.),
+                 ("PM_Pad_Diel", 0., spec["er"], 1.)]
+    if "core_slabs" in spec:
+        mu_r = spec["core_mu_r"]
+        if not spec["core_slabs"] or not (mu_r > 0. and mu_r < float("inf")):
+            raise ValueError("Embedded ferrite requires core geometry and a positive finite permeability.")
+        materials.extend([("PM_Pad_Ferrite", 0., 1., mu_r), ("PM_Pad_Vacuum", 0., 1., 1.)])
+    for name, sigma, er, mu in materials:
         material = _pp_edb_object(definition.MaterialDef.Create(db, name), name)
         for prop, magnitude in ((properties.Conductivity, sigma), (properties.Permittivity, er),
-                                (properties.Permeability, 1.), (properties.DielectricLossTangent, 0.),
+                                (properties.Permeability, mu), (properties.DielectricLossTangent, 0.),
                                 (properties.MagneticLossTangent, 0.)):
             _pp_edb_check(material.SetProperty(prop, edb.Utility.Value(magnitude)), name + " material data")
+            if name == "PM_Pad_Ferrite":
+                ok, stored = material.GetProperty(prop)
+                measured = stored.ToDouble() if hasattr(stored, "ToDouble") else float(stored)
+                if not ok or abs(measured - magnitude) > 1.e-10 * max(1., abs(magnitude)):
+                    raise RuntimeError("EDB ferrite material readback differs for " + str(prop))
 
 
-def _pp_edb_padstack(edb, db, name, layers, diameter_mm, hole_mm=None, plating=None):
+def _pp_edb_padstack(edb, db, name, layers, diameter_mm, hole_mm=None, plating=None, limit_to_pads=False):
     from System import Array
     definition, val = edb.Definition, edb.Utility.Value
     zero = val(0.)
@@ -107,7 +137,9 @@ def _pp_edb_padstack(edb, db, name, layers, diameter_mm, hole_mm=None, plating=N
     if hole_mm is not None:
         hole = Array[val]([val(hole_mm * .001)])
         _pp_edb_check(data.SetHoleParameters(circle, hole, zero, zero, zero), name + " drill")
-        _pp_edb_check(data.SetHoleRange(definition.PadstackHoleRange.Through), name + " hole range")
+        ranges = definition.PadstackHoleRange
+        hole_range = ranges.UpperPadToLowerPad if limit_to_pads else ranges.Through
+        _pp_edb_check(data.SetHoleRange(hole_range), name + " hole range")
         _pp_edb_check(data.SetHolePlatingPercentage(val(plating)), name + " plating")
     size = Array[val]([val(diameter_mm * .001)])
     for layer in layers:
@@ -124,7 +156,7 @@ def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
     val, cell = edb.Utility.Value, edb.Cell
     top, bottom = signals[0], signals[-1]
     barrel_def = _pp_edb_padstack(edb, db, "PM_Through", signals, spec["land_diameter_mm"],
-                                  spec["drill_mm"], spec["plating_percent"])
+                                  spec["drill_mm"], spec["plating_percent"], "core_slabs" in spec)
     contact_def = _pp_edb_padstack(edb, db, "PM_TopContact", [top], spec["contact_diameter_mm"])
     ports = dict(spec["windings"])
     pins = {}
@@ -137,8 +169,12 @@ def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
         for index, (x, y) in enumerate(site["barrels"]):
             point = edb.Geometry.PointData(val(.001 * x), val(.001 * y))
             name = "V%03d_%02d" % (site_no + 1, index + 1)
-            _pp_edb_object(pad_instance.Create(layout, nets[winding], name, barrel_def, point, val(0.),
-                                              top, bottom, None, None), name)
+            barrel = _pp_edb_object(pad_instance.Create(layout, nets[winding], name, barrel_def, point, val(0.),
+                                                       top, bottom, None, None), name)
+            if "core_slabs" in spec:
+                ok, first, last = barrel.GetLayerRange()
+                if not ok or set([first.GetName(), last.GetName()]) != set([top.GetName(), bottom.GetName()]):
+                    raise RuntimeError("Via layer range differs from the original PCB for " + name)
             if kind == "link":
                 continue
             # Place each zero-height feed inside an existing surface annulus. It cannot
@@ -179,6 +215,99 @@ def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
         _pp_edb_check(terms[0].SetImpedance(val(50.)), port_name + " reference impedance")
 
 
+def _pp_drill_discs(edb, sites, diameter_mm):
+    discs = []
+    r = .5 * diameter_mm
+    for site in sites:
+        for x, y in site["barrels"]:
+            east, west = (x + r, y), (x - r, y)
+            discs.append(_pp_edb_contour(edb, [("arc", east, (x, y + r), west),
+                                                ("arc", west, (x, y - r), east)]))
+    return discs
+
+
+def _pp_edb_embedded_solids(edb, layout, spec, support_net):
+    """Create finite magnetic and laminate volumes, each in its physical Z interval."""
+    from System.Collections.Generic import List
+    polygon = edb.Geometry.PolygonData
+    def polygons(items):
+        result = List[polygon]()
+        for item in items:
+            result.Add(item)
+        return result
+
+    def draw(layer, data):
+        return _pp_edb_object(edb.Cell.Primitive.Polygon.Create(layout, layer, support_net, data),
+                              "insulating solid on " + layer)
+
+    # A positive signal layer with insulating material represents a finite
+    # dielectric brick in HFSS 3D Layout. Only its drawn polygons are magnetic.
+    # Preserve each plate/leg/post, including any volume outside the PCB profile.
+    ferrite = []
+    for slab in spec["core_slabs"]:
+        if not slab["contours"] or slab["thickness_mm"] <= 0.:
+            raise ValueError("Empty ferrite slab " + slab["name"])
+        cross_section = polygons([_pp_edb_contour(edb, contour) for contour in slab["contours"]])
+        ferrite.append((slab, cross_section))
+        for boundary in cross_section:
+            primitive = draw(slab["name"], boundary)
+            expected = abs(boundary.Area())
+            measured = abs(primitive.GetPolygonData().Area())
+            if expected <= 0. or abs(measured - expected) > 1.e-9 * expected:
+                raise RuntimeError("EDB ferrite footprint differs for " + slab["name"])
+
+    # Dielectric strata in Overlapping stackup mode must be contiguous.
+    # Specify the laminate cross-section even at foil elevations. Remove the
+    # entire drilled disc in the resin, so plated walls and the air-filled
+    # bores occupy their original volumes. At copper elevations also remove
+    # all lands and foil. No overlap requires a magnetic-material priority.
+    outer = polygons([_pp_edb_contour(edb, spec["outline"])])
+    routs = [_pp_edb_contour(edb, ct) for ct in spec["cutouts"]]
+    barrels = _pp_drill_discs(edb, spec["sites"], spec["drill_mm"])
+    lands = barrels if spec["land_diameter_mm"] == spec["drill_mm"] else _pp_drill_discs(
+        edb, spec["sites"], spec["land_diameter_mm"])
+    foils = {}
+    for foil in spec["foils"]:
+        foils.setdefault(foil["layer"], []).append(_pp_edb_contour(edb, foil["contour"]))
+    def remaining(removals):
+        removed = polygon.Unite(polygons(removals))
+        pieces = list(polygon.Subtract(outer, removed))
+        if not pieces or any(piece.IsNull() or abs(piece.Area()) <= 0. for piece in pieces):
+            raise RuntimeError("EDB could not construct the routed laminate.")
+        return pieces
+
+    between = remaining(routs + barrels)
+    bore_mm = spec["drill_mm"] * (1. - spec["plating_percent"] / 100.)
+    bores = polygons(_pp_drill_discs(edb, spec["sites"], bore_mm)) if bore_mm > 0. else None
+    for item in spec["layers"]:
+        name = item["name"]
+        if item["signal"]:
+            copper = lands + foils.get(name, [])
+            pieces = remaining(routs + copper)
+            name = "PM_Substrate_" + name
+        else:
+            copper = barrels
+            pieces = between
+        # A genuine collision must still stop the export. Check at the actual
+        # elevations so a yoke over the winding or a touching face is permitted.
+        footprint = polygon.Unite(polygons(pieces + copper))
+        for slab, core_section in ferrite:
+            z1 = max(item["z_mm"], slab["z_mm"])
+            z2 = min(item["z_mm"] + item["thickness_mm"], slab["z_mm"] + slab["thickness_mm"])
+            if z2 - z1 <= 1.e-9:
+                continue
+            overlap = polygon.Intersect(core_section, footprint)
+            if len(list(overlap)) and bores is not None:
+                overlap = polygon.Subtract(overlap, bores)
+            area_mm2 = 1.e6 * sum(abs(part.Area()) for part in overlap)
+            if area_mm2 > 1.e-8:
+                raise RuntimeError("Physical ferrite intersection: %s overlaps PCB layer %s "
+                                   "by %.6g mm2 at z=%.6g..%.6g mm" %
+                                   (slab["name"], item["name"], area_mm2, z1, z2))
+        for piece in pieces:
+            draw(name, piece)
+
+
 def build_pad_layout(desktop, directory, spec):
     """Return an on-disk single-cell EDB and the positive circuit port of each winding."""
     import clr
@@ -212,8 +341,16 @@ def build_pad_layout(desktop, directory, spec):
         outline = _pp_edb_object(edb.Cell.Primitive.Polygon.Create(layout, "PM_Outline", outline_net, profile),
                                  "routed board outline")
         extent = cell.GetHFSSExtentInfo()
-        extent.DielectricExtentType = edb.Utility.HFSSExtentInfoType.Polygon
-        extent.DielectricBasePolygon = outline
+        if "core_slabs" in spec:
+            # Build all physical solids before computing a bounding extent.
+            # The magnetic yokes may cover the routed apertures or extend
+            # past the board edge. A PCB-only aperture is not their boundary.
+            _pp_edb_embedded_solids(edb, layout, spec, outline_net)
+            extent.DielectricExtentType = edb.Utility.HFSSExtentInfoType.BoundingBox
+            extent.HonorUserDielectric = True
+        else:
+            extent.DielectricExtentType = edb.Utility.HFSSExtentInfoType.Polygon
+            extent.DielectricBasePolygon = outline
         extent.DielectricExtentSize = Tuple[Double, Boolean](0., False)
         _pp_edb_check(cell.SetHFSSExtentInfo(extent), "PCB dielectric extent")
         for foil in spec["foils"]:

@@ -22,6 +22,13 @@ def _core_commands(core, stack, gap_mm, t_adh_um, pcb_bottom_clearance_mm, mu_r)
     return "def build_core_and_region(oProject, oDesign, oEditor):\n" + indent("\n".join(lines), "    ")
 
 
+def _region_commands():
+    # The transient layout contains the complete magnetic device.
+    lines = []
+    pm._write_maxwell_region(lines.append)
+    return "def build_region(oProject, oDesign, oEditor):\n" + indent("\n".join(lines), "    ")
+
+
 def _comparison_mu(mat, grade, frequency, freq_dep_material):
     # The reference frequency is fixed for every excitation. Use the same
     # real permeability as the jumper export; exclude ferrite dissipation from Rac.
@@ -77,13 +84,20 @@ def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, g
                       secondary=secondary, short_peak_A=float(I_primary_A),
                       layout=geometry)
     if transient:
+        from planar_magnetics_pad_core import core_slabs
+        geometry["core_mu_r"] = mu_r
+        geometry["core_slabs"] = core_slabs(core, stack, gap_mm, t_adh_um, pcb_bottom_clearance_mm)
+        model_commands = _region_commands()
         requirements = ("# Transient A-Phi. AEDT Tools > Run Script, 2024 R2 or newer.\n"
                         "# Requires Maxwell 3D and HFSS 3D Layout. Start with an empty session or an open project.\n")
-        controls = ("# Samples per period, initial and maximum settling periods, relative repeat tolerance,\n"
+        controls = ("# Set True to build and validate just the first case without starting a field solve.\n"
+                    "PRECHECK_ONLY = False\n"
+                    "# Samples per period, initial and maximum settling periods, relative repeat tolerance,\n"
                     "# and a second solve at half the timestep to check numerical convergence.\n"
                     "TRANSIENT_SETTINGS = dict(steps_per_cycle=64, cycles=8, max_cycles=32, "
                     "repeat_tolerance=0.005, refine=True)\n")
     else:
+        model_commands = _core_commands(core, stack, gap_mm, t_adh_um, pcb_bottom_clearance_mm, mu_r)
         requirements = ("# AEDT Tools > Run Script. Requires Maxwell 3D and HFSS 3D Layout, 2025 R2 or newer.\n"
                         "# The AC Magnetic A-Phi layout feature is beta in 2025 R2.\n")
         controls = ""
@@ -99,7 +113,7 @@ def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, g
               'import json\nPAD_MODEL = json.loads(' +
               repr(json.dumps(parameters, sort_keys=True, allow_nan=False, separators=(",", ":"))) + ')\n')
     folder = Path(__file__).resolve().parent
-    parts = [header, _core_commands(core, stack, gap_mm, t_adh_um, pcb_bottom_clearance_mm, mu_r),
+    parts = [header, model_commands,
              (folder / "planar_magnetics_pad_layout_aedt.py").read_text(encoding="utf-8")]
     if transient:
         # Both releases import the same EDB and expose its ports as Maxwell properties.
@@ -132,11 +146,15 @@ def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, g
 
 def _native_main(transient):
     solver = "run_transient_padport_aedt" if transient else "run_padport_aedt"
-    extra_arg = ", settings=TRANSIENT_SETTINGS" if transient else ""
+    extra_arg = ", settings=TRANSIENT_SETTINGS, precheck_only=PRECHECK_ONLY" if transient else ""
     settings = ('    model["formulation"] = "Transient A-Phi"\n'
+                '    model["core_representation"] = "insulating ferrite polygons in the winding layout"\n'
+                '    model["precheck_only"] = PRECHECK_ONLY\n'
                 '    model["transient_settings"] = dict(TRANSIENT_SETTINGS)\n' if transient else "")
     return (_NATIVE_MAIN.replace("@SOLVER@", solver).replace("@EXTRA_ARG@", extra_arg)
             .replace("@MODEL_SETTINGS@", settings)
+            .replace("@COMPLETE@", '("Pad-port validation complete: " if PRECHECK_ONLY else "Pad-port comparison complete: ")'
+                     if transient else '"Pad-port comparison complete: "')
             .replace("@PREFIX@", "PM_TransientPadPort_" if transient else "PM_PadPort_"))
 
 
@@ -173,7 +191,7 @@ def run_padport_comparison(desktop):
             stream.write(u"%s" % traceback.format_exc())
         desktop.AddMessage("", "", 2, "Pad-port comparison stopped. See run_error.txt in " + directory)
         raise
-    desktop.AddMessage("", "", 0, "Pad-port comparison complete: " + directory)
+    desktop.AddMessage("", "", 0, @COMPLETE@ + directory)
     return directory
 
 
