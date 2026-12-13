@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.18.4  (__version__ below)
+TOOLKIT VERSION v7.18.5  (__version__ below)
+  v7.18.5 Scope Maxwell messages to the newly saved case before importing its geometry.
   v7.18.4 The transient pad-port model embeds the foils in one routed laminate and checks the first mesh.
   v7.18.3 The pad-port exporter verifies scalar ferrite properties with AEDT's IronPython binding.
   v7.18.2 The transient pad-port layout includes the ferrite and supports a validation-only run.
@@ -979,7 +980,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.18.4"
+__version__ = "7.18.5"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache

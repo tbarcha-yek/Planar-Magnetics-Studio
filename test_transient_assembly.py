@@ -171,18 +171,72 @@ class TransientAssemblyTests(unittest.TestCase):
             notes = Path(folder, "Open01_s64_c8_report_notes.txt").read_text()
             self.assertIn("layout import failed", notes)
 
+    def test_message_baseline_uses_saved_project_and_precedes_layout_import(self):
+        case_name = "Open01_s64_c8"
+        warning = "[warning] ExampleVia has an ambiguous net assignment."
+        for existing, suffix, warn_on_import in (([], "", False), ([case_name], "_2", False),
+                                                  ([case_name, case_name + "_2"], "_3", True)):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as folder:
+                desktop = Mock()
+                desktop.GetProjectList.return_value = existing
+                desktop.GetVersion.return_value = "2024.2"
+                project = desktop.NewProject.return_value
+                case = project.SetActiveDesign.return_value
+                case.GetSolutionType.return_value = "TransientAPhiFormulation"
+                case.ValidateDesign.return_value = 1
+                case.GenerateMesh.return_value = 0
+                saved = {}
+                messages = []
+                expected_name = case_name + suffix
+
+                def save_as(path, overwrite):
+                    self.assertEqual(Path(path).stem, expected_name)
+                    saved["name"] = Path(path).stem
+                    project.GetName.return_value = saved["name"]
+
+                def get_messages(name, design, severity):
+                    self.assertIn("name", saved, "queried a future project")
+                    self.assertEqual((name, design), (saved["name"], ""))
+                    return list(messages) if severity == 1 else []
+
+                def import_geometry(*args):
+                    self.assertEqual(desktop.GetMessages.call_count, 2)
+                    if warn_on_import:
+                        messages.append(warning)
+                    return {"P": "PCB_P"}
+
+                project.SaveAs.side_effect = save_as
+                desktop.GetMessages.side_effect = get_messages
+                with patch.multiple(transient, create=True, td_write_comparison=td_write_comparison,
+                                    build_pad_layout=Mock(return_value=("w.aedb", [("P", "PCB_P")])),
+                                    _td_build_geometry=import_geometry, _td_set_drives=Mock()):
+                    if warn_on_import:
+                        with self.assertRaisesRegex(RuntimeError, "ambiguous net assignment"):
+                            transient.run_transient_padport_aedt(desktop, folder, {}, ["P"], 500e3,
+                                                                 "P", None, precheck_only=True)
+                        case.GenerateMesh.assert_not_called()
+                    else:
+                        result = transient.run_transient_padport_aedt(desktop, folder, {}, ["P"], 500e3,
+                                                                     "P", None, precheck_only=True)
+                        self.assertEqual(Path(result), Path(folder, "cases", case_name, expected_name + ".aedt"))
+                        case.GenerateMesh.assert_called_once_with(["Setup1"])
+                project.SetActiveDesign.assert_called_once_with(case_name)
+                desktop.CloseProject.assert_not_called()
+
     def test_precheck_validates_first_configured_case_and_leaves_it_for_inspection(self):
         desktop = Mock()
         desktop.GetMessages.return_value = []
         desktop.GetVersion.return_value = "2024.2"
         desktop.GetProjectList.return_value = []
-        project, case = desktop.NewProject.return_value, Mock()
+        project = desktop.NewProject.return_value
+        case = project.SetActiveDesign.return_value
+        case.GetSolutionType.return_value = "TransientAPhiFormulation"
         case.ValidateDesign.return_value = 1
         case.GenerateMesh.return_value = 0
         ports = {"S": "PCB_S", "P": "PCB_P"}
         with tempfile.TemporaryDirectory() as folder, patch.multiple(
                 transient, create=True, build_pad_layout=Mock(return_value=("w.aedb", list(ports.items()))),
-                _td_build_case=Mock(return_value=(case, ports)), _td_set_drives=Mock(),
+                _td_build_geometry=Mock(return_value=ports), _td_set_drives=Mock(),
                 transient_read_traces=Mock(), td_write_comparison=td_write_comparison):
             path = transient.run_transient_padport_aedt(
                 desktop, folder, {}, ["S", "P"], 500e3, "P", "S", precheck_only=True,
@@ -213,11 +267,13 @@ class TransientAssemblyTests(unittest.TestCase):
                 (False, 0, None, "solve error"), (False, 0, None, "solve warning"),
                 (False, 0, 3, "solve status"), (False, 0, None, "solve exception")):
             with self.subTest(precheck=precheck, status=mesh_status, blocking=blocking):
-                desktop, case = Mock(), Mock()
+                desktop = Mock()
                 label = "Open01_s64_c8"
                 desktop.GetVersion.return_value = "2024.2"
                 desktop.GetProjectList.return_value = []
                 project = desktop.NewProject.return_value
+                case = project.SetActiveDesign.return_value
+                case.GetSolutionType.return_value = "TransientAPhiFormulation"
                 project.GetName.return_value = label
                 case.ValidateDesign.return_value = 1
                 # Retained messages from an earlier, now-closed project named
@@ -245,7 +301,7 @@ class TransientAssemblyTests(unittest.TestCase):
                 case.Analyze.side_effect = solve
                 with tempfile.TemporaryDirectory() as folder, patch.multiple(
                         transient, create=True, build_pad_layout=Mock(return_value=("w.aedb", [("P", "PCB_P")])),
-                        _td_build_case=Mock(return_value=(case, {"P": "PCB_P"})), _td_set_drives=Mock(),
+                        _td_build_geometry=Mock(return_value={"P": "PCB_P"}), _td_set_drives=Mock(),
                         transient_read_traces=Mock(), td_write_comparison=td_write_comparison):
                     with self.assertRaises(RuntimeError) as caught:
                         transient.run_transient_padport_aedt(desktop, folder, {}, ["P"], 500e3, "P", None,
@@ -269,7 +325,9 @@ class TransientAssemblyTests(unittest.TestCase):
         desktop.GetMessages.return_value = []
         desktop.GetVersion.return_value = "2024.2"
         desktop.GetProjectList.return_value = []
-        project, case = desktop.NewProject.return_value, Mock()
+        project = desktop.NewProject.return_value
+        case = project.SetActiveDesign.return_value
+        case.GetSolutionType.return_value = "TransientAPhiFormulation"
         label = "Open01_s64_c8"
         project.GetName.return_value = label
         case.ValidateDesign.return_value = 0
@@ -277,7 +335,7 @@ class TransientAssemblyTests(unittest.TestCase):
         desktop.GetMessages.side_effect = [[], [], [diagnostic], [diagnostic]]
         with tempfile.TemporaryDirectory() as folder, patch.multiple(
                 transient, create=True, build_pad_layout=Mock(return_value=("w.aedb", [("P", "PCB_P")])),
-                _td_build_case=Mock(return_value=(case, {"P": "PCB_P"})), _td_set_drives=Mock(),
+                _td_build_geometry=Mock(return_value={"P": "PCB_P"}), _td_set_drives=Mock(),
                 td_write_comparison=td_write_comparison):
             with self.assertRaises(RuntimeError) as caught:
                 transient.run_transient_padport_aedt(desktop, folder, {}, ["P"], 500e3, "P", None)

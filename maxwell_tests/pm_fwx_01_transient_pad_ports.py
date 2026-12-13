@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Planar Magnetics Studio 7.18.4 | jumper-free pad-port comparison
+# Planar Magnetics Studio 7.18.5 | jumper-free pad-port comparison
 # Transient A-Phi. AEDT Tools > Run Script, 2024 R2 or newer.
 # Requires Maxwell 3D and HFSS 3D Layout. Start with an empty session or an open project.
 # Set True to validate and generate the first case's initial mesh without taking time steps.
@@ -1208,14 +1208,8 @@ def _td_setup_args(frequency_hz, steps_per_cycle, cycles):
             "N Steps:=", "1", "Steps From:=", "%.16gs" % start, "Steps To:=", "%.16gs" % stop]
 
 
-def _td_build_case(project, path, label, formulation, edb_path, bindings):
-    """Build on a newly inserted design so imported layout ports stay native to this project."""
-    project.InsertDesign("Maxwell 3D", label, formulation, "")
-    design = project.SetActiveDesign(label)
-    actual = str(design.GetSolutionType())
-    if re.sub("[^a-z]", "", actual.lower()) not in ("transientaphi", "transientaphiformulation"):
-        raise RuntimeError("Expected Maxwell Transient A-Phi, found " + actual)
-    project.SaveAs(path, False)
+def _td_build_geometry(project, design, edb_path, bindings):
+    """Import the winding layout and configure the case boundary and mesh."""
     editor = design.SetActiveEditor("3D Modeler")
     editor.SetModelUnits(["NAME:Units Parameter", "Units:=", "mm", "Rescale:=", False])
     _pad_insert_component(project, editor, edb_path)
@@ -1234,7 +1228,7 @@ def _td_build_case(project, path, label, formulation, edb_path, bindings):
         ["NAME:GlobalCurvilinear", "Apply:=", False],
         ["NAME:GlobalModelRes", "UseAutoLength:=", True],
         "MeshMethod:=", "AnsoftClassic", "AllowPhiForLayeredGeometry:=", True])
-    return design, ports
+    return ports
 
 
 def _td_case_messages(desktop, project_name):
@@ -1323,19 +1317,26 @@ def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency
                  "Simulated periods: %d" % cycles,
                  "Outer boundary: Flux Tangential on the six exterior vacuum Region faces.",
                  "Volume fields are saved at each time step in the final three periods."]
-        stage = "building case geometry"
+        stage = "creating and saving the case project"
         try:
-            # The case is about to be saved with this project name. Snapshot its
-            # messages before importing the board to cover preprocessing warnings.
-            before = _td_case_messages(desktop, stem)
             project = desktop.NewProject()
-            case, ports = _td_build_case(project, path, label, formulation, edb_path, bindings)
+            project.InsertDesign("Maxwell 3D", label, formulation, "")
+            case = project.SetActiveDesign(label)
+            actual = str(case.GetSolutionType())
+            if re.sub("[^a-z]", "", actual.lower()) not in ("transientaphi", "transientaphiformulation"):
+                raise RuntimeError("Expected Maxwell Transient A-Phi, found " + actual)
+            project.SaveAs(path, False)
+            # AEDT accepts only an open project name. Snapshot its messages after
+            # SaveAs establishes that name and before layout import can emit warnings.
+            project_name = project.GetName()
+            before = _td_case_messages(desktop, project_name)
+            stage = "building case geometry"
+            ports = _td_build_geometry(project, case, edb_path, bindings)
             stage = "assigning pad excitations and transient setup"
             _td_set_drives(case, ports, drives, frequency_hz)
             case.GetModule("AnalysisSetup").InsertSetup(formulation, _td_setup_args(frequency_hz, steps_per_cycle, cycles))
             project.Save()
             stage = "validating the model"
-            project_name = project.GetName()
             before = _td_run_step(desktop, project_name, label, "ValidateDesign", case.ValidateDesign, before, notes)
             notes.append("Maxwell ValidateDesign passed.")
             stage = "generating the initial mesh"
