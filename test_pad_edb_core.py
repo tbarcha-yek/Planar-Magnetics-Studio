@@ -80,6 +80,44 @@ def build(spec):
 
 
 class EmbeddedCoreTests(unittest.TestCase):
+    def test_ferrite_uses_explicit_double_readback_and_rejects_failed_verification(self):
+        class DoubleBox:
+            Value = None
+
+        properties = ["Conductivity", "Permittivity", "Permeability",
+                      "DielectricLossTangent", "MagneticLossTangent"]
+        ids = SimpleNamespace(**{p: p for p in properties})
+        clr = SimpleNamespace(StrongBox={float: DoubleBox})
+        spec = dict(sigma_S_m=4.4e7, er=4., core_slabs=[{}], core_mu_r=2300.)
+        scenarios = [(True, 2300., None), (False, 2300., "could not read"),
+                     (True, 1., "expected 2300"), (True, float("nan"), "expected 2300")]
+        for success, permeability, error in scenarios:
+            with self.subTest(success=success, permeability=permeability):
+                reads = []
+
+                def create(db, name):
+                    values = {}
+                    def set_property(prop, value):
+                        values[prop] = value
+                        return True
+                    def get_property(prop, box):
+                        self.assertEqual(name, "PM_Pad_Ferrite")
+                        self.assertIsInstance(box, DoubleBox)
+                        reads.append(prop)
+                        box.Value = permeability if prop == "Permeability" else values[prop]
+                        return success if prop == "Permeability" else True
+                    return SimpleNamespace(SetProperty=set_property, GetProperty=get_property)
+
+                definition = SimpleNamespace(MaterialPropertyId=ids, MaterialDef=SimpleNamespace(Create=create))
+                edb = SimpleNamespace(Definition=definition, Utility=SimpleNamespace(Value=float))
+                with patch.dict(sys.modules, {"clr": clr}):
+                    if error:
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            runtime._pp_edb_materials(edb, None, spec)
+                    else:
+                        runtime._pp_edb_materials(edb, None, spec)
+                        self.assertEqual(reads, properties)
+
     def test_real_aperture_and_copper_volumes(self):
         result = build(sample())
         self.assertEqual(result["CorePole"], {3})

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Planar Magnetics Studio 7.18.2 | jumper-free pad-port comparison
+# Planar Magnetics Studio 7.18.3 | jumper-free pad-port comparison
 # Transient A-Phi. AEDT Tools > Run Script, 2024 R2 or newer.
 # Requires Maxwell 3D and HFSS 3D Layout. Start with an empty session or an open project.
 # Set True to build and validate just the first case without starting a field solve.
@@ -126,6 +126,7 @@ def _pp_edb_layers(edb, layout, spec):
 
 
 def _pp_edb_materials(edb, db, spec):
+    import clr
     definition = edb.Definition
     properties = definition.MaterialPropertyId
     materials = [("PM_Pad_Cu", spec["sigma_S_m"], 1., 1.),
@@ -142,10 +143,14 @@ def _pp_edb_materials(edb, db, spec):
                                 (properties.MagneticLossTangent, 0.)):
             _pp_edb_check(material.SetProperty(prop, edb.Utility.Value(magnitude)), name + " material data")
             if name == "PM_Pad_Ferrite":
-                ok, stored = material.GetProperty(prop)
-                measured = stored.ToDouble() if hasattr(stored, "ToDouble") else float(stored)
-                if not ok or abs(measured - magnitude) > 1.e-10 * max(1., abs(magnitude)):
-                    raise RuntimeError("EDB ferrite material readback differs for " + str(prop))
+                # IronPython needs the out-double argument to distinguish EDB's overloads.
+                stored = clr.StrongBox[float]()
+                if not material.GetProperty(prop, stored):
+                    raise RuntimeError("EDB could not read ferrite property " + str(prop))
+                measured = stored.Value
+                if math.isnan(measured) or abs(measured - magnitude) > 1.e-10 * max(1., abs(magnitude)):
+                    raise RuntimeError("EDB ferrite %s: expected %.12g, read %.12g" %
+                                       (prop, magnitude, measured))
 
 
 def _pp_edb_padstack(edb, db, name, layers, diameter_mm, hole_mm=None, plating=None, limit_to_pads=False):

@@ -1,4 +1,4 @@
-# Planar Magnetics Studio 7.18.2
+# Planar Magnetics Studio 7.18.3
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
