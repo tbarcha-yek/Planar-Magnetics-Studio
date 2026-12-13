@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Planar Magnetics Studio 7.18.3 | jumper-free pad-port comparison
+# Planar Magnetics Studio 7.18.4 | jumper-free pad-port comparison
 # AEDT Tools > Run Script. Requires Maxwell 3D and HFSS 3D Layout, 2025 R2 or newer.
 # The AC Magnetic A-Phi layout feature is beta in 2025 R2.
 # Each run creates a new project and output folder. Copper is the only dissipative material.
@@ -117,11 +117,13 @@ def _pp_stackup(spec):
     embedded = "core_slabs" in spec
     for item in spec["layers"]:
         signal = item["signal"]
-        yield item, item["name"], signal, "PM_Pad_Cu" if signal else "PM_Pad_Diel"
-        if embedded and signal:
-            # In an overlapping stackup, laminate fill around a trace cannot be
-            # assumed. Draw the remaining substrate at this copper elevation.
-            yield item, "PM_Substrate_" + item["name"], False, "PM_Pad_Diel"
+        if signal or not embedded:
+            yield item, item["name"], signal, "PM_Pad_Cu" if signal else "PM_Pad_Diel"
+    if embedded:
+        # The stack uses one laminate material throughout, including blank copper levels.
+        bottom = min(item["z_mm"] for item in spec["layers"])
+        top = max(item["z_mm"] + item["thickness_mm"] for item in spec["layers"])
+        yield dict(z_mm=bottom, thickness_mm=top - bottom), "PM_Laminate", False, "PM_Pad_Diel"
     for slab in spec.get("core_slabs", []):
         yield slab, slab["name"], True, "PM_Pad_Ferrite"
 
@@ -296,9 +298,12 @@ def _pp_edb_embedded_solids(edb, layout, spec, support_net):
             result.Add(item)
         return result
 
+    insulators = []
     def draw(layer, data):
-        return _pp_edb_object(edb.Cell.Primitive.Polygon.Create(layout, layer, support_net, data),
-                              "insulating solid on " + layer)
+        shape = _pp_edb_object(edb.Cell.Primitive.Polygon.Create(layout, layer, support_net, data),
+                               "insulating solid on " + layer)
+        insulators.append(shape)
+        return shape
 
     # A positive signal layer with insulating material represents a finite
     # dielectric brick in HFSS 3D Layout. Only its drawn polygons are magnetic.
@@ -316,56 +321,85 @@ def _pp_edb_embedded_solids(edb, layout, spec, support_net):
             if expected <= 0. or abs(measured - expected) > 1.e-9 * expected:
                 raise RuntimeError("EDB ferrite footprint differs for " + slab["name"])
 
-    # Dielectric strata in Overlapping stackup mode must be contiguous.
-    # Specify the laminate cross-section even at foil elevations. Remove the
-    # entire drilled disc in the resin, so plated walls and the air-filled
-    # bores occupy their original volumes. At copper elevations also remove
-    # all lands and foil. No overlap requires a magnetic-material priority.
+    # Embed the PCB signal layers in one finite dielectric. In the layout
+    # mesher copper takes precedence by conductivity. The inner foil edge is
+    # therefore defined only by the foil, without a second cut on the resin.
     outer = polygons([_pp_edb_contour(edb, spec["outline"])])
     routs = [_pp_edb_contour(edb, ct) for ct in spec["cutouts"]]
+    bore_mm = spec["drill_mm"] * (1. - spec["plating_percent"] / 100.)
+    bores = _pp_drill_discs(edb, spec["sites"], bore_mm) if bore_mm > 0. else []
+    apertures = polygon.Unite(polygons(routs + bores))
+    board = list(polygon.Subtract(outer, apertures))
+    if not board or any(piece.IsNull() or abs(piece.Area()) <= 0. for piece in board):
+        raise RuntimeError("EDB could not construct the routed laminate.")
+    for piece in board:
+        draw("PM_Laminate", piece)
+
+    # Compare ferrite with all occupied material, including copper that could
+    # project into a routed aperture. Z intervals distinguish pads/foils from
+    # via walls and permit yokes over the PCB. A finished via bore is empty.
     barrels = _pp_drill_discs(edb, spec["sites"], spec["drill_mm"])
     lands = barrels if spec["land_diameter_mm"] == spec["drill_mm"] else _pp_drill_discs(
         edb, spec["sites"], spec["land_diameter_mm"])
     foils = {}
     for foil in spec["foils"]:
         foils.setdefault(foil["layer"], []).append(_pp_edb_contour(edb, foil["contour"]))
-    def remaining(removals):
-        removed = polygon.Unite(polygons(removals))
-        pieces = list(polygon.Subtract(outer, removed))
-        if not pieces or any(piece.IsNull() or abs(piece.Area()) <= 0. for piece in pieces):
-            raise RuntimeError("EDB could not construct the routed laminate.")
-        return pieces
-
-    between = remaining(routs + barrels)
-    bore_mm = spec["drill_mm"] * (1. - spec["plating_percent"] / 100.)
-    bores = polygons(_pp_drill_discs(edb, spec["sites"], bore_mm)) if bore_mm > 0. else None
+    bore_polygons = polygons(bores)
     for item in spec["layers"]:
         name = item["name"]
-        if item["signal"]:
-            copper = lands + foils.get(name, [])
-            pieces = remaining(routs + copper)
-            name = "PM_Substrate_" + name
-        else:
-            copper = barrels
-            pieces = between
-        # A genuine collision must still stop the export. Check at the actual
-        # elevations so a yoke over the winding or a touching face is permitted.
-        footprint = polygon.Unite(polygons(pieces + copper))
+        copper = lands + foils.get(name, []) if item["signal"] else barrels
+        footprint = polygon.Unite(polygons(board + copper))
         for slab, core_section in ferrite:
             z1 = max(item["z_mm"], slab["z_mm"])
             z2 = min(item["z_mm"] + item["thickness_mm"], slab["z_mm"] + slab["thickness_mm"])
             if z2 - z1 <= 1.e-9:
                 continue
             overlap = polygon.Intersect(core_section, footprint)
-            if len(list(overlap)) and bores is not None:
-                overlap = polygon.Subtract(overlap, bores)
+            if bores and len(list(overlap)):
+                overlap = polygon.Subtract(overlap, bore_polygons)
             area_mm2 = 1.e6 * sum(abs(part.Area()) for part in overlap)
             if area_mm2 > 1.e-8:
                 raise RuntimeError("Physical ferrite intersection: %s overlaps PCB layer %s "
                                    "by %.6g mm2 at z=%.6g..%.6g mm" %
-                                   (slab["name"], item["name"], area_mm2, z1, z2))
-        for piece in pieces:
-            draw(name, piece)
+                                   (slab["name"], name, area_mm2, z1, z2))
+
+    return insulators
+
+
+def _pp_insulator_net_assignment(edb, layout, isolated, shapes):
+    """Detach only these insulating shapes if this EDB build supports a verified no-net binding."""
+    # The new layout contains only nonempty, explicitly named nets.
+    candidates = [None]
+    try:
+        missing = edb.Cell.Net.FindByName(layout, "")
+        if missing is not None and missing.IsNull():
+            candidates.insert(0, missing)
+    except Exception:
+        pass
+
+    for candidate in candidates:
+        try:
+            for shape in shapes:
+                _pp_edb_check(shape.SetNet(candidate), "netless insulating polygon")
+                net = shape.GetNet()
+                if net is not None and not net.IsNull():
+                    raise RuntimeError("EDB retained a net on an insulating polygon.")
+            return "Insulating polygons have no electrical net (verified on %d shapes)." % len(shapes)
+        except Exception:
+            # Restore the whole attempted group before another binding or the named fallback.
+            # Any failure to restore/read back the known isolated net must stop the export.
+            for shape in shapes:
+                try:
+                    net = shape.GetNet()
+                except Exception:
+                    net = None  # Binding state is unknown. Explicitly restore and read it back.
+                if net is not None and not net.IsNull() and net.GetName() == isolated.GetName():
+                    continue
+                _pp_edb_check(shape.SetNet(isolated), "restoring the insulating net")
+                net = shape.GetNet()
+                if net is None or net.IsNull() or net.GetName() != isolated.GetName():
+                    raise RuntimeError("Could not restore the isolated net on an insulating polygon.")
+    return "EDB retained the isolated net %s for the insulating geometry." % isolated.GetName()
 
 
 def build_pad_layout(desktop, directory, spec):
@@ -405,7 +439,10 @@ def build_pad_layout(desktop, directory, spec):
             # Build all physical solids before computing a bounding extent.
             # The magnetic yokes may cover the routed apertures or extend
             # past the board edge. A PCB-only aperture is not their boundary.
-            _pp_edb_embedded_solids(edb, layout, spec, outline_net)
+            insulators = _pp_edb_embedded_solids(edb, layout, spec, outline_net)
+            binding = _pp_insulator_net_assignment(edb, layout, outline_net, [outline] + insulators)
+            with open(os.path.join(directory, "geometry_notes.txt"), "w") as notes:
+                notes.write(binding + "\n")
             extent.DielectricExtentType = edb.Utility.HFSSExtentInfoType.BoundingBox
             extent.HonorUserDielectric = True
         else:

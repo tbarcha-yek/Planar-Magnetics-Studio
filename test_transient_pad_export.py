@@ -68,7 +68,7 @@ class TransientExportTests(unittest.TestCase):
             self.assertIs(native.call_args.kwargs["precheck_only"], True)
             self.assertEqual(native.call_args.args[2], args[2])
             self.assertTrue(json.loads((checked / "run_inputs.json").read_text())["precheck_only"])
-            self.assertIn("validation complete", desktop.AddMessage.call_args.args[-1])
+            self.assertIn("mesh precheck complete", desktop.AddMessage.call_args.args[-1])
 
 
 if __name__ == "__main__":

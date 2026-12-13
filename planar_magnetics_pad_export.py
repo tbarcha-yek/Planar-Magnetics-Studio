@@ -84,13 +84,15 @@ def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, g
                       secondary=secondary, short_peak_A=float(I_primary_A),
                       layout=geometry)
     if transient:
+        from planar_magnetics_pad_arcs import align_winding_arcs
         from planar_magnetics_pad_core import core_slabs
+        geometry["foils"] = align_winding_arcs(geometry, (d.r_in_win, d.r_out_win))
         geometry["core_mu_r"] = mu_r
         geometry["core_slabs"] = core_slabs(core, stack, gap_mm, t_adh_um, pcb_bottom_clearance_mm)
         model_commands = _region_commands()
         requirements = ("# Transient A-Phi. AEDT Tools > Run Script, 2024 R2 or newer.\n"
                         "# Requires Maxwell 3D and HFSS 3D Layout. Start with an empty session or an open project.\n")
-        controls = ("# Set True to build and validate just the first case without starting a field solve.\n"
+        controls = ("# Set True to validate and generate the first case's initial mesh without taking time steps.\n"
                     "PRECHECK_ONLY = False\n"
                     "# Samples per period, initial and maximum settling periods, relative repeat tolerance,\n"
                     "# and a second solve at half the timestep to check numerical convergence.\n"
@@ -153,7 +155,7 @@ def _native_main(transient):
                 '    model["transient_settings"] = dict(TRANSIENT_SETTINGS)\n' if transient else "")
     return (_NATIVE_MAIN.replace("@SOLVER@", solver).replace("@EXTRA_ARG@", extra_arg)
             .replace("@MODEL_SETTINGS@", settings)
-            .replace("@COMPLETE@", '("Pad-port validation complete: " if PRECHECK_ONLY else "Pad-port comparison complete: ")'
+            .replace("@COMPLETE@", '("Pad-port mesh precheck complete: " if PRECHECK_ONLY else "Pad-port comparison complete: ")'
                      if transient else '"Pad-port comparison complete: "')
             .replace("@PREFIX@", "PM_TransientPadPort_" if transient else "PM_PadPort_"))
 

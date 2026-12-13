@@ -75,6 +75,7 @@ class TransientAssemblyTests(unittest.TestCase):
             ("DirectShort_s128_c16", {"P": ("Current", .125), "S": ("Voltage", 0.)}, 128, 16),
         ]
         desktop = Mock()
+        desktop.GetMessages.return_value = []
         desktop.GetVersion.return_value = "2024.2.0"
         desktop.GetProjectList.return_value = []
         projects = []
@@ -88,6 +89,8 @@ class TransientAssemblyTests(unittest.TestCase):
             case = project.SetActiveDesign.return_value
             case.GetSolutionType.return_value = "TransientAPhiFormulation"
             case.ValidateDesign.return_value = 1
+            case.GenerateMesh.return_value = 0
+            case.Analyze.return_value = None
             case.SetActiveEditor.return_value.GetFaceIDs.return_value = list(range(41,47))
             project.GetName.return_value = label
             projects.append(project)
@@ -132,6 +135,7 @@ class TransientAssemblyTests(unittest.TestCase):
                     module.InitialMeshSettings.assert_called_once()
                     module.AssignFluxTangential.assert_called_once_with(
                         ["NAME:PM_OuterFlux", "Faces:=", [41, 42, 43, 44, 45, 46]])
+                    case.GenerateMesh.assert_called_once_with(["Setup1"])
                     case.Analyze.assert_called_once_with("Setup1")
                     self.assertEqual(transient.transient_read_traces.call_args_list[i].args[:3],
                                      (case, "Setup1 : Transient", ports))
@@ -143,6 +147,7 @@ class TransientAssemblyTests(unittest.TestCase):
 
     def test_open_name_collision_and_failed_case_preserve_projects(self):
         desktop, project = Mock(), Mock()
+        desktop.GetMessages.return_value = []
         desktop.GetVersion.return_value = "2024.2"
         desktop.GetProjectList.return_value = ["OPEN01_S64_C8"]
         desktop.NewProject.return_value = project
@@ -168,10 +173,12 @@ class TransientAssemblyTests(unittest.TestCase):
 
     def test_precheck_validates_first_configured_case_and_leaves_it_for_inspection(self):
         desktop = Mock()
+        desktop.GetMessages.return_value = []
         desktop.GetVersion.return_value = "2024.2"
         desktop.GetProjectList.return_value = []
         project, case = desktop.NewProject.return_value, Mock()
         case.ValidateDesign.return_value = 1
+        case.GenerateMesh.return_value = 0
         ports = {"S": "PCB_S", "P": "PCB_P"}
         with tempfile.TemporaryDirectory() as folder, patch.multiple(
                 transient, create=True, build_pad_layout=Mock(return_value=("w.aedb", list(ports.items()))),
@@ -188,15 +195,78 @@ class TransientAssemblyTests(unittest.TestCase):
             case.GetModule.return_value.InsertSetup.assert_called_once_with(
                 "TransientAPhiFormulation", transient._td_setup_args(500e3, 32, 5))
             case.ValidateDesign.assert_called_once()
+            case.GenerateMesh.assert_called_once_with(["Setup1"])
             project.Save.assert_called()
             case.Analyze.assert_not_called()
             transient.transient_read_traces.assert_not_called()
             desktop.CloseProject.assert_not_called()
             self.assertFalse(list(Path(folder).glob("*.csv")))
-            self.assertIn("Precheck complete", Path(folder, label + "_report_notes.txt").read_text())
+            self.assertIn("Mesh precheck complete", Path(folder, label + "_report_notes.txt").read_text())
+
+    def test_precheck_and_solves_reject_ambiguous_vias_before_using_results(self):
+        warning = "[warning] ExampleVia on ExampleLayer has an ambiguous net assignment."
+        location = "[error] Unacceptable mesh element at X=0.001, Y=0.002, Z=0.003 m."
+        for precheck, mesh_status, solve_status, blocking in (
+                (True, 0, None, "mesh warning"), (False, 0, None, "mesh warning"),
+                (True, 5, None, "mesh error"), (True, None, None, "missing status"),
+                (True, 0.25, None, "missing status"), (True, False, None, "missing status"),
+                (False, 0, None, "solve error"), (False, 0, None, "solve warning"),
+                (False, 0, 3, "solve status"), (False, 0, None, "solve exception")):
+            with self.subTest(precheck=precheck, status=mesh_status, blocking=blocking):
+                desktop, case = Mock(), Mock()
+                label = "Open01_s64_c8"
+                desktop.GetVersion.return_value = "2024.2"
+                desktop.GetProjectList.return_value = []
+                project = desktop.NewProject.return_value
+                project.GetName.return_value = label
+                case.ValidateDesign.return_value = 1
+                # Retained messages from an earlier, now-closed project named
+                # Open01 must not fail a new run. Repeated warnings must still count.
+                warnings, errors = [warning], []
+                def get_messages(project_name, design, severity):
+                    self.assertEqual((project_name, design), (label, ""))
+                    return list(errors if severity == 2 else warnings + errors)
+                def mesh(setups):
+                    if blocking == "mesh warning":
+                        warnings.append(warning)
+                    elif blocking == "mesh error":
+                        errors.append(location)
+                    return mesh_status
+                def solve(setup):
+                    if blocking == "solve warning":
+                        warnings.append(warning)
+                    elif blocking in ("solve error", "solve exception"):
+                        errors.append(location)
+                    if blocking == "solve exception":
+                        raise RuntimeError("Analysis terminated")
+                    return solve_status
+                desktop.GetMessages.side_effect = get_messages
+                case.GenerateMesh.side_effect = mesh
+                case.Analyze.side_effect = solve
+                with tempfile.TemporaryDirectory() as folder, patch.multiple(
+                        transient, create=True, build_pad_layout=Mock(return_value=("w.aedb", [("P", "PCB_P")])),
+                        _td_build_case=Mock(return_value=(case, {"P": "PCB_P"})), _td_set_drives=Mock(),
+                        transient_read_traces=Mock(), td_write_comparison=td_write_comparison):
+                    with self.assertRaises(RuntimeError) as caught:
+                        transient.run_transient_padport_aedt(desktop, folder, {}, ["P"], 500e3, "P", None,
+                                                            precheck_only=precheck)
+                    case.GenerateMesh.assert_called_once_with(["Setup1"])
+                    if blocking.startswith("solve"):
+                        case.Analyze.assert_called_once_with("Setup1")
+                    else:
+                        case.Analyze.assert_not_called()
+                    expected = (warning if "warning" in blocking else
+                                location if blocking.endswith(("error", "exception")) else
+                                "Analyze returned 3" if blocking == "solve status" else "GenerateMesh returned")
+                    self.assertIn(expected, str(caught.exception))
+                    self.assertIn(expected, Path(folder, label + "_report_notes.txt").read_text())
+                    self.assertFalse(list(Path(folder).glob("*.csv")))
+                    desktop.CloseProject.assert_not_called()
+                    transient.transient_read_traces.assert_not_called()
 
     def test_failed_validation_copies_scoped_message_into_case_report_and_exception(self):
         desktop = Mock()
+        desktop.GetMessages.return_value = []
         desktop.GetVersion.return_value = "2024.2"
         desktop.GetProjectList.return_value = []
         project, case = desktop.NewProject.return_value, Mock()
@@ -204,7 +274,7 @@ class TransientAssemblyTests(unittest.TestCase):
         project.GetName.return_value = label
         case.ValidateDesign.return_value = 0
         diagnostic = "Intersection between object 'CORE_BOT' and layout component 'PM_PCB1' is not allowed."
-        desktop.GetMessages.side_effect = [[], [diagnostic]]
+        desktop.GetMessages.side_effect = [[], [], [diagnostic], [diagnostic]]
         with tempfile.TemporaryDirectory() as folder, patch.multiple(
                 transient, create=True, build_pad_layout=Mock(return_value=("w.aedb", [("P", "PCB_P")])),
                 _td_build_case=Mock(return_value=(case, {"P": "PCB_P"})), _td_set_drives=Mock(),
@@ -214,7 +284,7 @@ class TransientAssemblyTests(unittest.TestCase):
             self.assertIn(diagnostic, str(caught.exception))
             self.assertIn(diagnostic, Path(folder, label + "_report_notes.txt").read_text())
             self.assertEqual([call.args for call in desktop.GetMessages.call_args_list],
-                             [(label, label, 2), (label, "", 2)])
+                             [(label, "", 1), (label, "", 2)] * 2)
             case.Analyze.assert_not_called()
             desktop.CloseProject.assert_not_called()
 

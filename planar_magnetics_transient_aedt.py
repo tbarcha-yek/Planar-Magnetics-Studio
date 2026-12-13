@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """Maxwell 3D Transient A-Phi assembly, embedded in the standalone IronPython export."""
+from collections import Counter
+from numbers import Integral
 import io
 import os
 import re
@@ -103,23 +105,62 @@ def _td_build_case(project, path, label, formulation, edb_path, bindings):
     return design, ports
 
 
-def _td_validate_case(desktop, project, case, label):
+def _td_case_messages(desktop, project_name):
+    # Empty design means all messages in this single-design project, including
+    # project-level mesher errors. An empty project would include other users' solves.
+    warning_or_higher = [u"%s" % m for m in (desktop.GetMessages(project_name, "", 1) or ())]
+    errors = [u"%s" % m for m in (desktop.GetMessages(project_name, "", 2) or ())]
+    errors_seen = set(errors)
+    warnings = [m for m in warning_or_higher if m not in errors_seen]
+    return warnings, errors
+
+
+def _td_new_messages(before, after):
+    # Reopening a project with a previously used name can expose older messages.
+    # Subtract counts so a repeated error with identical text is still detected.
+    old = Counter(before)
+    new = []
+    for message in after:
+        if old[message]:
+            old[message] -= 1
+        else:
+            new.append(message)
+    return new
+
+
+def _td_run_step(desktop, project_name, label, step, operation, before, notes):
+    failure = None
     try:
-        if int(case.ValidateDesign()) == 1:
-            return
-        reason = u"Maxwell validation failed for %s." % label
+        status = operation()
+        # ValidateDesign uses 1 for success. GenerateMesh and Analyze use 0.
+        # Some automation bindings expose Analyze as void after a blocking solve.
+        if step == "ValidateDesign":
+            ok = status == 1
+        else:
+            ok = (isinstance(status, Integral) and not isinstance(status, bool) and status == 0)
+            if step == "Analyze" and status is None:
+                ok = True
+        if not ok:
+            failure = u"Maxwell %s returned %s for %s." % (step, status, label)
     except Exception as exc:
-        reason = u"Maxwell validation call failed for %s: %s" % (label, exc)
-    # Severity 2 includes both errors and fatal errors. Every project built here
-    # has just one design. Some validation errors appear at project level.
-    for scope in (label, ""):
-        try:
-            messages = [u"%s" % msg for msg in (desktop.GetMessages(project.GetName(), scope, 2) or ())]
-        except Exception:
-            continue
-        if messages:
-            raise RuntimeError(reason + u"\n" + u"\n".join(messages))
-    raise RuntimeError(reason + u" AEDT returned no error text for this project. See Message Manager.")
+        failure = u"Maxwell %s failed for %s: %s" % (step, label, exc)
+    try:
+        after = _td_case_messages(desktop, project_name)
+    except Exception as exc:
+        raise RuntimeError(u"%sCould not read Maxwell messages for %s: %s" %
+                           ((failure + u"\n") if failure else u"", project_name, exc))
+    warnings = _td_new_messages(before[0], after[0])
+    errors = _td_new_messages(before[1], after[1])
+    notes.extend(warnings)
+    ambiguous = [m for m in warnings if "ambiguous net assignment" in m.lower()]
+    if failure or errors or ambiguous:
+        details = [failure or u"Maxwell %s reported a blocking diagnostic for %s." % (step, label)]
+        if ambiguous:
+            details.append(u"%d ambiguous net assignment warning(s); full list in the case report." % len(ambiguous))
+            details.extend(ambiguous[:3])
+        details.extend(errors)
+        raise RuntimeError(u"\n".join(details))
+    return after
 
 
 def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency_hz,
@@ -152,6 +193,9 @@ def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency
                  "Volume fields are saved at each time step in the final three periods."]
         stage = "building case geometry"
         try:
+            # The case is about to be saved with this project name. Snapshot its
+            # messages before importing the board to cover preprocessing warnings.
+            before = _td_case_messages(desktop, stem)
             project = desktop.NewProject()
             case, ports = _td_build_case(project, path, label, formulation, edb_path, bindings)
             stage = "assigning pad excitations and transient setup"
@@ -159,15 +203,20 @@ def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency
             case.GetModule("AnalysisSetup").InsertSetup(formulation, _td_setup_args(frequency_hz, steps_per_cycle, cycles))
             project.Save()
             stage = "validating the model"
-            _td_validate_case(desktop, project, case, label)
+            project_name = project.GetName()
+            before = _td_run_step(desktop, project_name, label, "ValidateDesign", case.ValidateDesign, before, notes)
             notes.append("Maxwell ValidateDesign passed.")
+            stage = "generating the initial mesh"
+            before = _td_run_step(desktop, project_name, label, "GenerateMesh",
+                                  lambda: case.GenerateMesh(["Setup1"]), before, notes)
+            notes.append("Maxwell generated the initial mesh without reporting ambiguous net assignment.")
             if precheck_only:
                 project.Save()
-                notes.append("Precheck complete. Saved the validated project for inspection without solving.")
+                notes.append("Mesh precheck complete. The saved project has no transient time steps.")
                 return path
             stage = "solving the transient case"
             desktop.AddMessage(project.GetName(), label, 0, "Solving " + label)
-            case.Analyze("Setup1")
+            _td_run_step(desktop, project_name, label, "Analyze", lambda: case.Analyze("Setup1"), before, notes)
             project.Save()
             stage = "reading transient results"
             traces = transient_read_traces(case, "Setup1 : Transient", ports, notes)

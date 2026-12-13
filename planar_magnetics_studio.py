@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.18.4 The transient pad-port precheck generates the first mesh and checks net assignments.
   v7.18.3 Fixed the ferrite readback in the AEDT 2024 R2 transient precheck.
   v7.18.2 The transient pad-port export places the ferrite in the device layout.
   v7.18.1 Maxwell transient tests build independent case projects in AEDT 2024 R2.
