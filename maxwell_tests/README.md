@@ -12,6 +12,12 @@ The copper table splits each united winding by height into foil bands, barrel se
 
 The energy table partitions stored magnetic energy among the core halves, PCB dielectric, two complete winding bodies and remaining space. Additional height bands show where the field is stored relative to the PCB. They provide an alternative partition and should be read separately from the material rows. Flux from the PCB and the jumpers shares the surrounding space, so the energy above the board alone cannot determine the fixture's series inductance.
 
+### Locate the loss within each secondary layer
+
+With the same solved direct-short design active, extract the current [saved-field diagnostics ZIP](PM_FWX_01_Saved_Field_Diagnostics.zip) and run **pm_fwx_01_secondary_regions.py** using **Tools → Run Script**. The script reads the saved fields on S1 layers 1, 3, 5, 7, 9 and 11. It checks that the heat on the opposite half of the winding, in the terminal-facing body and in the projecting tips adds up to the original layer integral. The tip region includes only copper beyond the annular winding's outer tangent on the secondary terminal side. Additional mirrored samples inside the foil compare heating in equal volumes at the same radius.
+
+Start with **secondary_regions.txt** in the output folder shown in the Message Manager. Check each layer's sum before interpreting the spatial breakdown. The script also writes **secondary_regions.csv** for local analysis.
+
 ## Run in AEDT
 
 1. If you have the original PM_FWX_01 **Maxwell 3D Eddy Current** project, open it and activate `planar_xfmr_eddy`. If you closed it without saving, open AEDT and choose **Tools → Run Script**. Run [pm_fwx_01_build_eddy.py](pm_fwx_01_build_eddy.py), save the project in your preferred folder, and leave `planar_xfmr_eddy` active. The builder recreates the ungapped transformer from the bundled Studio settings, including the fixture and the secondary's three parallel foils per turn. Proceed directly to step 2. The test runs its own solve.

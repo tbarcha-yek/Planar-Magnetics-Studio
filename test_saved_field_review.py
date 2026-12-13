@@ -9,10 +9,11 @@ from maxwell_tests import pm_fwx_01_review_short as review
 
 
 class SavedFieldReviewTests(unittest.TestCase):
-    def test_download_contains_the_same_four_sources(self):
+    def test_download_contains_the_current_review_scripts(self):
         folder = Path(review.__file__).parent
         names = {"pm_fwx_01_review_short.py", "pm_fwx_01_short_breakdown.py",
-                 "pm_fwx_01_short_energy.py", "pm_fwx_01_direct_short.py"}
+                 "pm_fwx_01_short_energy.py", "pm_fwx_01_direct_short.py",
+                 "pm_fwx_01_secondary_regions.py"}
         with ZipFile(folder / "PM_FWX_01_Saved_Field_Diagnostics.zip") as archive:
             self.assertEqual(set(archive.namelist()), names)
             for name in names:
