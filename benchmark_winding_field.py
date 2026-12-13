@@ -76,7 +76,7 @@ def load_design(path, six_series=False, gap_mm=None):
 
 
 def header(solver):
-    name = "2D" if solver == "2d" else "coupled 1D"
+    name = {"2d": "2D", "layers": "coupled 1D", "horseshoe": "horseshoe sheet"}[solver]
     print(f"| Case | kHz | Quantity | Studio {name} | Maxwell | Error |")
     print("|---|---:|---|---:|---:|---:|")
 
@@ -301,13 +301,24 @@ def direct_short_comparison(path, mesh, solver):
         feeds = profile["terminal_feed_loss_W"][name]
         foils = winding["P_pcb_W"] - links - feeds
         print(f"| {name} | {1e3 * foils:.5f} | {1e3 * links:.5f} | {1e3 * feeds:.5f} |")
+    if solver == "horseshoe":
+        print("\nFinite-sheet heat at the currents used above. The three regions sum to foil heat. "
+              "Axial barrel heat is reported separately. The mirror columns sample overlapping copper.\n")
+        print("| Layer | Winding | Opposite (mW) | Facing (mW) | Tips (mW) | Mirror − (µW) | Mirror + (µW) |")
+        print("|---|---|---:|---:|---:|---:|---:|")
+        for foil in profile["foils"]:
+            heat = foil["zone_loss_W"]
+            layer = foil["layer"]
+            name = design.stack.layer_windings[layer - 1]
+            print(f"| L{layer:02d} | {name} | {1e3*heat['opposite']:.5f} | {1e3*heat['facing']:.5f} "
+                  f"| {1e3*heat['tips']:.5f} | {1e6*heat['mirror_minus']:.4f} | {1e6*heat['mirror_plus']:.4f} |")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mesh", choices=("standard", "fine"), default="standard")
-    parser.add_argument("--solver", choices=("2d", "layers"), default="2d",
-                        help="2D axisymmetric field or fast coupled analytical foils")
+    parser.add_argument("--solver", choices=("2d", "layers", "horseshoe"), default="2d",
+                        help="Axisymmetric field, coupled analytical foils, or finite horseshoe sheets")
     parser.add_argument("--direct-short-csv", type=Path, metavar="PATH",
                         help="Compare only the PM_FWX_01 short_circuit.csv from the native AEDT test")
     args = parser.parse_args()

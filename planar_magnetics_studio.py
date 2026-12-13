@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.16.0 AC resistance adds a horseshoe sheet model and foil-region loss results.
   v7.15.0 The short-circuit view compares device ports with the Maxwell
           top-fed board and closure, and reports the heat in each current path.
   v7.14.0 AC analysis adds shorted-secondary impedance, coupled analytical
@@ -2659,14 +2660,16 @@ class CoilApp(tk.Tk):
         core, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
         colors = winding_colors(plan)
-        models = ("2D field", "2D field + sweep", "1D foil network", "1D foil network + sweep", "1D layers")
+        models = ("2D field", "2D field + sweep", "Horseshoe sheet", "Horseshoe sheet + sweep",
+                  "1D foil network", "1D foil network + sweep", "1D layers")
         fields = [("solver", "Winding-loss model", models[0], models),
                   ("f", "Frequency (kHz)", f"{self.default_f_khz:g}"),
                   ("t", "Copper temp (°C)", f"{self.default_temp_C:g}")]
         fields += [("I " + w.name, f"{w.name} current (A)", None) for w in plan.windings]
         names = [w.name for w in plan.windings]
         port_pairs = {f"{a} → {b}": (a, b) for a in names for b in names if a != b}
-        views = [("losses", "Winding losses"), ("matrix", "R matrix"), ("stack", "Stackup")]
+        views = [("losses", "Winding losses"), ("matrix", "R matrix"), ("stack", "Stackup"),
+                 ("regions", "Foil regions")]
         if port_pairs:
             default_pair = next(iter(port_pairs))
             if plan.kind == "transformer":
@@ -2712,7 +2715,7 @@ class CoilApp(tk.Tk):
                                             include_top_feed=fixture_geometry()[0] is not None, **where)
             except ModuleNotFoundError as exc:
                 if (exc.name or "").split(".")[0] == "scipy":
-                    raise ImportError("The 2D field solver requires SciPy. Install scipy in the "
+                    raise ImportError("The selected field solver requires SciPy. Install scipy in the "
                                       "Studio Python environment or select 1D foil network.") from exc
                 raise
 
@@ -2721,7 +2724,8 @@ class CoilApp(tk.Tk):
                 return None
             drive = currents(p)
             freq, temp = p["f"] * 1e3, p["t"]
-            solver = "layers" if p["solver"].startswith("1D foil") else "2d"
+            solver = {"2D field": "2d", "Horseshoe sheet": "horseshoe",
+                      "1D foil network": "layers"}[p["solver"].removesuffix(" + sweep")]
             pair = port_pairs.get(p.get("ports"))
 
             def solve(stopped):
@@ -2750,7 +2754,7 @@ class CoilApp(tk.Tk):
                     else:
                         res["fixture_unavailable"] = problem
                 if p["solver"].endswith("+ sweep"):
-                    steps = 8 if solver == "2d" else 24
+                    steps = 24 if solver == "layers" else 8
                     freqs = sorted({freq, *(10 ** (4 + 3 * i / steps) for i in range(steps + 1))})
                     curves = {w.name: [] if res["windings"][w.name]["Fr_eff"] is not None
                               else None for w in plan.windings}

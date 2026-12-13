@@ -1,4 +1,4 @@
-# Planar Magnetics Studio 7.15.0
+# Planar Magnetics Studio 7.16.0
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
@@ -11,9 +11,18 @@ Open **Design review → AC resistance**. Set copper temperature, frequency and 
 | **R matrix** | The winding-port copper resistance matrix in mΩ. A diagonal includes the heat in every winding when that port is excited with every other port open. Opposing currents can reduce the total loss through the mutual terms. |
 | **Winding losses** | Copper heat in each winding for the currents entered. Set primary current to 1 A RMS and secondary current to 0 A to see heating in the open secondary. |
 | **Stackup** | The net current magnitude and phase and the watts in each foil, in physical board order. Link-via loss contributes to the total copper loss. The magnetic energy stored in each interlayer space is reported in joules. A space with substantial stored energy is a candidate for a spacing or winding-order comparison. |
+| **Foil regions** | Select **Horseshoe sheet** to see how much copper loss occurs on either side of the winding and in its projecting tips for the entered winding currents. |
 | **Short circuit** | Choose a driven and shorted winding. The driven port carries 1 A RMS, the shorted winding has zero terminal voltage and every other port is open. Read the input resistance, apparent input inductance and complex current ratio. Select a sweep solver to see how the short-circuit resistance and inductance vary with frequency. |
 
 Each spacer extends from one occupied foil face to the next over their common winding width. A blank layer between these foils contributes to the same dielectric span. Its energy is the cycle average for the entered RMS currents. The total displayed spacer energy covers these regions only. The core, copper and the space outside the winding footprint can store additional energy, especially with an open winding.
+
+### Comparing horseshoe and terminal designs
+
+Select **Horseshoe sheet** in **AC resistance**, enter the signed RMS currents at the frequency of interest, and choose **Recompute**. For a 5:2 transformer carrying balanced currents, for example, enter +1 A and −2.5 A RMS. The **Foil regions** view shows the heat on each occupied layer. Change the terminal geometry, layer order or parallel connections, then compare watts at the same frequency, temperature and drive. Use **Short circuit** for the separate case of a zero-voltage secondary.
+
+The three foil regions use the winding's terminal direction. **Opposite** covers the half-plane away from the terminals. **Facing** covers the terminal side up to the nominal outer radius measured along that direction. **Tips** covers copper beyond this line. The three values add to the foil loss. Link and terminal barrel losses are reported separately. Two 1 mm² mirror probes sample copper inside the first two regions at local x = 5–6 mm and |y| = 3–4 mm. Their position is fixed in millimetres, so a different size or shape can place a probe partly or completely outside copper.
+
+The horseshoe solve uses the actual slit, pads and barrel positions and solves frequency-dependent current redistribution between and within the sheets. The radial–axial field model supplies the rotationally symmetric core, gap and through-thickness response. The in-plane calculation uses a reduced set of sheet currents in free space. Regional heat is the sum of the two contributions. Local interference between those fields, angular variation of the ferrite response and magnetic coupling from an external jumper are approximations or omissions. The **2D field** model remains the default. For mesh and Maxwell comparisons see the [winding-field benchmark](WINDING_FIELD_BENCHMARK.md).
 
 ### Comparing the PCB with a Maxwell fixture
 
@@ -447,6 +456,7 @@ py -m unittest discover -v
 For scripts that import the toolkit:
 
 - `ac_resistance_matrix(..., solver="2d", mesh="standard")` returns the default 2D matrix. Supply the design’s core, material, gap, adhesive and PCB position. Calls that omit a material use the bundled 3F36 nominal permeability and mark that assumption in the result. Use `mesh="fine"` for a mesh comparison. `solver="1d"` uses the earlier layer model. Explicit legacy face-return or MMF-share arguments select that model when the solver is omitted.
+- Use `solver="horseshoe"` for the contacted sheet model. Pass the result and signed or complex RMS currents to `stackup_field_profile(matrix, currents)`. Every active foil has a `zone_loss_W` entry with the three main regions and the two overlapping probes. The field solver derives the DC resistance of each sheet from its own solved contacts. Choose `mesh="fine"` to refine the spatial grid and add more sheet-current modes.
 - Pass signed or complex RMS currents to `matrix_copper_loss(matrix, currents)` for total and regional heating. A 2D region's Hermitian loss matrix is encoded in `regions_ohm` and `regions_imag_ohm`. The full device matrix is real and symmetric. Sheet-current transfer matrices and zero-based active layer indices are returned for independent checks.
 
 - `Margins()` now means a coated board with a 0.3 mm slit and an automatic cut-out radius. It was 0.6 mm and a sharp cut-out. Pass `cu2cu=0.6, conformal_coated=False` for the earlier spacing.

@@ -30,6 +30,35 @@ class FoilSolution:
     # [spacer, foil, foil]; 0.5 * I_rms† L I_rms is the mean joules in the
     # annular dielectric span. The DC resistance-only shortcut has no field.
     spacer_inductance_H: Optional[np.ndarray] = None
+    # Nonnegative excess heat integral in the 1 mm² mirror probe (per foil).
+    # This overlaps the foil integral and is populated for the finite-sheet model.
+    mirror_excess_ohm: Optional[np.ndarray] = None
+
+
+def _mirror_radial_fractions(edges_mm):
+    """Fraction of each annular conductance inside x=[5,6], y=[3,4] mm.
+
+    Conductance within an annular cell is proportional to dθ dr/r. The
+    acceptance angle changes formula only at the four corner radii. The
+    reflected negative-y patch has the same weights in an axisymmetric field.
+    """
+    from math import acos, asin, hypot, log, tau
+    from scipy.integrate import quad
+
+    corners = sorted(hypot(x, y) for x in (5., 6.) for y in (3., 4.))
+    def density(r):
+        low = max(asin(3./r), acos(min(1., 6./r)))
+        high = min(asin(4./r), acos(5./r))
+        return max(0., high - low) / (tau * r)
+
+    fractions = np.zeros(len(edges_mm) - 1)
+    for i, (r0, r1) in enumerate(zip(edges_mm, edges_mm[1:])):
+        lo, hi = max(r0, corners[0]), min(r1, corners[-1])
+        if hi > lo:
+            breaks = [v for v in corners if lo < v < hi]
+            integral, _ = quad(density, lo, hi, points=breaks)
+            fractions[i] = integral / log(r1 / r0)
+    return fractions
 
 
 def _graded_edges(breaks, edge_size, max_size, growth):
@@ -210,7 +239,7 @@ def _spacer_inductances(r_edges, z_edges, mu, spans_m, field, voltage):
 
 
 @lru_cache(maxsize=8)
-def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0):
+def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mirror=False):
     """Solve for all foil ports. Higher refinement increases interface resolution.
 
     region_resistance[k] is Hermitian and positive semidefinite. Its quadratic
@@ -235,6 +264,7 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0):
     n = len(bounds)
     rho = resistivity_ohm_m
     dc = 2 * pi * rho / (np.diff(bounds, axis=1).ravel() * .001 * np.log(outer/inner))
+    mirror = np.zeros((n, n, n), dtype=complex) if resolve_mirror else None
 
     if f_hz == 0:
         impedance = np.diag(dc).astype(complex)
@@ -293,12 +323,20 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0):
         )
         spacers.setflags(write=False)
         regions = np.empty((n, n, n), dtype=complex)
+        if resolve_mirror:
+            fractions = _mirror_radial_fractions(1000 * r_edges[ir[0]:ir[-1]+2])
         for k, g in enumerate(conductances):
             e = electromotive[offsets[k]:offsets[k+1]]
             # Scale unit-voltage cell EMFs to unit net terminal currents.
             weighted = np.sqrt(g[:, None]) * np.einsum("ij,jk->ik", e, voltage)
             gram = np.einsum("ij,ik->jk", weighted.conj(), weighted)
             regions[k] = .5 * (gram + gram.conj().T)
+            if resolve_mirror:
+                # Orthogonal projection away from the annular DC transport
+                # current. The finite-sheet solution already carries transport.
+                weighted[:, k] -= np.sqrt(g) * dc[k]
+                sample = weighted.reshape(len(ir), -1, n)
+                mirror[k] = np.einsum("r,rzi,rzj->ij", fractions, sample.conj(), sample)
         # Reciprocity makes Im(sum of regional loss matrices) vanish. Form
         # loss from the Joule integrals to avoid subtracting large reactive
         # voltages at a high-Q port. Use only the field solve for reactance.
@@ -306,4 +344,6 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0):
 
     for a in (impedance, regions, dc):
         a.setflags(write=False)
-    return FoilSolution(impedance, regions, dc, mesh_shape, spacers)
+    if mirror is not None:
+        mirror.setflags(write=False)
+    return FoilSolution(impedance, regions, dc, mesh_shape, spacers, mirror)

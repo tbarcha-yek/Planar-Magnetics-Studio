@@ -1046,7 +1046,9 @@ class WindowTests(unittest.TestCase):
                          [("f", "Frequency (kHz)", "350"), ("t", "Copper temp (°C)", "25"),
                           ("I P1", "P1 current (A)", None), ("I S1", "S1 current (A)", None)])
         self.assertEqual(win.views, (("losses", "Winding losses"), ("matrix", "R matrix"),
-                                     ("stack", "Stackup"), ("short", "Short circuit")))
+                                     ("stack", "Stackup"), ("regions", "Foil regions"),
+                                     ("short", "Short circuit")))
+        self.assertIn("disabled", win.view_buttons["regions"].state())
         self.assertIn("disabled", win.view_buttons["stack"].state())  # legacy equal-share model
         self.assertIn("disabled", win.view_buttons["short"].state())
         self.assertEqual(win.view.get(), "losses")

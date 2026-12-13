@@ -1,5 +1,25 @@
 # Winding-field benchmark
 
+## Finite horseshoe sheets in 7.16.0
+
+Run `python benchmark_winding_field.py --solver horseshoe` from the repository directory. The following results use the same bundled designs, copper at 100 °C, and 500 kHz. The transformer comparison with the shorted secondary includes the top-fed board and the calculated series resistance of Maxwell's closure. Its reference comes from the secondary-drive Maxwell matrix below. The other rows use device ports.
+
+| Quantity | Axisymmetric | Horseshoe, standard | Maxwell |
+|---|---:|---:|---:|
+| 5:2 transformer, shorted secondary with fixture, input resistance (mΩ) | 34.29 | 47.93 | 47.32 |
+| 5:2 transformer, two driven ports at +1 and −2.5 A peak, copper heat (mW) | 15.29 | 22.01 | 23.62 |
+| 3T × 2P inductor, 0.30 mm gap, R11 (mΩ) | 54.45 | 56.94 | 59.06 |
+| 6T × 1P inductor, 0.30 mm gap, R11 (mΩ) | 217.42 | 222.93 | 228.86 |
+| 6T × 1P inductor, ungapped, R11 (mΩ) | 51.94 | 57.45 | 50.58 |
+
+The horseshoe estimate reduces the balanced-transformer copper error and increases the error on the ungapped series inductor. A total can also conceal offsetting winding errors. With the secondary carrying 1 A peak and the primary open, the total is 3.99 mW against Maxwell's 4.10 mW, while the open primary dissipates 0.66 mW against 1.09 mW. Use the per-winding results for thermal comparisons. The short-circuit inductance excludes the closure's magnetic field.
+
+The model integrates resistive heating on the board artwork with current entering at individual barrel rims. It solves a transport current and a set of zero-net-current modes in every sheet, including currents between contacts of the same pad. A free-space magnetic interaction couples these currents across the stack. The azimuthally invariant circulating component of that interaction is removed before combining it with the radial–axial solver, which already includes the core and gap. Its minimum annular DC heat is replaced by the contacted sheet's transport heat. The vertical network models the axial resistance of each cluster. Three-dimensional current redistribution inside each barrel and the external jumper field remain outside the model.
+
+Repeat with `--mesh fine` to refine the grid and enrich the sheet-current basis. Use `--direct-short-csv path/to/short_circuit.csv` to compare a local Maxwell direct short against the same fixture. The output includes three nonoverlapping foil regions and two overlapping probe windows at the applied terminal currents. Foil-height integrals from a solid model can include axial barrel heat in the same thin slices. The Studio region table contains the foil contribution alone.
+
+## Axisymmetric and layer benchmarks
+
 Studio 7.15.0 retains the 7.14.0 intrinsic winding benchmark for two independent ER23/3.6/13 windings and adds a comparison at the Maxwell top closure. These ER23 comparisons use 100 °C copper, centered stackups and zero adhesive. The resistance matrices represent winding copper. Maxwell's modeled closure conductor and terminal pins remain in its reported solid loss. Studio's intrinsic winding model includes the horseshoe DC resistance and series link-barrel losses. The axisymmetric field model averages out angular variation around slits, terminals, via clusters and outer legs.
 
 Run the comparisons from the release directory with `python benchmark_winding_field.py`. The tables below use the standard mesh and give the signed error relative to Maxwell. Repeat with `python benchmark_winding_field.py --mesh fine` to check mesh sensitivity. The Maxwell reference numbers are transcriptions of simulation results, and are independent of all solver inputs. The benchmark uses the same matrix and loss functions as the AC resistance window. Run `python benchmark_winding_field.py --solver layers` to compare the analytical foil-network solver with the same 3D references. The gapped cases expose the limitations of its wide-foil approximation.

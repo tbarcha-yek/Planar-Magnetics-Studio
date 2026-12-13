@@ -668,6 +668,10 @@ def _amps(value):
     return "0 A" if not value else ("%+.4g A" % value).replace("-", "−")
 
 
+AC_FIELD_MODELS = {"2d": "2D field", "layers": "1D foil network", "horseshoe": "Horseshoe sheet"}
+SHEET_ZONES = {"opposite": "Opposite half", "facing": "Terminal-facing body", "tips": "Tips"}
+
+
 def summarize_acr(res, plan, colors, cu_weight):
     """Tiles for the two views of the AC resistance window (v7.10.0). The
     first set belongs to the drive: the signed current and the watts stand
@@ -687,7 +691,7 @@ def summarize_acr(res, plan, colors, cu_weight):
 
     def skin(count):
         ratio = t_um / (res["delta_mm"] * 1e3)
-        if matrix.get("solver") in ("2d", "layers"):
+        if matrix.get("solver") in AC_FIELD_MODELS:
             return _kpi("Skin depth", "%.0f µm" % (res["delta_mm"] * 1e3),
                         "%s copper = %.2f δ" % (cu_weight, ratio))
         return _kpi("Skin depth", "%.0f µm" % (res["delta_mm"] * 1e3), pick(
@@ -755,6 +759,10 @@ def summarize_acr(res, plan, colors, cu_weight):
                  "Included in winding copper loss"),
             _kpi("Interfoil energy", eng(profile["spacer_energy_J"], "J", 4),
                  "Cycle average in winding overlap")]
+    if profile and "sheet_zones_ohm" in matrix:
+        views["regions"] = [
+            _kpi(label, eng(sum(foil["zone_loss_W"][zone] for foil in profile["foils"]), "W", 4),
+                 "Across all populated foils") for zone, label in SHEET_ZONES.items()]
     short = res.get("short")
     if short:
         driven, shorted = res["short_ports"]
@@ -1533,7 +1541,7 @@ def _acr_losses(fig, res, sweep, plan, stack, colors, pal):
     Heights and widths are in inches of type (see _fit_scale); a figure with
     less room drops the layer strip, then the charts. Returns the type scale."""
     drive = res["drive"]
-    field = res["matrix"].get("solver") in ("2d", "layers")
+    field = res["matrix"].get("solver") in AC_FIELD_MODELS
     names = [w.name for w in plan.windings]
     columns = ("Winding", "I (A)", "R dc (mΩ)", "Cu loss (mW)", "R eff (mΩ)", "R eff / R dc")
     rows = []
@@ -1724,7 +1732,7 @@ def _acr_matrix(fig, res, plan, colors, pal):
 
     # ---- the limits of the model, under both
     band = max(end, end_r) + 0.14
-    tone = pal["navy"] if matrix.get("solver") == "2d" else pal["warn"]
+    tone = pal["navy"] if matrix.get("solver") in ("2d", "horseshoe") else pal["warn"]
     fig.add_artist(Rectangle((0.035, y_of(band + 0.28)), 0.93, 0.28 * u, transform=fig.transFigure,
                              ec="none", fc=_mix(tone, pal["bg"], 0.88)))
     _txt(fig, 0.05, y_of(band + 0.14), matrix["model"], 10, tone, "bold", va="center")
@@ -1741,7 +1749,7 @@ def _acr_stack(fig, res, colors, pal):
     foils, gaps = profile["foils"], profile["spacers"]
     layer_numbers = [f["layer"] for f in foils]
     foil_colors = [colors[layers[i - 1]["winding"]] for i in layer_numbers]
-    solver = "2D field" if res["matrix"]["solver"] == "2d" else "1D foil network"
+    solver = AC_FIELD_MODELS[res["matrix"]["solver"]]
     _section(fig, .026, .95, f"{solver}   ·   {res['f_hz'] / 1000:g} kHz   ·   {res['drive']['label']}", pal)
     # Each column has its own units and shares the top-to-bottom PCB coordinates.
     first = max(1, int(np.ceil(count / 14)))
@@ -1777,11 +1785,41 @@ def _acr_stack(fig, res, colors, pal):
          9, pal["muted"])
 
 
+def _acr_regions(fig, res, pal):
+    """Compare the three disjoint copper regions on every active foil."""
+    foils = res["stack_profile"]["foils"]
+    _section(fig, .035, .95, f"Foil-region loss   ·   {res['f_hz'] / 1000:g} kHz   ·   {res['drive']['label']}", pal)
+    currents = "   ·   ".join(f"{name} {_amps(current)}" for name, current in res["drive"]["currents"].items())
+    _txt(fig, .035, .862, f"Signed RMS currents     {currents}", 9, pal["muted"])
+    ax = fig.add_axes([.14, .23, .81, .52])
+    layer_numbers = [foil["layer"] for foil in foils]
+    n_layers = len(res["profile"])
+    left = np.zeros(len(foils))
+    fills = (pal["navy"], "#43878A", "#BC782A")
+    for (zone, label), fill in zip(SHEET_ZONES.items(), fills):
+        loss = np.array([foil["zone_loss_W"][zone] for foil in foils]) * 1e3
+        ax.barh(layer_numbers, loss, left=left, height=.70, color=fill, label=label)
+        left += loss
+    step = max(1, int(np.ceil(len(layer_numbers) / 14)))
+    ticks = layer_numbers[::step]
+    ax.set_yticks(ticks)
+    ax.set_yticklabels([f"L{i}  {res['profile'][i-1]['winding']}" if step == 1 else f"L{i}" for i in ticks])
+    ax.set_ylim(n_layers + .6, .4)
+    ax.set_xlim(left=0)
+    ax.set_axisbelow(True)
+    ax.grid(axis="x", lw=.5, color=pal["rule"])
+    _ticks(ax, 8, pal)
+    _note(fig, ax.set_xlabel("Average foil loss (mW)", color=pal["ink"]), 9)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.02), ncol=3, fontsize=9, borderaxespad=0)
+    _txt(fig, .035, .045, "The tips project beyond the outer ring on the terminal side. Barrel heat is reported separately.",
+         9, pal["muted"])
+
+
 def _acr_short(fig, res, pal):
     """Terminal short test, with the current ratio computed from the same complex Z."""
     driven, shorted = res["short_ports"]
     _section(fig, .035, .95, f"{driven} driven   ·   {shorted} shorted   ·   other ports open", pal)
-    solver = "2D field" if res["matrix"]["solver"] == "2d" else "1D foil network"
+    solver = AC_FIELD_MODELS[res["matrix"]["solver"]]
     points = res.get("short_sweep")
     subtitle = f"{solver}   ·   1 A RMS at {driven}"
     subtitle += ("   ·   Solid = device R and L   ·   Dashed = PCB + closure R"
@@ -1842,13 +1880,16 @@ def figure_acr(fig, res, sweep, plan, stack, colors, pal=LIGHT, view="losses"):
     and the watts in each winding above the charts, view "matrix" shows the
     copper resistance matrix. A result without a drive (an ac_resistance()
     dict as it is) draws the charts alone."""
-    if view in ("stack", "short"):
+    if view in ("stack", "short", "regions"):
         _prep(fig, pal)
         if view == "stack":
             _acr_stack(fig, res, colors, pal)
+        elif view == "regions":
+            _acr_regions(fig, res, pal)
         else:
             _acr_short(fig, res, pal)
-        _responsive(fig, what="the stackup" if view == "stack" else "the short-circuit results")
+        _responsive(fig, what={"stack": "the stackup", "short": "the short-circuit results",
+                               "regions": "the foil-region losses"}[view])
         return fig
     if not res.get("drive"):
         _prep(fig, pal)

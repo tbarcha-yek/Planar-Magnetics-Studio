@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.15.0  (__version__ below)
+TOOLKIT VERSION v7.16.0  (__version__ below)
+  v7.16.0 Optional finite horseshoe sheets resolve in-plane AC current
+        redistribution and report regional foil losses under the selected drive.
   v7.15.0 Short-circuit analysis adds a top-fed board model and separates
   estimated copper loss in the Maxwell closure from loss inside the board.
   v7.14.0 The AC analysis compares coupled analytical foil and 2D solutions,
@@ -970,7 +972,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.15.0"
+__version__ = "7.16.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -5727,12 +5729,16 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
     only in the 1D solver. Use matrix_copper_loss to apply either result to
     complex currents, including dissipated power in an open winding.
 
+    solver='horseshoe' adds finite in-plane sheets and individual contact rims.
+    It computes the DC reference from the same sheet mesh. Its non-overlapping
+    opposite/facing/tips matrices partition each sheet's copper heat. Mirror
+    probes are overlapping samples in winding-local coordinates.
     solver='layers' uses frequency-dependent foil impedance and solves parallel
     current sharing in a one-dimensional window. solver='1d' selects the legacy
     equal-sharing Dowell layers. For existing callers an explicit face
     return, per-layer MMF shares or disabled porosity also selects 1D when
     solver is omitted. mesh selects the resolution of the 2D field calculation.
-    With either coupled solver, terminal_feed='maxwell_top' feeds the PCB vias
+    With a coupled solver, terminal_feed='maxwell_top' feeds the PCB vias
     from the top face. Alternatively include_top_feed=True attaches that board
     model as maxwell_top_board to the ideal-terminal result, sharing the foil
     field solve. Both board matrices exclude the above-board fixture.
@@ -5744,7 +5750,7 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
         raise ValueError("terminal_feed must be 'ideal' or 'maxwell_top'")
     if include_top_feed and terminal_feed != "ideal":
         raise ValueError("include_top_feed requires ideal terminals on the base matrix")
-    if solver in ("2d", "layers"):
+    if solver in ("2d", "layers", "horseshoe"):
         if legacy_options:
             raise ValueError("MMF shares and porosity overrides require solver='1d'")
         from planar_magnetics_field_network import solve_winding_matrix
@@ -5755,7 +5761,7 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
             grid_mm=grid_mm, mesh=mesh, mating=mating, solver=solver,
             terminal_feed=terminal_feed, include_top_feed=include_top_feed)
     if solver != "1d":
-        raise ValueError("solver must be '1d', 'layers' or '2d'")
+        raise ValueError("solver must be '1d', 'layers', '2d' or 'horseshoe'")
     if terminal_feed != "ideal" or include_top_feed:
         raise ValueError("Top-fed terminals require the 2D field or coupled foil solver")
     return _ac_resistance_matrix_1d(
@@ -5955,8 +5961,14 @@ def _region_quadratics(current, real, imaginary):
 def _foil_profile(matrix, current):
     sheets = np.asarray(matrix["sheet_current_real"]) + 1j * np.asarray(matrix["sheet_current_imag"])
     watts = _region_quadratics(current, matrix["foil_regions_ohm"], matrix["foil_regions_imag_ohm"])
-    return [{"layer": layer + 1, "I_A": complex(amps), "P_W": float(power)}
-            for layer, amps, power in zip(matrix["active_layer_indices"], sheets @ current, watts)]
+    foils = [{"layer": layer + 1, "I_A": complex(amps), "P_W": float(power)}
+             for layer, amps, power in zip(matrix["active_layer_indices"], sheets @ current, watts)]
+    if "sheet_zones_ohm" in matrix:
+        zone_watts = {name: _region_quadratics(current, real, matrix["sheet_zones_imag_ohm"][name])
+                      for name, real in matrix["sheet_zones_ohm"].items()}
+        for i, foil in enumerate(foils):
+            foil["zone_loss_W"] = {name: float(values[i]) for name, values in zone_watts.items()}
+    return foils
 
 
 def stackup_field_profile(matrix: dict, currents: dict) -> dict:
@@ -5965,6 +5977,8 @@ def stackup_field_profile(matrix: dict, currents: dict) -> dict:
     Layer numbers are one based, from the top of the PCB. A spacer extends between
     adjacent populated foils across their radial overlap, including intervening
     blank layers. These regional energies exclude the core, copper and outer air.
+    Finite sheet results include zone_loss_W on each foil. Its opposite, facing
+    and tips terms sum to that foil's P_W and exclude barrel and fixture losses.
     """
     if "spacer_L_H" not in matrix:
         raise ValueError("Stackup energy requires a coupled foil or 2D field solution")
@@ -6092,7 +6106,7 @@ def acr_field_result(d, plan, stack, f_hz, temp_C=20.0, core=None, gap_mm=None,
             mat=mat, pcb_bottom_clearance_mm=pcb_bottom_clearance_mm, grid_mm=grid_mm,
             solver=solver or "2d", mesh=mesh)
     names = matrix["names"]
-    if (matrix.get("solver") not in ("2d", "layers") or solver not in (None, matrix["solver"])
+    if (matrix.get("solver") not in ("2d", "layers", "horseshoe") or solver not in (None, matrix["solver"])
             or matrix["f_hz"] != f_hz or matrix["temp_C"] != temp_C
             or tuple(names) != tuple(w.name for w in plan.windings)):
         raise ValueError("A field report requires the matching winding matrix, frequency and temperature")
@@ -6110,7 +6124,10 @@ def acr_field_result(d, plan, stack, f_hz, temp_C=20.0, core=None, gap_mm=None,
                for i, w in enumerate(stack.layer_windings)]
     for foil in _foil_profile(matrix, currents):
         current = foil["I_A"]
-        profile[foil["layer"] - 1].update(I_real=current.real, I_imag=current.imag, P_foil_W=foil["P_W"])
+        row = profile[foil["layer"] - 1]
+        row.update(I_real=current.real, I_imag=current.imag, P_foil_W=foil["P_W"])
+        if "zone_loss_W" in foil:
+            row["zone_loss_W"] = foil["zone_loss_W"]
     result = {"solver": matrix["solver"], "f_hz": f_hz, "temp_C": temp_C, "drive": drive, "windings": windings,
               "matrix": matrix, "net_MMF": drive["net_At"], "gapped": bool(gap_mm),
               "profile": profile, "delta_mm": matrix["delta_mm"], "mmf_return": None,
@@ -6144,14 +6161,14 @@ def render_acr_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
     depend on the drive), "sweep" (the curves drawn) and "report"
     (ac_resistance_report()).
     """
-    if solver in ("2d", "layers"):
+    if solver in ("2d", "layers", "horseshoe"):
         from planar_magnetics_visuals import figure_acr
         res = acr_field_result(d, plan, stack, f_hz, temp_C, core, gap_mm, t_adh_um,
                                mat, pcb_bottom_clearance_mm, winding_currents, solver=solver)
         figure_acr(fig, res, None, plan, stack, winding_colors(plan), view="losses")
         return res
     if solver != "1d":
-        raise ValueError("solver must be '1d', 'layers' or '2d'")
+        raise ValueError("solver must be '1d', 'layers', '2d' or 'horseshoe'")
     R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C)
     where = dict(gap_mm=gap_mm, t_adh_um=t_adh_um, mat=mat,
                  pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)

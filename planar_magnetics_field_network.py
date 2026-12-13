@@ -79,12 +79,15 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
                          solver="2d", terminal_feed="ideal", include_top_feed=False):
     """Copper R and regional heat matrices in the application's winding-port order.
 
-    The axisymmetric field solver or the 1D diffusion model supplies foil Z and heat.
-    Each sheet's minimum (DC) loss for its net current is replaced with the
+    The finite horseshoe model supplies its own foil impedance, heat and DC
+    resistance. The annular field and 1D diffusion models replace each
+    sheet's minimum (DC) loss for its net current with the
     FDM DC resistance of the actual slit horseshoe. The field solution supplies
     the full excess above this minimum, including loss with zero net current.
     Link-barrel drops enter the circuit *before* solving the current division.
-    The ideal reference retains calibrated link barrels. With maxwell_top,
+    The ideal reference for annular and 1D solvers retains calibrated link
+    barrels. The finite horseshoe model resolves spreading into the contacts
+    and uses the geometric barrel resistance for both references. With maxwell_top,
     geometric barrel resistance is used for the internal links and terminals,
     fed at the board's top face. Both exclude external pins and jumpers,
     barrel inductance, and local 3D crowding. include_top_feed stores both
@@ -94,17 +97,21 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         raise ValueError("frequency must be finite and positive")
     if mating not in ("catalog", "ideal"):
         raise ValueError("mating must be 'catalog' or 'ideal'")
-    if solver not in ("2d", "layers"):
-        raise ValueError("Expected 2d field or coupled analytical layers")
+    if solver not in ("2d", "layers", "horseshoe"):
+        raise ValueError("Expected 2d, layers or horseshoe winding-loss solver")
     if terminal_feed not in ("ideal", "maxwell_top"):
         raise ValueError("terminal_feed must be 'ideal' or 'maxwell_top'")
     if mesh not in ("standard", "fine"):
         raise ValueError("mesh must be 'standard' or 'fine'")
     rho = pm._rho_cu(temp_C)
-    if R_turn_dc is None:
-        R_turn_dc = pm.turn_dcr_fdm(d, stack.cu_weight, temp_C, grid_mm)
-    if not np.isfinite(R_turn_dc) or R_turn_dc <= 0:
-        raise ValueError("Single-turn DC resistance must be finite and positive.")
+    if solver == "horseshoe":
+        if R_turn_dc is not None:
+            raise ValueError("The horseshoe solver derives DC resistance from its sheet and contacts. Omit R_turn_dc.")
+    else:
+        if R_turn_dc is None:
+            R_turn_dc = pm.turn_dcr_fdm(d, stack.cu_weight, temp_C, grid_mm)
+        if not np.isfinite(R_turn_dc) or R_turn_dc <= 0:
+            raise ValueError("Single-turn DC resistance must be finite and positive.")
     placements, _, meta = pm.assemble_stack3d(d, plan, stack)
     foils, equal_split, loops, link_lengths, terminal_lengths = _winding_network(
         plan, placements, meta["stack_top_z"])
@@ -113,7 +120,17 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     geometry = build_geometry(d, stack, core, mat, gap_mm, t_adh_um, pcb_bottom_clearance_mm)
     bounds = np.asarray(geometry.foil_z_mm)
     spacer_mm = bounds[:-1, 0] - bounds[1:, 1]
-    if solver == "2d":
+    if solver == "horseshoe":
+        from planar_magnetics_sheet_field import solve_horseshoe_foils
+        field = solve_horseshoe_foils(d, foils, meta, geometry, f_hz, rho * 1e-3, mesh=mesh)
+        desc = "Finite horseshoe sheets · coupled in-plane currents · axisymmetric core and gap"
+        model_parts = {"kind": "Finite horseshoe sheet estimate", "gap_fringing": "axisymmetric",
+                       "net_mmf": "axisymmetric core field", "mating": "physical faces",
+                       "barrels": "axial transport through physical barrel area",
+                       "contacts": "equipotential cluster at individual barrel rims"}
+        turn_dc = np.asarray(field.dc_resistance_ohm)
+        R_turn_dc = float(np.mean(turn_dc))   # conventional scalar summary; individual values retained below
+    elif solver == "2d":
         field = solve_foils(geometry, f_hz, rho * 1e-3, refinement=1.0 if mesh == "standard" else 1.6)
         desc = "2D axisymmetric winding field · coupled foil currents · physical gap and bondline"
         model_parts = {"kind": "2D axisymmetric estimate", "gap_fringing": "resolved",
@@ -139,6 +156,8 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         desc = "1D coupled foil diffusion · complex parallel sharing · window-energy estimate"
         model_parts = {"kind": "1D coupled foil estimate", "gap_fringing": "omitted",
                        "net_mmf": "core reluctance return approximation", "mating": mating}
+    if solver != "horseshoe":
+        turn_dc = np.full(len(foils), R_turn_dc)
     common = {
         "solver": solver,
         "active_layer_indices": [foil.layer for foil in foils],
@@ -147,16 +166,19 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         "turns": {w.name: w.turns for w in plan.windings},
         "f_hz": f_hz, "temp_C": temp_C, "delta_mm": pm.skin_depth_mm(f_hz, temp_C),
         "R_turn_dc": R_turn_dc, "rule": "field", "mmf_return": None,
-        "mesh_shape": list(field.mesh_shape) if solver == "2d" else [],
-        "mesh": mesh if solver == "2d" else None,
+        "mesh_shape": list(field.mesh_shape) if solver != "layers" else [],
+        "mesh": mesh if solver != "layers" else None,
         "model_parts": {**model_parts, "mu_r": geometry.mu_r, "material_assumed": mat is None},
         "model": desc, "note": "Positive winding current enters IN. Each diagonal is the other-ports-open condition.",
     }
 
+    if solver == "horseshoe":
+        common["foil_dc_ohm"] = turn_dc.tolist()
+
     def reduce(feed):
         rate = pm._link_via_ohm_per_mm(d, meta["via_cyl_r"], temp_C,
-                                      apply_entry_factor=(feed == "ideal"))
-        reduced = _reduce_foil_network(field, foils, plan, R_turn_dc, f_hz, equal_split,
+                                      apply_entry_factor=(feed == "ideal" and solver != "horseshoe"))
+        reduced = _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split,
                                        loops, link_lengths, terminal_lengths, rate, feed)
         return {**common, **reduced}
 
@@ -166,7 +188,7 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     return report
 
 
-def _reduce_foil_network(field, foils, plan, R_turn_dc, f_hz, equal_split, loops,
+def _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split, loops,
                          link_lengths, terminal_lengths, barrel_rate, terminal_feed):
     link = {name: length * barrel_rate for name, length in link_lengths.items()}
     terminal = {name: length * barrel_rate for name, length in terminal_lengths.items()}
@@ -174,8 +196,8 @@ def _reduce_foil_network(field, foils, plan, R_turn_dc, f_hz, equal_split, loops
     top_fed = terminal_feed == "maxwell_top"
     if top_fed:
         via_total = via_total + sum(terminal.values())
-    foil_dc = np.eye(len(foils)) * R_turn_dc
-    shape_delta = R_turn_dc - np.asarray(field.dc_resistance_ohm)
+    foil_dc = np.diag(turn_dc)
+    shape_delta = turn_dc - np.asarray(field.dc_resistance_ohm)
     branch_z = field.impedance + np.diag(shape_delta) + via_total
     currents = _port_currents(branch_z, equal_split, loops)
     port_z = equal_split.T @ branch_z @ currents
@@ -216,6 +238,12 @@ def _reduce_foil_network(field, foils, plan, R_turn_dc, f_hz, equal_split, loops
         "R_dc_ohm": dict(zip(names, dc.tolist())),
         "Fr_alone": dict(zip(names, (np.diag(total_r) / dc).tolist())),
     }
+    if hasattr(field, "sheet_zones"):
+        # Transform each regional Joule functional with the same AC branch
+        # currents as the terminal model. The mirror samples overlap the slices.
+        zones = {name: currents.conj().T @ grams @ currents for name, grams in field.sheet_zones.items()}
+        report["sheet_zones_ohm"] = {name: grams.real.tolist() for name, grams in zones.items()}
+        report["sheet_zones_imag_ohm"] = {name: grams.imag.tolist() for name, grams in zones.items()}
     if top_fed:
         for key, grams in (("link_via", link_grams), ("terminal_via", terminal_grams)):
             report[key + "_regions_ohm"] = {name: mat.real.tolist() for name, mat in grams.items()}

@@ -6,12 +6,21 @@ import unittest
 import numpy as np
 
 from benchmark_winding_field import INDUCTOR, TRANSFORMER, load_design
-from planar_magnetics_field import _MU0, _spacer_inductances, solve_foils
+from planar_magnetics_field import _MU0, _mirror_radial_fractions, _spacer_inductances, solve_foils
 from planar_magnetics_field_geometry import build_geometry
 import planar_magnetics_toolkit as pm
 
 
 class SpacerEnergyTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("scipy"), "Field solves require SciPy")
+    def test_mirror_patch_weights_integrate_cartesian_probe(self):
+        from scipy.integrate import dblquad
+        # dθ dr/r in polar coordinates is dx dy/(x² + y²).
+        expected = dblquad(lambda y, x: 1 / (2*np.pi*(x*x+y*y)), 5., 6., 3., 4.)[0]
+        for edges in (np.array([1., 4., 9.]), np.linspace(3., 10., 80)):
+            w = _mirror_radial_fractions(edges)
+            self.assertAlmostEqual(w @ np.diff(np.log(edges)), expected, places=13)
+
     def test_uniform_flux_integrates_to_field_energy_times_annular_volume(self):
         # With u = r² Bz/2 the axial flux density is uniform. The two complex
         # source fields also produce a Hermitian, phase-sensitive cross term.

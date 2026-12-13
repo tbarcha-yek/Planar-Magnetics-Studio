@@ -358,8 +358,8 @@ def _report_data(kind, result):
     elif kind == "acr":
         drive, matrix = r["drive"], r["matrix"]
         solver = matrix.get("solver")
-        coupled = solver in ("2d", "layers")
-        model_name = "2D field" if solver == "2d" else "1D foil network"
+        coupled = solver in visuals.AC_FIELD_MODELS
+        model_name = visuals.AC_FIELD_MODELS.get(solver)
         metrics = [("Analysis frequency", f"{r['f_hz'] / 1000:g} kHz"),
                    ("Copper skin depth", f"{r['delta_mm'] * 1000:.1f} µm")]
         if coupled:
@@ -391,13 +391,21 @@ def _report_data(kind, result):
                  ("Model", model["kind"]),
                  ("Model, net MMF", model["net_mmf"]),
                  ("Model, gap fringing", model["gap_fringing"])]
-        if solver == "2d":
-            facts.extend([("Field mesh (radial × axial cells)", " × ".join(map(str, matrix["mesh_shape"]))),
+        if solver in ("2d", "horseshoe"):
+            mesh_label = "Sheet grid (x × y nodes)" if solver == "horseshoe" else "Field mesh (radial × axial cells)"
+            facts.extend([(mesh_label, " × ".join(map(str, matrix["mesh_shape"]))),
                           ("Core model", "Lossless linear ferrite, µr = %g" % model["mu_r"]),
                           ("Core mating", model["mating"])])
         if coupled:
-            facts.extend([("Parallel foils", "Coupled foil currents with resistive via taps"),
-                          ("Slits and landing pads", "DC path correction only")])
+            facts.append(("Parallel foils", "Coupled foil currents with resistive via taps"))
+            if solver == "horseshoe":
+                facts.extend([("Slits and landing pads", "Finite sheet paths with individual barrel contacts"),
+                              ("Vertical current paths", "Lumped barrel resistance"),
+                              ("Axisymmetric excess foil heat", "Half assigned to each annular half"),
+                              ("Foil region coordinates", "Local +y points toward the winding terminals"),
+                              ("Opposite / facing / tips", "y < 0 / 0 to outer ring radius / beyond that radius")])
+            else:
+                facts.append(("Slits and landing pads", "DC path correction only"))
         if back:            # every matrix entry is a drive with a net MMF, so the share belongs to it
             facts.append(("Net MMF returned at the joint (%)", f"{100 * back['joint_share']:.0f}"))
         table("Drive and model", ("Quantity", "Value"), facts)
@@ -428,6 +436,30 @@ def _report_data(kind, result):
                        *((f"{n} link vias", _number(watts, 5, 1e3))
                          for n, watts in profile["link_loss_W"].items()),
                        ("Total winding copper", _number(profile["P_W"], 5, 1e3))])
+                if "sheet_zones_ohm" in matrix:
+                    profiles = [(drive["label"], profile)]
+                    if r.get("fixture_profile"):
+                        driven, shorted = r["short_ports"]
+                        profiles.append((f"fixture short, {driven} at 1 A RMS, {shorted} shorted",
+                                         r["fixture_profile"]))
+                    for label, evaluated in profiles:
+                        foil_rows = evaluated["foils"]
+                        rows = []
+                        for foil in foil_rows:
+                            layer = foil["layer"]
+                            sheet = r["profile"][layer - 1]
+                            values = [foil["zone_loss_W"][key] for key in visuals.SHEET_ZONES]
+                            rows.append((f"L{layer}", sheet["winding"], *(_number(v, 5, 1e3) for v in values),
+                                         _number(foil["P_W"], 5, 1e3)))
+                        table(f"Foil-region loss (mW), {label}",
+                              ("Layer", "Winding", *visuals.SHEET_ZONES.values(), "Whole foil"), rows)
+                        if foil_rows and "mirror_minus" in foil_rows[0]["zone_loss_W"]:
+                            table(f"Overlapping foil samples (µW), {label}; local x = 5 to 6 mm",
+                                  ("Layer", "Winding", "y = −4 to −3 mm", "y = +3 to +4 mm"),
+                                  [(f"L{foil['layer']}", r["profile"][foil["layer"]-1]["winding"],
+                                    _number(foil["zone_loss_W"]["mirror_minus"], 4, 1e6),
+                                    _number(foil["zone_loss_W"]["mirror_plus"], 4, 1e6))
+                                   for foil in foil_rows])
                 if profile["spacers"]:
                     table("Cycle-average magnetic energy between foils in their radial overlap",
                           ("From layer", "To layer", "Spacing (mm)", "Energy (nJ)"),
@@ -1145,10 +1177,11 @@ class AnalysisWindow(tk.Toplevel):
                                   "for a 1 A peak sinusoidal drive, divide the reported watts by two.")
                     elif result.get("fixture_unavailable"):
                         notes += "\nFixture layout unavailable: " + result["fixture_unavailable"]
-                for view, data in (("stack", "stack_profile"), ("short", "short")):
+                for view, available in (("stack", "stack_profile" in result), ("short", "short" in result),
+                                        ("regions", "sheet_zones_ohm" in result["matrix"])):
                     if view in getattr(self, "view_buttons", {}):
-                        self.view_buttons[view].configure(state="normal" if data in result else "disabled")
-                        if self.view.get() == view and data not in result:
+                        self.view_buttons[view].configure(state="normal" if available else "disabled")
+                        if self.view.get() == view and not available:
                             self.view.set("losses")
                 risks = [f"{name}: {w['circulating_risk']}" for name, w in result["windings"].items()
                          if w.get("circulating_risk")]
@@ -1216,6 +1249,8 @@ class AnalysisWindow(tk.Toplevel):
                 said = []
                 if result["matrix"].get("solver") == "2d":
                     said.append("Axisymmetric field solution at %g kHz." % (result["f_hz"] / 1e3))
+                elif result["matrix"].get("solver") == "horseshoe":
+                    said.append("Horseshoe sheet estimate. Open Foil regions for the loss distribution.")
                 elif result["matrix"].get("solver") == "layers":
                     said.append("1D foil diffusion with solved parallel currents. Gap-fringing fields are omitted.")
                 elif result.get("gapped") and abs(result.get("net_MMF", 0.0)) > 1e-9:
