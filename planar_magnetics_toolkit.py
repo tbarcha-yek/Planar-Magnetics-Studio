@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.16.0  (__version__ below)
+TOOLKIT VERSION v7.17.0  (__version__ below)
+  v7.17.0 Maxwell AC magnetic export adds differential pad ports for
+        device-level winding matrices and direct shorts.
   v7.16.0 Optional finite horseshoe sheets resolve in-plane AC current
         redistribution and report regional foil losses under the selected drive.
   v7.15.0 Short-circuit analysis adds a top-fed board model and separates
@@ -972,7 +974,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.16.0"
+__version__ = "7.17.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -3866,6 +3868,187 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     return path
 
 
+def _maxwell_shape_writers(w, temp_C=None):
+    def attrs(name, color, material, solve_inside):
+        if material == "copper" and temp_C is not None:
+            material = "PM_COPPER"
+        return ('["NAME:Attributes", "Name:=", "%s", "Flags:=", "", '
+                '"Color:=", "%s", "Transparency:=", 0, '
+                '"PartCoordinateSystem:=", "Global", "UDMId:=", "", '
+                '"MaterialValue:=", "\\"%s\\"", "SurfaceMaterialValue:=", '
+                '"\\"\\"", "SolveInside:=", %s, "ShellElement:=", False, '
+                '"ShellElementThickness:=", "0mm", "IsMaterialEditable:=", '
+                'True, "UseMaterialAppearance:=", False, "IsLightweight:=", '
+                'False]' % (name, color, material, solve_inside))
+
+    def swept_profile(name, profile, z0, height, color, material):
+        # Adjacent segments share a point index. An arc adds its through
+        # point and endpoint; the last endpoint closes the covered sheet.
+        points = [profile[0][1]]
+        segments = []
+        for kind, _start, *rest in profile:
+            segment = ["NAME:PLSegment", "SegmentType:=", "Arc" if kind == "arc" else "Line",
+                       "StartIndex:=", len(points) - 1, "NoOfPoints:=", len(rest) + 1]
+            if kind == "arc":
+                segment += ["NoOfSegments:=", "0"]  # native continuous arc
+            segments.append(segment)
+            points.extend(rest)
+        params = [
+            "NAME:PolylineParameters", "IsPolylineCovered:=", True, "IsPolylineClosed:=", True,
+            ["NAME:PolylinePoints"] + [
+                ["NAME:PLPoint", "X:=", "%.9fmm" % x, "Y:=", "%.9fmm" % y, "Z:=", "%.6fmm" % z0]
+                for x, y in points],
+            ["NAME:PolylineSegments"] + segments,
+            ["NAME:PolylineXSection", "XSectionType:=", "None", "XSectionOrient:=", "Auto",
+             "XSectionWidth:=", "0mm", "XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm",
+             "XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"],
+        ]
+        w("oEditor.CreatePolyline(%r," % params)
+        w("    %s)" % attrs(name, color, material, "True"))
+        w('oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", "%s", '
+          '"NewPartsModelFlag:=", "Model"],' % name)
+        w('    ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", '
+          '"DraftType:=", "Round", "CheckFaceFaceIntersection:=", False, '
+          '"SweepVectorX:=", "0mm", "SweepVectorY:=", "0mm", '
+          '"SweepVectorZ:=", "%.6fmm"])' % height)
+
+    return attrs, swept_profile
+
+
+def _write_maxwell_core(w, attrs, swept_profile, core, gap_mm, t_adh_um, z_top,
+                        pcb_bottom_clearance_mm, ferr_mat):
+    # ---- core assembly around the PCB ----
+    # v6.8: assembly-aware (E+E twins or E+I half-plus-plate) and
+    # bondline-aware; v6.9: ER half on the BOTTOM and I plate on TOP,
+    # and selectable PCB placement in the window. The adhesive t_adh
+    # separates the pieces at the ONE joint plane: the upper piece is
+    # shifted +t_adh, so the legs gap is exactly t_adh and, with the
+    # pole tip(s) recessed for the ground gap, the center separation is
+    # g + t_adh - matching assembly_A_L_nH(). The bondline volume is
+    # left as vacuum (adhesive er is irrelevant to the magnetostatic
+    # solve). ALL core geometry uses NOMINAL dims; MMC exists only in
+    # the fit/budget checks.
+    wh = core.window_h_nom
+    pth = core.plate_nom
+    t_adh = t_adh_um * 1e-3                        # mm
+    ei = core.wound_halves == 1                    # E+I assembly
+    ca, cb = core.a_nom, core.bd_nom
+    win_nom = core.window_total_nom
+    w("")
+    if gap_mm < 0 or gap_mm >= win_nom:
+        raise ValueError(
+            "center-post gap must satisfy 0 <= gap < %.3f mm (assembly "
+            "window height); got %.3f" % (win_nom, gap_mm))
+    # PCB placement: z_wf = window floor. None -> centered (legacy).
+    if pcb_bottom_clearance_mm is None:
+        c_bot = (win_nom - z_top) / 2.0
+        place = "centered in the window"
+    else:
+        c_bot = pcb_bottom_clearance_mm
+        place = "%.3f mm above the window floor" % c_bot
+    if c_bot < 0 or z_top + c_bot > win_nom:
+        raise ValueError(
+            "PCB does not fit: stack %.3f + bottom clearance %.3f "
+            "exceeds the %.3f mm nominal window" % (z_top, c_bot,
+                                                    win_nom))
+    z_wf = -c_bot                                  # window floor z
+    w("# Core assembly: %s, NOMINAL dims, ferrite."
+      % ("ER half below + I plate on top" if ei else "dual ER halves"))
+    # v7.6: outer legs and plates follow the datasheet outline (window arc,
+    # leg-tip flats at half the leg opening, corner radii) instead of a box
+    # with the window cylinder subtracted.
+    leg_frame = core_leg_frame(core, mmc=False)
+    leg_shape = _slot_shape(leg_frame)
+    w("# Outer legs: %s; corner radii %.2f / %.2f mm (outside / leg tip)."
+      % ("leg-tip flats %.3f mm apart" % core.c_nom
+         if leg_shape["kind"] == "flat" else "window arc to the leg edge",
+         leg_shape["ro"], leg_shape["rt"]))
+
+    def plate(name, z0, height):
+        hx, hy = ca / 2, cb / 2
+        r = min(core.r_outer, hx, hy)
+        if r <= 0:
+            w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", '
+              '"%.6fmm", "YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm", '
+              '"XSize:=", "%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
+              % (-hx, -hy, z0, ca, cb, height))
+            w("    %s)" % attrs(name, "(110 110 125)", ferr_mat, "True"))
+            return
+        k = r * (1 - np.sqrt(0.5))                 # arc mid-point inset
+        profile = []
+        corners = ((hx, hy), (-hx, hy), (-hx, -hy), (hx, -hy))
+        for i, (cx, cy) in enumerate(corners):
+            sx, sy = np.sign(cx), np.sign(cy)
+            px, py = corners[i - 1]
+            vertical = i % 2 == 0                   # side arriving at this corner
+            if vertical:
+                start, end = (cx, py - np.sign(py) * r), (cx, cy - sy * r)
+                arc_end = (cx - sx * r, cy)
+            else:
+                start, end = (px - np.sign(px) * r, cy), (cx - sx * r, cy)
+                arc_end = (cx, cy - sy * r)
+            profile.append(("line", start, end))
+            profile.append(("arc", end, (cx - sx * k, cy - sy * k), arc_end))
+        swept_profile(name, profile, z0, height, "(110 110 125)", ferr_mat)
+
+    if gap_mm > 0:
+        w("# CENTER-POST gap %.3f mm (%s)." % (gap_mm,
+          "pole tip recessed by g" if ei else
+          "each pole tip recessed by g/2"))
+    if t_adh > 0:
+        w("# ADHESIVE BONDLINE %.1f um: upper piece shifted +t, legs"
+          % t_adh_um)
+        w("# gap = t, center separation = g + t (assembly_A_L_nH).")
+    w("# PCB %s: clearance %.3f mm below / %.3f mm above the copper"
+      % (place, c_bot, win_nom - z_top - c_bot))
+    w("# stack (budget requires >= cu2core_z at MMC window).")
+    if ei:
+        iph = core.plate_h_nom if core.plate_h_nom else pth
+        # I PLATE ON TOP: bottom face t_adh above the ER leg tops
+        plate("CORE_TOP", z_wf + wh + t_adh, iph)
+        halves = [("BOT", z_wf)]
+    else:
+        halves = [("BOT", z_wf), ("TOP", z_wf + wh + t_adh)]
+    w("# Leftover window space stays empty (vacuum).")
+    g_half = gap_mm if ei else gap_mm / 2.0        # recess PER POLE TIP
+    for tag, leg_z0 in halves:
+        up = (tag == "TOP")
+        plate_z0 = leg_z0 + wh if up else leg_z0 - pth
+        plate("CORE_%s" % tag, plate_z0, pth)
+        pole_z0 = leg_z0 + (g_half if up else 0.0)  # E+I: BOT pole is
+        # built g shorter from below its tip via the height term next
+        w('oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", '
+          '"0mm", "YCenter:=", "0mm", "ZCenter:=", "%.6fmm", "Radius:=", '
+          '"%.6fmm", "Height:=", "%.6fmm", "WhichAxis:=", "Z", '
+          '"NumSides:=", "0"],'
+          % (pole_z0, core.din_nom / 2, wh - g_half))
+        w("    %s)" % attrs("POLE_%s" % tag, "(110 110 125)", ferr_mat,
+                            "True"))
+        for stag, side in (("R", +1), ("L", -1)):
+            swept_profile("LEG_%s_%s" % (tag, stag),
+                          _slot_segments(leg_frame, side), leg_z0, wh, "(110 110 125)", ferr_mat)
+        w('oEditor.Unite(["NAME:Selections", "Selections:=", '
+          '"CORE_%s,POLE_%s,LEG_%s_R,LEG_%s_L"],' % (tag, tag, tag, tag))
+        w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
+
+
+def _write_maxwell_region(w):
+    w('oEditor.CreateRegion(["NAME:RegionParameters", '
+      '"+XPaddingType:=", "Percentage Offset", "+XPadding:=", "100", '
+      '"-XPaddingType:=", "Percentage Offset", "-XPadding:=", "100", '
+      '"+YPaddingType:=", "Percentage Offset", "+YPadding:=", "100", '
+      '"-YPaddingType:=", "Percentage Offset", "-YPadding:=", "100", '
+      '"+ZPaddingType:=", "Percentage Offset", "+ZPadding:=", "100", '
+      '"-ZPaddingType:=", "Percentage Offset", "-ZPadding:=", "100"],')
+    w('    ["NAME:Attributes", "Name:=", "Region", "Flags:=", '
+      '"Wireframe#", "Color:=", "(255 255 255)", "Transparency:=", 1, '
+      '"PartCoordinateSystem:=", "Global", "UDMId:=", "", '
+      '"MaterialValue:=", "\\"vacuum\\"", "SurfaceMaterialValue:=", '
+      '"\\"\\"", "SolveInside:=", True, "ShellElement:=", False, '
+      '"ShellElementThickness:=", "0mm", "IsMaterialEditable:=", True, '
+      '"UseMaterialAppearance:=", False, "IsLightweight:=", False])')
+
+
 def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
                           stack: Stackup, pcb_margin: float = 1.5,
                           decimate: int = 4,
@@ -4031,48 +4214,7 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
           '"conductivity:=", "1e+06", "permeability:=", "1"])')
         ferr_mat = "PM_CORE_CONDUCTOR"
 
-    def attrs(name, color, material, solve_inside):
-        if material == "copper" and temp_C is not None:
-            material = "PM_COPPER"
-        return ('["NAME:Attributes", "Name:=", "%s", "Flags:=", "", '
-                '"Color:=", "%s", "Transparency:=", 0, '
-                '"PartCoordinateSystem:=", "Global", "UDMId:=", "", '
-                '"MaterialValue:=", "\\"%s\\"", "SurfaceMaterialValue:=", '
-                '"\\"\\"", "SolveInside:=", %s, "ShellElement:=", False, '
-                '"ShellElementThickness:=", "0mm", "IsMaterialEditable:=", '
-                'True, "UseMaterialAppearance:=", False, "IsLightweight:=", '
-                'False]' % (name, color, material, solve_inside))
-
-    def swept_profile(name, profile, z0, height, color, material):
-        # Adjacent segments share a point index. An arc adds its through
-        # point and endpoint; the last endpoint closes the covered sheet.
-        points = [profile[0][1]]
-        segments = []
-        for kind, _start, *rest in profile:
-            segment = ["NAME:PLSegment", "SegmentType:=", "Arc" if kind == "arc" else "Line",
-                       "StartIndex:=", len(points) - 1, "NoOfPoints:=", len(rest) + 1]
-            if kind == "arc":
-                segment += ["NoOfSegments:=", "0"]  # native continuous arc
-            segments.append(segment)
-            points.extend(rest)
-        params = [
-            "NAME:PolylineParameters", "IsPolylineCovered:=", True, "IsPolylineClosed:=", True,
-            ["NAME:PolylinePoints"] + [
-                ["NAME:PLPoint", "X:=", "%.9fmm" % x, "Y:=", "%.9fmm" % y, "Z:=", "%.6fmm" % z0]
-                for x, y in points],
-            ["NAME:PolylineSegments"] + segments,
-            ["NAME:PolylineXSection", "XSectionType:=", "None", "XSectionOrient:=", "Auto",
-             "XSectionWidth:=", "0mm", "XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm",
-             "XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"],
-        ]
-        w("oEditor.CreatePolyline(%r," % params)
-        w("    %s)" % attrs(name, color, material, "True"))
-        w('oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", "%s", '
-          '"NewPartsModelFlag:=", "Model"],' % name)
-        w('    ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", '
-          '"DraftType:=", "Round", "CheckFaceFaceIntersection:=", False, '
-          '"SweepVectorX:=", "0mm", "SweepVectorY:=", "0mm", '
-          '"SweepVectorZ:=", "%.6fmm"])' % height)
+    attrs, swept_profile = _maxwell_shape_writers(w, temp_C)
 
     winding_parts = {wd.name: [] for wd in plan.windings}
     layer_parts = {}                      # layer_bodies: turn object -> its parts
@@ -4233,119 +4375,8 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
         w('oEditor.Subtract(["NAME:Selections", "Blank Parts:=", "PCB", '
           '"Tool Parts:=", "%s"], ["NAME:SubtractParameters", '
           '"KeepOriginals:=", False])' % ",".join(bores))
-    # ---- core assembly around the PCB ----
-    # v6.8: assembly-aware (E+E twins or E+I half-plus-plate) and
-    # bondline-aware; v6.9: ER half on the BOTTOM and I plate on TOP,
-    # and selectable PCB placement in the window. The adhesive t_adh
-    # separates the pieces at the ONE joint plane: the upper piece is
-    # shifted +t_adh, so the legs gap is exactly t_adh and, with the
-    # pole tip(s) recessed for the ground gap, the center separation is
-    # g + t_adh - matching assembly_A_L_nH(). The bondline volume is
-    # left as vacuum (adhesive er is irrelevant to the magnetostatic
-    # solve). ALL core geometry uses NOMINAL dims; MMC exists only in
-    # the fit/budget checks.
-    wh = core.window_h_nom
-    pth = core.plate_nom
-    t_adh = t_adh_um * 1e-3                        # mm
-    ei = core.wound_halves == 1                    # E+I assembly
-    ca, cb = core.a_nom, core.bd_nom
-    win_nom = core.window_total_nom
-    w("")
-    if gap_mm < 0 or gap_mm >= win_nom:
-        raise ValueError(
-            "center-post gap must satisfy 0 <= gap < %.3f mm (assembly "
-            "window height); got %.3f" % (win_nom, gap_mm))
-    # PCB placement: z_wf = window floor. None -> centered (legacy).
-    if pcb_bottom_clearance_mm is None:
-        c_bot = (win_nom - z_top) / 2.0
-        place = "centered in the window"
-    else:
-        c_bot = pcb_bottom_clearance_mm
-        place = "%.3f mm above the window floor" % c_bot
-    if c_bot < 0 or z_top + c_bot > win_nom:
-        raise ValueError(
-            "PCB does not fit: stack %.3f + bottom clearance %.3f "
-            "exceeds the %.3f mm nominal window" % (z_top, c_bot,
-                                                    win_nom))
-    z_wf = -c_bot                                  # window floor z
-    w("# Core assembly: %s, NOMINAL dims, ferrite."
-      % ("ER half below + I plate on top" if ei else "dual ER halves"))
-    # v7.6: outer legs and plates follow the datasheet outline (window arc,
-    # leg-tip flats at half the leg opening, corner radii) instead of a box
-    # with the window cylinder subtracted.
-    leg_frame = core_leg_frame(core, mmc=False)
-    leg_shape = _slot_shape(leg_frame)
-    w("# Outer legs: %s; corner radii %.2f / %.2f mm (outside / leg tip)."
-      % ("leg-tip flats %.3f mm apart" % core.c_nom
-         if leg_shape["kind"] == "flat" else "window arc to the leg edge",
-         leg_shape["ro"], leg_shape["rt"]))
-
-    def plate(name, z0, height):
-        hx, hy = ca / 2, cb / 2
-        r = min(core.r_outer, hx, hy)
-        if r <= 0:
-            w('oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", '
-              '"%.6fmm", "YPosition:=", "%.6fmm", "ZPosition:=", "%.6fmm", '
-              '"XSize:=", "%.6fmm", "YSize:=", "%.6fmm", "ZSize:=", "%.6fmm"],'
-              % (-hx, -hy, z0, ca, cb, height))
-            w("    %s)" % attrs(name, "(110 110 125)", ferr_mat, "True"))
-            return
-        k = r * (1 - np.sqrt(0.5))                 # arc mid-point inset
-        profile = []
-        corners = ((hx, hy), (-hx, hy), (-hx, -hy), (hx, -hy))
-        for i, (cx, cy) in enumerate(corners):
-            sx, sy = np.sign(cx), np.sign(cy)
-            px, py = corners[i - 1]
-            vertical = i % 2 == 0                   # side arriving at this corner
-            if vertical:
-                start, end = (cx, py - np.sign(py) * r), (cx, cy - sy * r)
-                arc_end = (cx - sx * r, cy)
-            else:
-                start, end = (px - np.sign(px) * r, cy), (cx - sx * r, cy)
-                arc_end = (cx, cy - sy * r)
-            profile.append(("line", start, end))
-            profile.append(("arc", end, (cx - sx * k, cy - sy * k), arc_end))
-        swept_profile(name, profile, z0, height, "(110 110 125)", ferr_mat)
-
-    if gap_mm > 0:
-        w("# CENTER-POST gap %.3f mm (%s)." % (gap_mm,
-          "pole tip recessed by g" if ei else
-          "each pole tip recessed by g/2"))
-    if t_adh > 0:
-        w("# ADHESIVE BONDLINE %.1f um: upper piece shifted +t, legs"
-          % t_adh_um)
-        w("# gap = t, center separation = g + t (assembly_A_L_nH).")
-    w("# PCB %s: clearance %.3f mm below / %.3f mm above the copper"
-      % (place, c_bot, win_nom - z_top - c_bot))
-    w("# stack (budget requires >= cu2core_z at MMC window).")
-    if ei:
-        iph = core.plate_h_nom if core.plate_h_nom else pth
-        # I PLATE ON TOP: bottom face t_adh above the ER leg tops
-        plate("CORE_TOP", z_wf + wh + t_adh, iph)
-        halves = [("BOT", z_wf)]
-    else:
-        halves = [("BOT", z_wf), ("TOP", z_wf + wh + t_adh)]
-    w("# Leftover window space stays empty (vacuum).")
-    g_half = gap_mm if ei else gap_mm / 2.0        # recess PER POLE TIP
-    for tag, leg_z0 in halves:
-        up = (tag == "TOP")
-        plate_z0 = leg_z0 + wh if up else leg_z0 - pth
-        plate("CORE_%s" % tag, plate_z0, pth)
-        pole_z0 = leg_z0 + (g_half if up else 0.0)  # E+I: BOT pole is
-        # built g shorter from below its tip via the height term next
-        w('oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", '
-          '"0mm", "YCenter:=", "0mm", "ZCenter:=", "%.6fmm", "Radius:=", '
-          '"%.6fmm", "Height:=", "%.6fmm", "WhichAxis:=", "Z", '
-          '"NumSides:=", "0"],'
-          % (pole_z0, core.din_nom / 2, wh - g_half))
-        w("    %s)" % attrs("POLE_%s" % tag, "(110 110 125)", ferr_mat,
-                            "True"))
-        for stag, side in (("R", +1), ("L", -1)):
-            swept_profile("LEG_%s_%s" % (tag, stag),
-                          _slot_segments(leg_frame, side), leg_z0, wh, "(110 110 125)", ferr_mat)
-        w('oEditor.Unite(["NAME:Selections", "Selections:=", '
-          '"CORE_%s,POLE_%s,LEG_%s_R,LEG_%s_L"],' % (tag, tag, tag, tag))
-        w('    ["NAME:UniteParameters", "KeepOriginals:=", False])')
+    _write_maxwell_core(w, attrs, swept_profile, core, gap_mm, t_adh_um, z_top,
+                        pcb_bottom_clearance_mm, ferr_mat)
     # ---- loop closure jumpers + excitations + matrix + setup ----
     # Each winding is closed with a copper jumper above the board:
     # radial stub out from each terminal via, an arc at R_j through the
@@ -4531,20 +4562,7 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     w('    ["NAME:SubtractParameters", "KeepOriginals:=", True])')
     w("")
     w("# region, excitations, inductance matrix, magnetostatic setup")
-    w('oEditor.CreateRegion(["NAME:RegionParameters", '
-      '"+XPaddingType:=", "Percentage Offset", "+XPadding:=", "100", '
-      '"-XPaddingType:=", "Percentage Offset", "-XPadding:=", "100", '
-      '"+YPaddingType:=", "Percentage Offset", "+YPadding:=", "100", '
-      '"-YPaddingType:=", "Percentage Offset", "-YPadding:=", "100", '
-      '"+ZPaddingType:=", "Percentage Offset", "+ZPadding:=", "100", '
-      '"-ZPaddingType:=", "Percentage Offset", "-ZPadding:=", "100"],')
-    w('    ["NAME:Attributes", "Name:=", "Region", "Flags:=", '
-      '"Wireframe#", "Color:=", "(255 255 255)", "Transparency:=", 1, '
-      '"PartCoordinateSystem:=", "Global", "UDMId:=", "", '
-      '"MaterialValue:=", "\\"vacuum\\"", "SurfaceMaterialValue:=", '
-      '"\\"\\"", "SolveInside:=", True, "ShellElement:=", False, '
-      '"ShellElementThickness:=", "0mm", "IsMaterialEditable:=", True, '
-      '"UseMaterialAppearance:=", False, "IsLightweight:=", False])')
+    _write_maxwell_region(w)
     w('oModule = oDesign.GetModule("BoundarySetup")')
     w("# STRANDED sources: matrix setup rejects solid sheet sources")
     w("# ('invalid source for matrix setup'); at DC the distribution is")
@@ -9970,12 +9988,22 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
                                sweep_step_hz: float = 100e3,
                                t_adh_um: float = 0.0,
                                pcb_bottom_clearance_mm: float = None,
-                               temp_C: float = 25.0) -> str:
+                               temp_C: float = 25.0, *,
+                               terminal_mode: str = "jumper", short_pair=None,
+                               match_jumper_barrels: bool = False) -> str:
     """Maxwell 3D EDDY CURRENT build script: the purpose-fit AC-loss
     validation for a cored transformer (per Ansys guidance, Maxwell -
     not Q3D - is the recommended tool for transformer analysis).
 
-    Same verified geometry and closed-loop excitation topology as the
+    terminal_mode="pad_port" exports one device-level matrix at f_hz and,
+    for multiple windings, a direct short driven at I_primary_A peak.
+    short_pair may be a (driven, shorted) pair of winding names. Set
+    match_jumper_barrels=True for the barrel geometry of the jumper model
+    when comparing fixtures. The default pad-port geometry uses PCB annular lands. This mode
+    does not use the classic voltage/load or sweep settings. It requires
+    HFSS 3D Layout and Maxwell AC Magnetic A-Phi in AEDT 2025 R2 or later.
+
+    The default terminal_mode="jumper" uses the same geometry and closed-loop excitation topology as the
     magnetostatic export (jumper-closed loops with one internal sheet
     terminal each - the sanctioned method; nothing needs to touch the
     region wall), transformed to:
@@ -10008,6 +10036,21 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
     import tempfile
     from pathlib import Path
 
+    if terminal_mode == "pad_port":
+        from planar_magnetics_pad_export import export_pad_port_script
+        return export_pad_port_script(
+            path, d, plan, stack, pcb_margin=pcb_margin, core=core,
+            gap_mm=gap_mm, mat=mat, material_grade=material_grade,
+            f_hz=f_hz, I_primary_A=I_primary_A, t_adh_um=t_adh_um,
+            pcb_bottom_clearance_mm=pcb_bottom_clearance_mm, temp_C=temp_C,
+            freq_dep_material=freq_dep_material, short_pair=short_pair,
+            match_jumper_barrels=match_jumper_barrels)
+    if terminal_mode != "jumper":
+        raise ValueError("Select 'jumper' or 'pad_port' for terminal_mode")
+    if short_pair is not None:
+        raise ValueError("short_pair applies to the pad-port export")
+    if match_jumper_barrels:
+        raise ValueError("match_jumper_barrels applies to the pad-port export")
     ws = plan.windings
     plan.validate()
     primaries = plan.of_role("primary")

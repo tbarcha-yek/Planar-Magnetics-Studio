@@ -1,6 +1,25 @@
-# Maxwell direct short-circuit test
+# Maxwell transformer tests
 
-Use this test to obtain the 500 kHz primary-referred resistance and inductance of the PM_FWX_01 5:2 transformer with its secondary shorted. Both scripts are available in [PM_FWX_01_Maxwell_Short_Test.zip](PM_FWX_01_Maxwell_Short_Test.zip). Extract the ZIP before running them.
+The PM_FWX_01 tests use the included five-turn primary and two-turn secondary with three parallel foils per secondary turn. Studio 7.17.0 provides a standalone measurement at the PCB pads. The original fixture scripts reproduce the reference measurement with copper jumpers. [Original fixture scripts (ZIP)](PM_FWX_01_Maxwell_Short_Test.zip)
+
+## Run the pad-port comparison
+
+1. Download the standalone script. Open AEDT with Maxwell 3D and HFSS 3D Layout available. Use 2026 R1 or later, or 2025 R2 with **Tools → Options → General Options → Desktop Configuration → Beta Options → Maxwell AC Magnetic A-Phi Solution** enabled. You can start with an empty AEDT session. [pm_fwx_01_pad_ports.py](pm_fwx_01_pad_ports.py)
+2. Choose **Tools → Run Script** and select the downloaded file. At 500 kHz and 100 °C it runs four cases on separate designs. The first three drive P1 alone, S1 alone and both together in phase at 1 A peak per active port. Each idle winding has zero net terminal current. The fourth drives P1 at 1 A peak and imposes a floating 0 V between the S1 pads, so Maxwell solves the secondary current.
+3. Open the **PM_PadPort_…** folder printed in the AEDT Message Manager. Start with **pad_port_summary.txt**. The folder also holds the saved **PM_pad_ports.aedt** project and its winding layout. Keep them together when reopening the results.
+
+| Output | What to compare |
+|---|---|
+| `rac_matrix.csv` | The copper resistance matrix in mΩ. Each diagonal includes heat in all PCB copper with one port driven. The mutual term comes from the change in total heat when both currents flow. |
+| `direct_short.csv` | Primary-referred copper resistance in mΩ and, when available, short-circuit inductance in nH and the complex secondary current. Compare the independent short against the short predicted by reducing the matrix. |
+| `pad_port_runs.csv` | Per-case peak terminal phasors, average copper power, power source and magnetic energy when available. The total power repeats on each port row for a case. |
+| `*.conv` and `*_report_notes.txt` | Per-case convergence histories when available and reporting diagnostics. A blank phasor or energy field means that observable was unavailable. A stopped run writes `run_error.txt`. |
+
+**Polarity.** Pad-port results use Studio's winding order and sign convention. Positive current enters IN. To compare an original PM_FWX_01 **raw Maxwell** matrix to the new one, reverse the sign of both mutual entries and of the old secondary current. The two diagonals and primary-referred short results keep their signs. The published Studio benchmark already applies this conversion. Its 500 kHz jumper matrix predicts about 47.32 mΩ and 29.36 nH at the fixture. The pad-port script produces the corresponding values at the PCB contacts when you run it. [Published transformer benchmark](../WINDING_FIELD_BENCHMARK.md#pm_fwx_01-transformer)
+
+**Copper geometry.** The standalone PM_FWX_01 script ships with `MATCH_JUMPER_BARRELS = True` so you can run the comparison as downloaded. It keeps the internal foil and barrel dimensions of the original Maxwell fixture. In Studio, choose **Match jumper-model barrels** to reproduce this run. To model the fabricated board’s regular annular lands, choose **PCB annular lands** (Studio’s pad-port default), or change the script setting to `False`. Contacts lie on the top surface in both cases. Each run records the choice in `run_inputs.json`.
+
+**Reference plane.** Each IN or OUT port groups its cluster's surface contacts into one equipotential electrode. Current reaches the foils through the board's own copper. Removing the external pins and arcs also changes the field and current distribution. Even with matched barrels, the difference between solves can include a change in device copper loss as well as the fixture's own loss. The pad-port extraction uses a real ferrite permeability and lossless dielectric so that its dissipated power represents copper heat. [Ansys layout-port model](https://ansyshelp.ansys.com/public/views/secured/electronics/v261/en/subsystems/maxwell/content/maxwell/TransientAPhi_3DLayout.htm)
 
 ## If the direct short is already solved
 
@@ -18,7 +37,7 @@ With the same solved direct-short design active, extract the current [saved-fiel
 
 Start with **secondary_regions.txt** in the output folder shown in the Message Manager. Check each layer's sum before interpreting the spatial breakdown. The script also writes **secondary_regions.csv** for local analysis.
 
-## Run in AEDT
+## Run the copper-jumper fixture in AEDT
 
 1. If you have the original PM_FWX_01 **Maxwell 3D Eddy Current** project, open it and activate `planar_xfmr_eddy`. If you closed it without saving, open AEDT and choose **Tools → Run Script**. Run [pm_fwx_01_build_eddy.py](pm_fwx_01_build_eddy.py), save the project in your preferred folder, and leave `planar_xfmr_eddy` active. The builder recreates the ungapped transformer from the bundled Studio settings, including the fixture and the secondary's three parallel foils per turn. Proceed directly to step 2. The test runs its own solve.
 2. In AEDT choose **Tools → Run Script** and run `pm_fwx_01_direct_short.py` from this folder. The script creates its own project, copies the active design, and names a fresh results directory `PM_FWX_01_short_*` beside the original project. The Message Manager shows its exact path.

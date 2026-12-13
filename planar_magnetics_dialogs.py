@@ -162,7 +162,8 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
     """Validate in place so a correction preserves the other export inputs.
 
     A field is (key, caption, default, choices): a list of choices gives a
-    drop-down, "text" a free-text entry, and None a number."""
+    drop-down, "text" a free-text entry, and None a number. The Maxwell
+    export can supply notes keyed by its winding-terminal choice."""
     title = title.partition(" - parameters")[0]
     win = tk.Toplevel(parent)
     win.title(title)
@@ -180,12 +181,14 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
     body = _scroll_body(panel)
     body.columnconfigure(1, weight=1)
     if note:
-        _label(body, note, 10, MUTED, justify="left", wraplength=460).grid(
-            row=0, column=0, columnspan=2, sticky="we", padx=16, pady=(13, 8))
+        note_label = _label(body, "" if isinstance(note, dict) else note, 10, MUTED,
+                            justify="left", wraplength=460)
+        note_label.grid(row=0, column=0, columnspan=2, sticky="we", padx=16, pady=(13, 8))
     entries = {}
+    labels = {}
     for row, (key, caption, default, choices) in enumerate(fields, 1):
-        _label(body, caption, 10, wraplength=255, justify="left").grid(
-            row=row, column=0, sticky="w", padx=(16, 8), pady=4)
+        labels[key] = _label(body, caption, 10, wraplength=255, justify="left")
+        labels[key].grid(row=row, column=0, sticky="w", padx=(16, 8), pady=4)
         if choices and choices != "text":
             entry = ttk.Combobox(body, values=choices, state="readonly", width=13)
             entry.set(default)
@@ -196,11 +199,29 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
         entries[key] = entry
     if "drive" in entries:
         def update_drive(_event=None):
+            pad = ("terminals" in entries and entries["terminals"].current() == 1)
             voltage = entries["drive"].get() == "voltage"
-            for key, active in (("V_in", voltage), ("I_load", voltage), ("I_pri", not voltage)):
+            for key, active in (("drive", not pad), ("s0", not pad), ("s1", not pad), ("ds", not pad),
+                                ("V_in", not pad and voltage), ("I_load", not pad and voltage),
+                                ("I_pri", not pad and not voltage), ("short_pair", pad), ("I_short", pad),
+                                ("pad_contacts", pad)):
                 if key in entries:
-                    entries[key].configure(state="normal" if active else "disabled")
+                    widget = entries[key]
+                    state = "readonly" if isinstance(widget, ttk.Combobox) else "normal"
+                    widget.configure(state=state if active else "disabled")
+                    # Keep the classic drive's inactive numeric fields visible; remove
+                    # whole-mode options when that option would be ignored on export.
+                    visible = pad == (key in ("short_pair", "I_short", "pad_contacts"))
+                    for item in (widget, labels[key]):
+                        if visible:
+                            item.grid()
+                        else:
+                            item.grid_remove()
+            if isinstance(note, dict):
+                note_label.configure(text=note[entries["terminals"].get()])
         entries["drive"].bind("<<ComboboxSelected>>", update_drive)
+        if "terminals" in entries:
+            entries["terminals"].bind("<<ComboboxSelected>>", update_drive)
         update_drive()
 
     if "nets" in entries and "sigma" in entries:

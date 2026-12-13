@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.17.0 Maxwell Eddy Current export adds a jumper-free pad-port model.
   v7.16.0 AC resistance adds a horseshoe sheet model and foil-region loss results.
   v7.15.0 The short-circuit view compares device ports with the Maxwell
           top-fed board and closure, and reports the heat in each current path.
@@ -332,6 +333,8 @@ def _core_outline_note(name):
 
 
 Q3D_NETS = ("one per winding", "one per layer")     # v7.9: the Q3D export's net choice
+EDDY_TERMINALS = ("Copper jumpers", "Jumper-free pad ports")
+EDDY_PAD_CONTACTS = ("PCB annular lands", "Match jumper-model barrels")
 GLOBAL_CUTOUT_MARGIN = 0.15      # mm, diametral; the default for every pcb2core_* value
 # v7.9.1 wording. IPC-2221 Table 6-1, 31-50 V: column A5 (external conductors
 # with conformal coating) asks for 0.13 mm and column B2 (uncoated external)
@@ -2303,7 +2306,7 @@ class CoilApp(tk.Tk):
         self.canvas3d.get_tk_widget().configure(background=palette["stage"])
         self.canvas3d.draw()
 
-    def _param_dialog(self, title: str, fields: list, note: str = None,
+    def _param_dialog(self, title: str, fields: list, note=None,
                       accept_label: str = None):
         if accept_label:
             return ask_export(self, title, fields, note, accept_label=accept_label)
@@ -2381,7 +2384,11 @@ class CoilApp(tk.Tk):
         primaries = self.winding_plan.of_role("primary")
         secondaries = self.winding_plan.of_role("secondary")
         drives = ["current"] if len(primaries) > 1 else ["voltage", "current"]
-        fields = [("f", "Solve frequency (kHz)", "%g" % self.default_f_khz, None),
+        names = [w.name for w in self.winding_plan.windings]
+        pairs = {f"{a} → {b}": (a, b) for a in names for b in names if a != b}
+        fields = [("terminals", "Winding terminals", EDDY_TERMINALS[0], EDDY_TERMINALS),
+                  ("pad_contacts", "Contact geometry", EDDY_PAD_CONTACTS[0], EDDY_PAD_CONTACTS),
+                  ("f", "Solve frequency (kHz)", "%g" % self.default_f_khz, None),
                   ("temp", "Solution temperature (°C)", "%g" % self.default_temp_C, None),
                   ("drive", "Excitation", drives[0], drives)]
         if "voltage" in drives:
@@ -2392,14 +2399,24 @@ class CoilApp(tk.Tk):
                        ("s0", "Sweep start (kHz)", "50", None),
                        ("s1", "Sweep stop (kHz)", "950", None),
                        ("ds", "Sweep step (kHz)", "100", None)])
+        if pairs:
+            default_pair = (f"{primaries[0].name} → {secondaries[0].name}" if secondaries
+                            else next(iter(pairs)))
+            fields.extend([("short_pair", "Direct short: driven → shorted", default_pair, tuple(pairs)),
+                           ("I_short", "Direct-short drive (A peak)", "1.0", None)])
         note = ("Voltage drive solves current with a resistive load on each secondary. "
                 "Current drive imposes balanced ampere-turns."
                 if secondaries and "voltage" in drives else
                 "Current drive applies the same peak current to each primary."
                 if len(primaries) > 1 else
                 "Choose the sinusoidal voltage or current applied to this winding.")
+        result_note = ("Extracts the winding matrix, then drives one winding while shorting another at its pads."
+                       if pairs else "Extracts the single-winding matrix at the selected frequency.")
+        where = f" Gap {self.gap_mm:.3f} mm, bondline {self.t_adh_um:g} µm."
         prm = self._param_dialog("Maxwell Eddy Current export - parameters", fields,
-                                 note=f"{note} Gap {self.gap_mm:.3f} mm, bondline {self.t_adh_um:g} µm.")
+                                 note={EDDY_TERMINALS[0]: note + where,
+                                       EDDY_TERMINALS[1]: result_note + " Requires Maxwell and HFSS 3D Layout "
+                                       "in AEDT 2025 R2 or later." + where})
         if not prm:
             return
         try:
@@ -2407,17 +2424,23 @@ class CoilApp(tk.Tk):
             tC = float(prm["temp"])
             if not -75 <= tC <= 250:
                 raise ValueError("solution temperature out of range")
-            V_in = float(prm.get("V_in", 20.0))
-            I_load = float(prm.get("I_load", 5.0))
-            I_pri = float(prm["I_pri"])
-            s0, s1, ds = (float(prm["s0"]), float(prm["s1"]),
-                          float(prm["ds"]))
-            if s1 < s0:
-                raise ValueError("Sweep stop must equal or exceed the start frequency")
+            pad_ports = prm.get("terminals", EDDY_TERMINALS[0]) == EDDY_TERMINALS[1]
+            if pad_ports:
+                options = dict(terminal_mode="pad_port", short_pair=pairs.get(prm.get("short_pair")),
+                               match_jumper_barrels=prm["pad_contacts"] == EDDY_PAD_CONTACTS[1],
+                               I_primary_A=float(prm.get("I_short", 1.0)))
+            else:
+                s0, s1 = float(prm["s0"]), float(prm["s1"])
+                if s1 < s0:
+                    raise ValueError("Sweep stop must equal or exceed the start frequency")
+                options = dict(drive=prm["drive"], I_primary_A=float(prm["I_pri"]),
+                               V_in_V=float(prm.get("V_in", 20.0)), I_load_A=float(prm.get("I_load", 5.0)),
+                               sweep_start_hz=s0 * 1e3, sweep_stop_hz=s1 * 1e3,
+                               sweep_step_hz=float(prm["ds"]) * 1e3)
         except ValueError as exc:
             messagebox.showerror("Eddy export", str(exc)); return
         path = filedialog.asksaveasfilename(
-            title="Export Maxwell Eddy Current script",
+            title="Export jumper-free pad-port script" if pad_ports else "Export Maxwell Eddy Current script",
             defaultextension=".py",
             filetypes=[("AEDT script", "*.py")], parent=self)
         if not path:
@@ -2429,18 +2452,17 @@ class CoilApp(tk.Tk):
                 gap_mm=self.gap_mm,
                 mat=self._current_mat(), t_adh_um=self.t_adh_um,
                 material_grade=self.core_material, f_hz=f_khz * 1e3,
-                drive=prm["drive"], I_primary_A=I_pri,
-                V_in_V=V_in, I_load_A=I_load,
-                sweep_start_hz=s0 * 1e3, sweep_stop_hz=s1 * 1e3,
-                sweep_step_hz=ds * 1e3, temp_C=tC,
-                pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
+                temp_C=tC, pcb_bottom_clearance_mm=self.pcb_c_bot_mm, **options)
         except (ValueError, OSError) as exc:
             messagebox.showerror("Eddy export failed", str(exc)); return
-        messagebox.showinfo(
-            "Maxwell Eddy script exported",
-            "Wrote %s\n\nRun the script in AEDT using Tools → Run Script, then Analyze. "
-            "The design uses %s drive. Per-winding copper loss and the R/L matrix "
-            "are available after the solve." % (path, prm["drive"]), parent=self)
+        if pad_ports:
+            instructions = ("Run the script in AEDT 2025 R2 or later using Tools → Run Script. "
+                            "The device contacts are at the winding terminal pads.")
+        else:
+            instructions = ("Run the script in AEDT using Tools → Run Script, then Analyze. "
+                            "The design uses %s drive. Per-winding copper loss and the R/L matrix "
+                            "are available after the solve." % prm["drive"])
+        messagebox.showinfo("Maxwell Eddy script exported", f"Wrote {path}\n\n{instructions}", parent=self)
 
     def export_q3d_file(self):
         prm = self._param_dialog(
