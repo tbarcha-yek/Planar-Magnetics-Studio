@@ -1,6 +1,6 @@
 # PM_FWX_01 Eddy Current comparison
 
-Each script builds one Maxwell 3D Eddy Current design in AEDT 2024 R2. All three use the same ungapped ER23/3.6/13 core, 3C95_simple material, centered eleven-layer winding stack, 500 kHz frequency and 100 °C copper conductivity.
+Each of the three export scripts builds one Maxwell 3D Eddy Current design in AEDT 2024 R2. All three use the same ungapped ER23/3.6/13 core, 3C95_simple material, centered eleven-layer winding stack, 500 kHz frequency and 100 °C copper conductivity.
 
 | Script | Copper geometry |
 | --- | --- |
@@ -18,3 +18,15 @@ Each script builds one Maxwell 3D Eddy Current design in AEDT 2024 R2. All three
 With the signed winding references of this sample, the two currents are in phase and their ampere-turns oppose. The same balanced power can be calculated from any of the three winding matrices. With resistance entries in mΩ, average copper loss in mW is `(R11 + 5 R12 + 6.25 R22) / 2`. The earlier jumper run reported **23.62 mW**. [Studio benchmark](../../WINDING_FIELD_BENCHMARK.md#pm_fwx_01-transformer)
 
 The source geometry is the bundled [PM_FWX_01 settings](../../PM_FWX_01_Q3D_layers_sample/PM_FWX_01_settings.json). To export it again from Studio, load the settings and choose **Export → Maxwell Eddy Current (3 scripts)**. Set 500 kHz, 100 °C and 1 A peak primary.
+
+## Separate secondary PCB and lead heat in the saved boundary solution
+
+Open the saved boundary project with its matching `.aedtresults` folder and activate `pm_fwx_01_eddy_boundary`. In AEDT 2024 R2 choose **Tools → Run Script** and select [pm_fwx_01_boundary_secondary_loss.py](pm_fwx_01_boundary_secondary_loss.py). This standalone script post-processes the saved 500 kHz fields. It prints the two losses and the path to `secondary_loss.txt` in Message Manager. The text file is in a new `PM_Boundary_S1_*` folder beside the project.
+
+The PCB row includes all secondary foil, pad and via copper between the board faces. The external row includes both secondary leads from the top face to the vacuum wall. The script integrates cycle-average ohmic loss on the united S1 solid using two temporary non-model boxes, then removes them. It checks the regional sum against the whole S1 integral and Maxwell's secondary winding report. The PCB row gives the heat physically dissipated on the board with the leads present.
+
+| PM_FWX_01 at balanced peak currents | Primary copper (mW) | Secondary copper (mW) | Total copper (mW) |
+| --- | ---: | ---: | ---: |
+| Boundary leads, winding report | 10.444892 | 12.973887 | 23.418779 |
+| Terminal jumpers, new export winding report | 10.874069 | 12.668605 | 23.542674 |
+| Closed rings, reduced R matrix | — | — | 12.804935 |
