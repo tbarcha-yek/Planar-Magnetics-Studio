@@ -199,7 +199,7 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
         entries[key] = entry
     if "drive" in entries:
         def update_drive(_event=None):
-            pad = ("terminals" in entries and entries["terminals"].current() == 1)
+            pad = ("terminals" in entries and entries["terminals"].current() > 0)
             voltage = entries["drive"].get() == "voltage"
             for key, active in (("drive", not pad), ("s0", not pad), ("s1", not pad), ("ds", not pad),
                                 ("V_in", not pad and voltage), ("I_load", not pad and voltage),

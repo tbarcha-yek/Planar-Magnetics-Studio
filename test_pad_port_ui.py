@@ -1,4 +1,4 @@
-"""Exercise both terminal models at the Maxwell Eddy Current export entry point."""
+"""Exercise the three solver and terminal choices at the Maxwell export entry point."""
 import types
 import unittest
 from unittest import mock
@@ -65,6 +65,19 @@ class PadPortExportUiTests(unittest.TestCase):
         self.assertIsNone(kwargs["short_pair"])
         self.assertIs(kwargs["match_jumper_barrels"], False)
 
+    def test_transient_pad_ports_use_selected_short_and_copper_without_sweep(self):
+        def select(values):
+            return dict(values, terminals="Transient A-Phi pad ports (2024 R2+)",
+                        f="500", temp="100", short_pair="S1 → P1", I_short="0.25",
+                        pad_contacts="Match jumper-model barrels", s1="unused")
+        kwargs = self.export(select)
+        self.assertEqual(kwargs["terminal_mode"], "transient_pad_port")
+        self.assertEqual(kwargs["short_pair"], ("S1", "P1"))
+        self.assertEqual((kwargs["f_hz"], kwargs["temp_C"], kwargs["I_primary_A"]),
+                         (500000., 100., .25))
+        self.assertIs(kwargs["match_jumper_barrels"], True)
+        self.assertNotIn("sweep_step_hz", kwargs)
+
     def test_toolkit_preserves_options_and_routes_to_pad_exporter(self):
         target = types.ModuleType("planar_magnetics_pad_export")
         target.export_pad_port_script = mock.Mock(return_value="result-path.py")
@@ -81,6 +94,14 @@ class PadPortExportUiTests(unittest.TestCase):
                          (500e3, 100, ("S1", "P1")))
         self.assertFalse(kwargs["freq_dep_material"])
         self.assertIs(kwargs["match_jumper_barrels"], True)
+        self.assertIs(kwargs["transient"], False)
+
+    def test_toolkit_selects_transient_pad_port_emitter(self):
+        with mock.patch("planar_magnetics_pad_export.export_pad_port_script") as emit:
+            pm.export_maxwell_eddy_script("td.py", object(), self.plan, object(),
+                                          terminal_mode="transient_pad_port", short_pair=("P1", "S1"))
+        self.assertIs(emit.call_args.kwargs["transient"], True)
+        self.assertEqual(emit.call_args.kwargs["short_pair"], ("P1", "S1"))
 
 
 if __name__ == "__main__":

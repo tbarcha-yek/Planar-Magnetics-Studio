@@ -1,6 +1,24 @@
 # Maxwell transformer tests
 
-The PM_FWX_01 tests use the included five-turn primary and two-turn secondary with three parallel foils per secondary turn. Studio 7.17.0 provides a standalone measurement at the PCB pads. The original fixture scripts reproduce the reference measurement with copper jumpers. [Original fixture scripts (ZIP)](PM_FWX_01_Maxwell_Short_Test.zip)
+The PM_FWX_01 tests use the included five-turn primary and two-turn secondary with three parallel foils per secondary turn. The standalone scripts below measure at the PCB pads. The original fixture scripts reproduce the reference measurement with copper jumpers. [Original fixture scripts (ZIP)](PM_FWX_01_Maxwell_Short_Test.zip)
+
+## Run the 2024 R2 transient pad-port comparison
+
+1. Start **AEDT 2024 R2** with **Maxwell 3D** and **HFSS 3D Layout** available. Choose **Tools → Run Script** and select the standalone file. An empty AEDT session is sufficient. [pm_fwx_01_transient_pad_ports.py](pm_fwx_01_transient_pad_ports.py)
+2. The script builds PM_FWX_01 at **500 kHz and 100 °C** using the foil and barrel dimensions of the original jumper fixture. The top-side terminal pads supply current to the board. To reproduce the setup from Studio, open **Export → Maxwell Eddy Current**, select **Transient A-Phi pad ports (2024 R2+)** and **Match jumper-model barrels**, drive P1 at **1 A peak** and short S1.
+3. The matrix uses three sinusoidal excitations. It drives P1 alone, S1 alone and both in phase at 1 A peak each. An idle winding has zero net terminal current. A fourth excitation drives P1 while imposing a floating **0 V** between the S1 terminals. Maxwell solves the current in each of the three parallel foils per secondary turn. Each cycle lasts **2 µs**.
+4. Open the **PM_TransientPadPort_…** folder printed in the AEDT Message Manager and start with **pad_port_summary.txt**. The default run solves the four drives at 64 time steps per cycle, then repeats them at 128. At 500 kHz these steps are **31.25 ns** and **15.625 ns**, respectively. Budget for at least eight transient solves.
+5. Read **transient_convergence.csv** before comparing results. The script starts with eight cycles and can extend a drive to 16 or 32 cycles while checking that the last three periods repeat and that the DC offset has decayed. Compare the coarse and fine resistance entries in mΩ and the short-circuit inductance in nH. A time-step check measures time-discretization sensitivity. Spatial mesh accuracy requires its own check.
+
+| File | What to read |
+|---|---|
+| `rac_matrix.csv` | Compare the two diagonals and the signed mutual copper resistance. |
+| `direct_short.csv` | Compare the independently solved primary-referred resistance and inductance with the reduction of the complex terminal matrix. `Rsc_from_copper_matrix_mOhm` also predicts short-circuit heating using the copper resistance matrix and the secondary current ratio calculated from the open-port solves. |
+| `pad_port_runs.csv` | Check the loss source and terminal fundamentals for each drive. When average input power supplies a loss estimate, inspect the time-step check. Reactive voltage can greatly exceed the resistive drop in an open-secondary run. |
+
+For a single 1 A peak drive, **twice the cycle-average copper loss in watts** gives the corresponding diagonal resistance in ohms. For the in-phase drive, subtract both single-drive losses from the combined loss to obtain the signed mutual resistance in ohms. The transient solver's built-in resistance matrix reports DC conduction resistance. The script uses the sinusoidal waveforms for AC extraction. The direct short yields primary input impedance from the fundamental voltage divided by the fundamental current. Its imaginary part divided by `2πf` gives short-circuit inductance. [Ansys 2024 R2 transient formulation and port definitions](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/Maxwell/Content/3DTransientSolutionAPhiFormulation.htm)
+
+**Comparing with the original fixture.** Positive pad current enters IN. For the original raw PM_FWX_01 jumper matrix, reverse both mutual entries to put it in this pad-port convention. The two diagonals and primary-referred direct-short resistance and inductance keep their signs. Removing the jumper can change current sharing among the foils and stored field energy as well as eliminating the jumper's own heat. [Published fixture benchmark](../WINDING_FIELD_BENCHMARK.md#pm_fwx_01-transformer)
 
 ## Run the pad-port comparison
 

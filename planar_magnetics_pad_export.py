@@ -2,6 +2,7 @@
 import json
 import math
 import os
+from inspect import getsource
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from textwrap import indent
@@ -41,7 +42,8 @@ def _comparison_mu(mat, grade, frequency, freq_dep_material):
 def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, gap_mm=0.,
                            mat=None, material_grade=None, f_hz=350e3, I_primary_A=1.,
                            t_adh_um=0., pcb_bottom_clearance_mm=None, temp_C=25.,
-                           short_pair=None, freq_dep_material=True, match_jumper_barrels=False):
+                           short_pair=None, freq_dep_material=True, match_jumper_barrels=False,
+                           transient=False):
     """Write a single Tools > Run Script file. All distances in the layout spec are mm."""
     from planar_magnetics_pad_layout import jumper_barrel_contacts, layout_spec
 
@@ -74,23 +76,42 @@ def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, g
                       copper_sigma_S_m=1000. / pm._rho_cu(temp_C), primary=primary,
                       secondary=secondary, short_peak_A=float(I_primary_A),
                       layout=geometry)
+    if transient:
+        requirements = ("# Transient A-Phi. AEDT Tools > Run Script, 2024 R2 or newer.\n"
+                        "# Requires Maxwell 3D and HFSS 3D Layout. Start with an empty session or an open project.\n")
+        controls = ("# Samples per period, initial and maximum settling periods, relative repeat tolerance,\n"
+                    "# and a second solve at half the timestep to check numerical convergence.\n"
+                    "TRANSIENT_SETTINGS = dict(steps_per_cycle=64, cycles=8, max_cycles=32, "
+                    "repeat_tolerance=0.005, refine=True)\n")
+    else:
+        requirements = ("# AEDT Tools > Run Script. Requires Maxwell 3D and HFSS 3D Layout, 2025 R2 or newer.\n"
+                        "# The AC Magnetic A-Phi layout feature is beta in 2025 R2.\n")
+        controls = ""
     # Deterministic, ASCII JSON keeps user names and floats safe in IronPython source.
     header = ('# -*- coding: utf-8 -*-\n'
               '# Planar Magnetics Studio ' + pm.__version__ + ' | jumper-free pad-port comparison\n'
-              '# AEDT Tools > Run Script. Requires Maxwell 3D and HFSS 3D Layout, 2025 R2 or newer.\n'
-              '# The AC Magnetic A-Phi layout feature is beta in 2025 R2.\n'
+              + requirements + controls +
               '# Each run creates a new project and output folder. Copper is the only dissipative material.\n'
               '# Set True to compare with the barrel-and-foil copper in the original jumper model.\n'
               'MATCH_JUMPER_BARRELS = ' + str(bool(match_jumper_barrels)) + '\n'
               'LEGACY_BARREL_CONTACTS = ' + repr(dict(sorted(barrel_geometry.items()))) + '\n'
               'import json\nPAD_MODEL = json.loads(' +
               repr(json.dumps(parameters, sort_keys=True, allow_nan=False, separators=(",", ":"))) + ')\n')
-    files = ("planar_magnetics_pad_layout_aedt.py", "planar_magnetics_pad_aedt.py",
-             "planar_magnetics_pad_results.py")
     folder = Path(__file__).resolve().parent
-    parts = [header, _core_commands(core, stack, gap_mm, t_adh_um, pcb_bottom_clearance_mm, mu_r)]
+    parts = [header, _core_commands(core, stack, gap_mm, t_adh_um, pcb_bottom_clearance_mm, mu_r),
+             (folder / "planar_magnetics_pad_layout_aedt.py").read_text(encoding="utf-8")]
+    if transient:
+        # Both releases import the same EDB and expose its ports as Maxwell properties.
+        # Embed only the common functions so the 2024 script can run on its own.
+        import planar_magnetics_pad_aedt as ports
+        parts.extend(getsource(fn) for fn in (ports._pad_insert_component, ports._pad_proxy_names,
+                                               ports._pad_set_choice, ports._pad_read_si, ports._pad_clone))
+        files = ("planar_magnetics_transient_data.py", "planar_magnetics_transient_results.py",
+                 "planar_magnetics_transient_aedt.py")
+    else:
+        files = ("planar_magnetics_pad_aedt.py", "planar_magnetics_pad_results.py")
     parts.extend((folder / name).read_text(encoding="utf-8") for name in files)
-    parts.append(_NATIVE_MAIN)
+    parts.append(_native_main(transient))
     script = "\n\n".join(parts)
     compile(script, str(path), "exec")
     target = Path(path)
@@ -108,6 +129,16 @@ def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, g
     return path
 
 
+def _native_main(transient):
+    solver = "run_transient_padport_aedt" if transient else "run_padport_aedt"
+    extra_arg = ", settings=TRANSIENT_SETTINGS" if transient else ""
+    settings = ('    model["formulation"] = "Transient A-Phi"\n'
+                '    model["transient_settings"] = dict(TRANSIENT_SETTINGS)\n' if transient else "")
+    return (_NATIVE_MAIN.replace("@SOLVER@", solver).replace("@EXTRA_ARG@", extra_arg)
+            .replace("@MODEL_SETTINGS@", settings)
+            .replace("@PREFIX@", "PM_TransientPadPort_" if transient else "PM_PadPort_"))
+
+
 _NATIVE_MAIN = '''
 def run_padport_comparison(desktop):
     import io
@@ -121,21 +152,21 @@ def run_padport_comparison(desktop):
     model["contact_geometry"] = "jumper-model barrels" if MATCH_JUMPER_BARRELS else "PCB annular lands"
     model["top_contact_diameter_mm"] = layout["contact_diameter_mm"]
     model["land_diameter_mm"] = layout["land_diameter_mm"]
-    # Prefer the user's AEDT projects directory even if no project is active.
+@MODEL_SETTINGS@    # Prefer the user's AEDT projects directory even if no project is active.
     try:
         base = desktop.GetProjectDirectory()
     except Exception:
         base = None
     if not base or not os.path.isdir(base):
         base = os.path.expanduser("~")
-    directory = tempfile.mkdtemp(prefix="PM_PadPort_", dir=base)
+    directory = tempfile.mkdtemp(prefix="@PREFIX@", dir=base)
     desktop.AddMessage("", "", 0, "Pad-port comparison output: " + directory)
     try:
         with io.open(os.path.join(directory, "run_inputs.json"), "w", encoding="utf-8") as stream:
             stream.write(u"%s" % json.dumps(dict((k, v) for k, v in model.items() if k != "layout"),
                                             sort_keys=True, indent=2))
-        run_padport_aedt(desktop, directory, layout, model["names"], model["frequency_hz"],
-                         model["primary"], model["secondary"], model["short_peak_A"])
+        @SOLVER@(desktop, directory, layout, model["names"], model["frequency_hz"],
+                         model["primary"], model["secondary"], model["short_peak_A"]@EXTRA_ARG@)
     except Exception:
         with io.open(os.path.join(directory, "run_error.txt"), "w", encoding="utf-8") as stream:
             stream.write(u"%s" % traceback.format_exc())

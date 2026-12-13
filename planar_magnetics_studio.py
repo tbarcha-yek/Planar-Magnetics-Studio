@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.18.0 Maxwell pad terminals support transient A-Phi in AEDT 2024 R2.
   v7.17.0 Maxwell Eddy Current export adds a jumper-free pad-port model.
   v7.16.0 AC resistance adds a horseshoe sheet model and foil-region loss results.
   v7.15.0 The short-circuit view compares device ports with the Maxwell
@@ -333,7 +334,7 @@ def _core_outline_note(name):
 
 
 Q3D_NETS = ("one per winding", "one per layer")     # v7.9: the Q3D export's net choice
-EDDY_TERMINALS = ("Copper jumpers", "Jumper-free pad ports")
+EDDY_TERMINALS = ("Copper jumpers", "Jumper-free pad ports", "Transient A-Phi pad ports (2024 R2+)")
 EDDY_PAD_CONTACTS = ("PCB annular lands", "Match jumper-model barrels")
 GLOBAL_CUTOUT_MARGIN = 0.15      # mm, diametral; the default for every pcb2core_* value
 # v7.9.1 wording. IPC-2221 Table 6-1, 31-50 V: column A5 (external conductors
@@ -2416,7 +2417,9 @@ class CoilApp(tk.Tk):
         prm = self._param_dialog("Maxwell Eddy Current export - parameters", fields,
                                  note={EDDY_TERMINALS[0]: note + where,
                                        EDDY_TERMINALS[1]: result_note + " Requires Maxwell and HFSS 3D Layout "
-                                       "in AEDT 2025 R2 or later." + where})
+                                       "in AEDT 2025 R2 or later." + where,
+                                       EDDY_TERMINALS[2]: result_note + " Uses settled sinusoidal cycles in Maxwell "
+                                       "Transient A-Phi with HFSS 3D Layout, AEDT 2024 R2 or later." + where})
         if not prm:
             return
         try:
@@ -2424,9 +2427,12 @@ class CoilApp(tk.Tk):
             tC = float(prm["temp"])
             if not -75 <= tC <= 250:
                 raise ValueError("solution temperature out of range")
-            pad_ports = prm.get("terminals", EDDY_TERMINALS[0]) == EDDY_TERMINALS[1]
+            terminals = prm.get("terminals", EDDY_TERMINALS[0])
+            pad_ports = terminals in EDDY_TERMINALS[1:]
+            transient = terminals == EDDY_TERMINALS[2]
             if pad_ports:
-                options = dict(terminal_mode="pad_port", short_pair=pairs.get(prm.get("short_pair")),
+                options = dict(terminal_mode="transient_pad_port" if transient else "pad_port",
+                               short_pair=pairs.get(prm.get("short_pair")),
                                match_jumper_barrels=prm["pad_contacts"] == EDDY_PAD_CONTACTS[1],
                                I_primary_A=float(prm.get("I_short", 1.0)))
             else:
@@ -2455,14 +2461,18 @@ class CoilApp(tk.Tk):
                 temp_C=tC, pcb_bottom_clearance_mm=self.pcb_c_bot_mm, **options)
         except (ValueError, OSError) as exc:
             messagebox.showerror("Eddy export failed", str(exc)); return
-        if pad_ports:
+        if transient:
+            instructions = ("Run the script in AEDT 2024 R2 or later using Tools → Run Script. "
+                            "It builds a Maxwell Transient A-Phi design and measures the winding "
+                            "response at the selected frequency.")
+        elif pad_ports:
             instructions = ("Run the script in AEDT 2025 R2 or later using Tools → Run Script. "
                             "The device contacts are at the winding terminal pads.")
         else:
             instructions = ("Run the script in AEDT using Tools → Run Script, then Analyze. "
                             "The design uses %s drive. Per-winding copper loss and the R/L matrix "
                             "are available after the solve." % prm["drive"])
-        messagebox.showinfo("Maxwell Eddy script exported", f"Wrote {path}\n\n{instructions}", parent=self)
+        messagebox.showinfo("Maxwell script exported", f"Wrote {path}\n\n{instructions}", parent=self)
 
     def export_q3d_file(self):
         prm = self._param_dialog(

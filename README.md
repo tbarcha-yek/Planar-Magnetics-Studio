@@ -1,14 +1,20 @@
-# Planar Magnetics Studio 7.17.0
+# Planar Magnetics Studio 7.18.0
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
 ## Maxwell measurements at the winding pads
 
-In **Maxwell Eddy Current**, set **Winding terminals** to **Jumper-free pad ports** to extract the copper resistance matrix at one frequency. For a transformer, select the driven and shorted windings and set the direct-short peak current. Maxwell drives the actual IN and OUT pad clusters on the top board surface and solves the currents in the physical foils and plated barrels. **Copper jumpers** remains the default for the existing fixture and sweep.
+In **Export → Maxwell Eddy Current**, use **Winding terminals** to choose the excitation at the winding ends.
 
-Pad ports use the PCB's annular lands by default. Choose **Match jumper-model barrels** to compare both terminal arrangements with the same internal foil and barrel copper. The pad-port contacts stay on the top surface in either case.
+| Winding terminals | Measurement |
+|---|---|
+| **Copper jumpers** (default) | Conventional Eddy Current fixture, with copper pins, closure arcs and a frequency sweep. |
+| **Transient A-Phi pad ports (2024 R2+)** | Jumper-free measurement at the PCB pads. Maxwell drives sinusoids at the selected frequency. Studio's generated script extracts AC resistance from average PCB copper loss over settled cycles and short-circuit impedance from terminal waveforms. |
+| **Jumper-free pad ports** | Frequency-domain pad measurement for AEDT 2025 R2 with its AC Magnetic A-Phi beta feature enabled, or AEDT 2026 R1 and later. |
 
-For the included 5:2 PM_FWX_01 transformer, run the standalone script from **AEDT → Tools → Run Script**. It builds a fresh model with the original barrel dimensions at 500 kHz and 100 °C, extracts the matrix and independently solves the secondary short. It requires Maxwell 3D and HFSS 3D Layout in AEDT 2025 R2 or later. In 2025 R2, enable the AC Magnetic A-Phi beta feature first. [PM_FWX_01 pad-port script](maxwell_tests/pm_fwx_01_pad_ports.py) · [Run instructions and comparison conventions](maxwell_tests/README.md#run-the-pad-port-comparison)
+Both pad-port modes require Maxwell 3D and HFSS 3D Layout. They excite the IN and OUT via clusters on the top board surface. **PCB annular lands** models the fabricated board. Choose **Match jumper-model barrels** for the same internal foil and barrel copper as the original fixture. For a transformer, choose the driven and shorted windings and the peak drive current.
+
+For PM_FWX_01 in **AEDT 2024 R2**, run the standalone transient script as downloaded. It builds the five-turn/two-turn transformer with matched barrels at **500 kHz and 100 °C**. No saved Maxwell project is needed. [2024 R2 transient script](maxwell_tests/pm_fwx_01_transient_pad_ports.py) · [Run instructions](maxwell_tests/README.md#run-the-2024-r2-transient-pad-port-comparison) · [Frequency-domain script](maxwell_tests/pm_fwx_01_pad_ports.py)
 
 ## AC resistance and winding stackup
 

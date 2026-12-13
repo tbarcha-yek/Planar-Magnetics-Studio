@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.17.0  (__version__ below)
+TOOLKIT VERSION v7.18.0  (__version__ below)
+  v7.18.0 Maxwell pad ports support transient A-Phi sinusoidal extraction in AEDT 2024 R2.
   v7.17.0 Maxwell AC magnetic export adds differential pad ports for
         device-level winding matrices and direct shorts.
   v7.16.0 Optional finite horseshoe sheets resolve in-plane AC current
@@ -974,7 +975,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.17.0"
+__version__ = "7.18.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -10002,6 +10003,9 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
     when comparing fixtures. The default pad-port geometry uses PCB annular lands. This mode
     does not use the classic voltage/load or sweep settings. It requires
     HFSS 3D Layout and Maxwell AC Magnetic A-Phi in AEDT 2025 R2 or later.
+    terminal_mode="transient_pad_port" uses the same pad geometry and drive
+    cases with Maxwell Transient A-Phi in AEDT 2024 R2 or later. The script
+    derives the frequency-dependent matrix from settled sinusoidal cycles.
 
     The default terminal_mode="jumper" uses the same geometry and closed-loop excitation topology as the
     magnetostatic export (jumper-closed loops with one internal sheet
@@ -10036,7 +10040,7 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
     import tempfile
     from pathlib import Path
 
-    if terminal_mode == "pad_port":
+    if terminal_mode in ("pad_port", "transient_pad_port"):
         from planar_magnetics_pad_export import export_pad_port_script
         return export_pad_port_script(
             path, d, plan, stack, pcb_margin=pcb_margin, core=core,
@@ -10044,9 +10048,9 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
             f_hz=f_hz, I_primary_A=I_primary_A, t_adh_um=t_adh_um,
             pcb_bottom_clearance_mm=pcb_bottom_clearance_mm, temp_C=temp_C,
             freq_dep_material=freq_dep_material, short_pair=short_pair,
-            match_jumper_barrels=match_jumper_barrels)
+            match_jumper_barrels=match_jumper_barrels, transient=terminal_mode == "transient_pad_port")
     if terminal_mode != "jumper":
-        raise ValueError("Select 'jumper' or 'pad_port' for terminal_mode")
+        raise ValueError("Select 'jumper', 'pad_port' or 'transient_pad_port' for terminal_mode")
     if short_pair is not None:
         raise ValueError("short_pair applies to the pad-port export")
     if match_jumper_barrels:
