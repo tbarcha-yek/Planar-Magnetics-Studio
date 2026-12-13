@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.19.0 Maxwell Eddy Current exports a matched set with jumpers, boundary leads and closed rings.
   v7.18.5 Transient cases open their saved project before querying Maxwell messages.
   v7.18.4 The transient pad-port precheck generates the first mesh and checks net assignments.
   v7.18.3 Fixed the ferrite readback in the AEDT 2024 R2 transient precheck.
@@ -251,7 +252,7 @@ from planar_magnetics_toolkit import (__version__, CoreDims, Margins, Winding, v
                                         kicad_stack_note,
                                         export_maxwell_script,
                                         export_q3d_script,
-                                        export_maxwell_eddy_script,
+                                        export_maxwell_eddy_comparison, export_maxwell_eddy_script,
                                         export_ltspice, ltspice_name,
                                         reduce_q3d_layer_matrix,
                                         render_q3d_layer_fig,
@@ -2277,7 +2278,8 @@ class CoilApp(tk.Tk):
         for label, actions in (("Ansys scripts", (("Maxwell", self.export_maxwell_file),
                                         ("Q3D Extractor", self.export_q3d_file),
                                         ("Read Q3D layer matrix", self.show_q3d_layers),
-                                        ("Maxwell Eddy Current", self.export_eddy_file))),
+                                        ("Maxwell Eddy Current (3 scripts)", self.export_eddy_comparison),
+                                        ("Maxwell winding model (single script)", self.export_eddy_file))),
                                ("Circuit simulation", (("LTspice schematic",
                                                         self.export_ltspice_folder),))):
             ttk.Label(exports, text=label, style="Section.TLabel").pack(anchor="w", pady=(4, 6))
@@ -2385,6 +2387,49 @@ class CoilApp(tk.Tk):
             "Wrote %d files to\n%s\n\nOpen %s_tb.asc in LTspice and run it. %s.asc is the "
             "equivalent circuit and %s.asy is its symbol for your own schematics.%s"
             % (len(result["files"]), folder, name, name, name, switched), parent=self)
+
+    def export_eddy_comparison(self):
+        plan = self.winding_plan
+        note = ("These settings apply to all three models. The first two use the PCB windings "
+                "with jumpers or boundary leads. The third uses closed foil rings.")
+        if plan.of_role("secondary"):
+            note += " Secondary currents for the loss comparison balance the primary ampere-turns."
+        prm = self._param_dialog(
+            "Maxwell Eddy Current comparison",
+            [("f", "Solve frequency (kHz)", "%g" % self.default_f_khz, None),
+             ("temp", "Copper temperature (°C)", "%g" % self.default_temp_C, None),
+             ("I_pri", "Current per primary (A peak)", "1.0", None)],
+            note=note, accept_label="Choose folder…")
+        if not prm:
+            return
+        folder = filedialog.askdirectory(title="Choose a folder for the three Eddy Current scripts",
+                                        parent=self, mustexist=True)
+        if not folder:
+            return
+        core, _, d, _ = self.coil_state
+        options = dict(core=core, mat=self._current_mat(), material_grade=self.core_material,
+                       gap_mm=self.gap_mm, t_adh_um=self.t_adh_um,
+                       pcb_bottom_clearance_mm=self.pcb_c_bot_mm, temp_C=float(prm["temp"]),
+                       f_hz=float(prm["f"]) * 1e3, I_primary_A=float(prm["I_pri"]))
+        try:
+            try:
+                paths = export_maxwell_eddy_comparison(folder, d, plan, self.stackup, **options)
+            except FileExistsError as exc:
+                replace = messagebox.askyesno("Replace Eddy Current scripts?",
+                                              f"{exc}\n\nReplace the existing comparison scripts in this folder?",
+                                              parent=self)
+                if not replace:
+                    return
+                paths = export_maxwell_eddy_comparison(folder, d, plan, self.stackup,
+                                                       overwrite=True, **options)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Eddy Current export failed", str(exc), parent=self)
+            return
+        scripts = "\n".join(os.path.basename(paths[mode]) for mode in ("jumper", "boundary", "rings"))
+        messagebox.showinfo("Eddy Current scripts exported",
+                            f"Saved in {folder}\n\n{scripts}\n\n"
+                            "In AEDT, use Tools → Run Script for each model, then Analyze.",
+                            parent=self)
 
     def export_eddy_file(self):
         primaries = self.winding_plan.of_role("primary")

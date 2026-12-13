@@ -1,10 +1,22 @@
-# Planar Magnetics Studio 7.18.5
+# Planar Magnetics Studio 7.19.0
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
+## Compare three Maxwell Eddy Current winding models
+
+Open **Design review → Export → Maxwell Eddy Current (3 scripts)**. Enter the solve frequency, copper temperature and peak current per primary, then choose a folder. Each script builds an independent conventional Maxwell 3D Eddy Current design. In AEDT choose **Tools → Run Script**, then analyze **Setup1**. The models share the core, foil elevations, outer vacuum boundary and adaptive frequency.
+
+| Script suffix | Modeled copper |
+| --- | --- |
+| `_eddy_jumper.py` | Actual PCB windings and via clusters, with above-board jumpers. |
+| `_eddy_boundary.py` | Actual PCB windings and via clusters, with separate conducting leads ending on the vacuum wall. These leads contribute to measured resistance and leakage. |
+| `_eddy_rings.py` | One solid annulus per occupied foil. Internal coil terminals and series/parallel matrix connections reproduce the winding topology with ideal connections. |
+
+Read **Winding R**, **Winding L** and **Balanced copper loss**. The ring reports use the electrically connected winding ports. Its individual-foil field plot corresponds to the applied single-foil excitation. In the PCB cases, **Loss Table 1** also shows the heat in each driven winding and its fixture. [Three standalone PM_FWX_01 scripts for 500 kHz and 100 °C](maxwell_tests/eddy_comparison/README.md)
+
 ## Maxwell measurements at the winding pads
 
-In **Export → Maxwell Eddy Current**, use **Winding terminals** to choose the excitation at the winding ends.
+In **Export → Maxwell winding model (single script)**, use **Winding terminals** to choose the excitation at the winding ends.
 
 | Winding terminals | Measurement |
 |---|---|

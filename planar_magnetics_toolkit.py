@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.18.5  (__version__ below)
+TOOLKIT VERSION v7.19.0  (__version__ below)
+  v7.19.0 Export matched jumper, boundary-lead and closed-foil Maxwell Eddy Current models.
   v7.18.5 Scope Maxwell messages to the newly saved case before importing its geometry.
   v7.18.4 The transient pad-port model embeds the foils in one routed laminate and checks the first mesh.
   v7.18.3 The pad-port exporter verifies scalar ferrite properties with AEDT's IronPython binding.
@@ -980,7 +981,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.18.5"
+__version__ = "7.19.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -9898,6 +9899,20 @@ def maxwell_turns_vars(plan: WindingPlan) -> dict:
     return {n: "N_" + g for n, g in maxwell_group_names(plan).items()}
 
 
+def maxwell_balanced_power_expression(plan, phase, peak):
+    """0.5 I^T R I using real signed peak currents (phase 0 or 180 degrees)."""
+    groups = maxwell_group_names(plan)
+    primary_turns = sum(w.turns for w in plan.of_role("primary"))
+    secondary_turns = sum(w.turns for w in plan.of_role("secondary"))
+    currents = {}
+    for w in plan.windings:
+        amps = peak if w.role == "primary" else peak * primary_turns / secondary_turns
+        currents[groups[w.name]] = amps if phase[w.name] == 0 else -amps
+    # Use the signed matrix elements directly, including both cross terms.
+    return "0.5*(" + "+".join("(%sA)*(%sA)*R(%s,%s)" % (format(ia, ".12g"), format(ib, ".12g"), a, b)
+                               for a, ia in currents.items() for b, ib in currents.items()) + ")"
+
+
 def _eddy_field_reference(d, plan, stack, core, field_mat, mat, gap_mm, t_adh_um,
                           clearance, f_hz, temp_C, drive, primary_amplitude, voltage,
                           loads, sense, groups):
@@ -10440,7 +10455,15 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
         w('    oModule.SetCoreLoss(["CORE_BOT", "CORE_TOP"], %s)' % _cl)
         w("except Exception:")
         w("    pass")
-    w("# full setup edit incl. the frequency sweep (recorded form)")
+    if sweep_start_hz == sweep_stop_hz == f_hz:
+        sweep_settings = '"HasSweepSetup:=", False, '
+    else:
+        sweep_settings = (
+            '"HasSweepSetup:=", True, ["NAME:SweepRanges", ["NAME:Subrange", '
+            '"RangeType:=", "LinearStep", "RangeStart:=", "%gHz", '
+            '"RangeEnd:=", "%gHz", "RangeStep:=", "%gHz"]], '
+            % (sweep_start_hz, sweep_stop_hz, sweep_step_hz))
+    w("# Eddy Current adaptive setup")
     w('oAnalysis.EditSetup("Setup1", ["NAME:Setup1", "Enabled:=", True, '
       '["NAME:MeshLink", "ImportMesh:=", False], "MaximumPasses:=", 15, '
       '"MinimumPasses:=", 5, "MinimumConvergedPasses:=", 2, '
@@ -10450,13 +10473,11 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
       '"UseIterativeSolver:=", False, "RelativeResidual:=", 1E-05, '
       '"NonLinearResidual:=", 0.0001, "RelaxationFactor:=", 1, '
       '"SmoothBHCurve:=", False, "Frequency:=", "%gHz", '
-      '"HasSweepSetup:=", True, ["NAME:SweepRanges", ["NAME:Subrange", '
-      '"RangeType:=", "LinearStep", "RangeStart:=", "%gHz", '
-      '"RangeEnd:=", "%gHz", "RangeStep:=", "%gHz"]], '
+      '%s'
       '"SaveAllFields:=", True, "UseHighOrderShapeFunc:=", False, '
       '"ImportMeshForMuLink:=", False, "LossAdaptiveCtrl:=", "0.5", '
       '"UseMuLink:=", False])'
-      % (f_hz, sweep_start_hz, sweep_stop_hz, sweep_step_hz))
+      % (f_hz, sweep_settings))
     if mat is not None:
         field_mat = mat
         if freq_dep_material and _act_ok:
@@ -10553,6 +10574,113 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
     with open(path, "w", encoding="utf-8") as f:
         f.write(src)
     return path
+
+
+def _comparison_winding_reports(script, plan, phase_deg, peak):
+    """Use the same port-level result names in both physical PCB fixtures."""
+    for old, new in (("Table 1", "Winding R"), ("L Table 1", "Winding L")):
+        script = script.replace('oReport.CreateReport("%s"' % old,
+                                'oReport.CreateReport("%s"' % new)
+    expression = maxwell_balanced_power_expression(plan, phase_deg, peak)
+    report = [
+        'try:',
+        '    oReport.CreateReport("Balanced copper loss", "EddyCurrent", "Data Table",',
+        '        "Setup1 : LastAdaptive", ["Context:=", "Matrix1", "Domain:=", "Sweep"],',
+        '        ["Freq:=", ["All"]], ["X Component:=", "Freq", "Y Component:=", [%r]])' % expression,
+        'except Exception as error:',
+        '    oDesktop.AddMessage(oProject.GetName(), oDesign.GetName(), 1,',
+        '        "Balanced loss report unavailable. Use the Winding R table: " + str(error))',
+    ]
+    return script.replace("oProject.Save()", "\n".join(report) + "\noProject.Save()")
+
+
+def export_maxwell_eddy_comparison(folder, d: Derived, plan: WindingPlan, stack: Stackup,
+                                   *, prefix="planar", overwrite=False, core=None,
+                                   pcb_margin=1.5, gap_mm=0.0, mat=None,
+                                   material_grade=None, f_hz=500e3, temp_C=100.0,
+                                   I_primary_A=1.0, t_adh_um=0.0,
+                                   pcb_bottom_clearance_mm=None, freq_dep_material=True):
+    """Write three independent AEDT 3D Eddy Current builds for one frequency and stack.
+
+    All three use one fixed vacuum region, peak current convention and adaptive
+    frequency. A matrix reduction connects the ideal closed foils. Existing
+    output files require explicit overwrite. Return the three paths by fixture.
+    """
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from planar_magnetics_eddy_boundary import boundary_script, comparison_region, fixed_region_script
+    from planar_magnetics_eddy_rings import ring_script
+
+    if not isinstance(prefix, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", prefix):
+        raise ValueError("Use a filename prefix containing letters, numbers, periods, dashes or underscores.")
+    output = Path(folder)
+    output.mkdir(parents=True, exist_ok=True)
+    names = {mode: output / ("%s_eddy_%s.py" % (prefix, mode))
+             for mode in ("jumper", "boundary", "rings")}
+    for path in names.values():
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Expected a regular output file at %s" % path)
+        if path.exists() and not overwrite:
+            raise FileExistsError(str(path))
+
+    core = core or CoreDims()
+    settings = dict(core=core, pcb_margin=pcb_margin, gap_mm=gap_mm,
+                    mat=mat, material_grade=material_grade, f_hz=f_hz,
+                    I_primary_A=I_primary_A, drive="current", temp_C=temp_C,
+                    t_adh_um=t_adh_um, pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
+                    freq_dep_material=freq_dep_material)
+    bounds = comparison_region(d, plan, stack, **settings)
+    _, phase_deg = maxwell_drive_phases(d, plan, stack)
+    with TemporaryDirectory(dir=output) as stage_dir:
+        stage = Path(stage_dir)
+        template = stage / "template.py"
+        export_maxwell_eddy_script(template, d, plan, stack,
+                                   sweep_start_hz=f_hz, sweep_stop_hz=f_hz,
+                                   sweep_step_hz=f_hz, **settings)
+        jumper = template.read_text(encoding="utf-8")
+        for mode, render in (("jumper", None), ("boundary", boundary_script), ("rings", ring_script)):
+            script = jumper if render is None else render(jumper, d, plan, stack, **settings)
+            if mode != "rings":
+                script = _comparison_winding_reports(script, plan, phase_deg, I_primary_A)
+            script = fixed_region_script(script, bounds)
+            script = script.replace("planar_xfmr_eddy", "%s_eddy_%s" % (prefix, mode))
+            dest = names[mode]
+            compile(script, dest.name, "exec")
+            (stage / dest.name).write_text(script, encoding="utf-8")
+
+        # Reserve all three names before installing any file. A failed export
+        # restores earlier files and removes only destinations created here.
+        lock = output / (".%s_eddy_export.lock" % prefix)
+        try:
+            lock.mkdir()
+        except FileExistsError as exc:
+            raise OSError("Another comparison export is installing files in %s" % output) from exc
+        created, backups = [], {}
+        try:
+            for path in names.values():
+                try:
+                    path.open("xb").close()
+                    created.append(path)
+                except FileExistsError:
+                    if not overwrite:
+                        raise
+                    if path.is_symlink() or not path.is_file():
+                        raise ValueError("Expected a regular output file at %s" % path)
+                    backup = stage / (path.name + ".previous")
+                    path.replace(backup)
+                    backups[path] = backup
+            for path in names.values():
+                (stage / path.name).replace(path)
+        except BaseException:
+            for path in created:
+                path.unlink(missing_ok=True)
+            for path, backup in backups.items():
+                backup.replace(path)
+            raise
+        finally:
+            lock.rmdir()
+    return {mode: str(path) for mode, path in names.items()}
+
 
 
 # Empirical 3D calibration: Maxwell 3D eddy sweep, 2026-07-28, hardware

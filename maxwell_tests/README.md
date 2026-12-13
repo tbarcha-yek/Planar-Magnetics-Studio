@@ -1,5 +1,7 @@
 # Maxwell transformer tests
 
+For the three conventional Eddy Current comparison builds in AEDT 2024 R2, use the [PM_FWX_01 Eddy Current comparison](eddy_comparison/README.md). Each script builds one fixture at 500 kHz and 100 °C.
+
 The PM_FWX_01 tests use the included five-turn primary and two-turn secondary with three parallel foils per secondary turn. The standalone scripts below measure at the PCB pads. The original fixture scripts reproduce the reference measurement with copper jumpers. [Original fixture scripts (ZIP)](PM_FWX_01_Maxwell_Short_Test.zip)
 
 ## Run the 2024 R2 transient pad-port comparison
