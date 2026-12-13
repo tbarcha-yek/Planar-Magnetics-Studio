@@ -1,4 +1,4 @@
-# Planar Magnetics Studio 7.14.0
+# Planar Magnetics Studio 7.15.0
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
@@ -15,6 +15,12 @@ Open **Design review → AC resistance**. Set copper temperature, frequency and 
 
 Each spacer extends from one occupied foil face to the next over their common winding width. A blank layer between these foils contributes to the same dielectric span. Its energy is the cycle average for the entered RMS currents. The total displayed spacer energy covers these regions only. The core, copper and the space outside the winding footprint can store additional energy, especially with an open winding.
 
+### Comparing the PCB with a Maxwell fixture
+
+In **Short circuit**, the device result uses Studio's winding ports. The fixture comparison feeds both terminals of each winding from the top face of the PCB, as the exported Maxwell jumper does. Studio solves current division again with the resistance of each barrel segment between foil taps. It then adds the series copper resistance of the external pins and closure arc and solves for the shorted winding current. The comparison uses the same foil field solution for both terminal connections.
+
+Read the winding loss breakdown to see how much heat falls in foils, inter-turn links, terminal barrels and the above-board fixture. All displayed powers use 1 A RMS at the driven port. For a Maxwell test with 1 A peak, divide those powers by two. The closure model estimates copper resistance only. The apparent inductance at the device ports excludes the magnetic field of the external pins and arc.
+
 **2D field** resolves copper current across foil width and thickness, includes physical gap and bondline fringing, and solves the complex currents in parallel foils. The nominal angular extent of the ER/EQ yokes and return legs enters an axisymmetric model. Slits, tabs, terminal fixture loss, angular field variation and AC redistribution within via barrels limit comparison with a 3D model.
 
 **1D foil network** is a faster comparison for stack order and parallel sharing. It accounts for through-thickness diffusion and field energy between layers, then solves the series/parallel connections for complex foil currents. Its wide-foil approximation assumes a uniform field across the foil width and omits local gap fringing. Use **2D field + sweep** or **1D foil network + sweep** for a frequency sweep. **1D layers** retains the earlier equal-share Dowell analysis. **Operating point** continues to use its own 1D harmonic copper-loss calculation.
@@ -22,6 +28,8 @@ Each spacer extends from one occupied foil face to the next over their common wi
 At 500 kHz and 100 °C, the 5:2 PM_FWX_01 transformer's 2D matrix gives 30.58 mΩ at the primary with the secondary shorted. Reducing the Maxwell matrix for the same terminal condition gives 47.32 mΩ. With 1 A peak primary current, those values correspond to 15.29 and 23.66 mW. The separately solved balanced Maxwell excitation produced 23.62 mW. Reported open-circuit self inductance and the apparent inductance seen with a short are distinct terminal conditions.
 
 To reproduce the direct comparison in AEDT, open the solved PM_FWX_01 eddy-current design at 100 °C and run `maxwell_tests/pm_fwx_01_direct_short.py` from **Tools → Run Script**. The script creates a separate test project. The bench guide describes the required winding names, test fixture and exported results. [Maxwell test instructions](maxwell_tests/README.md) · [Studio benchmarks](WINDING_FIELD_BENCHMARK.md)
+
+If you already have the solved direct short, open its saved project and use the [saved-field diagnostics](maxwell_tests/README.md#if-the-direct-short-is-already-solved) to inspect copper loss, branch currents, and magnetic energy. You can compare the native test CSV against both Studio terminal models locally with `python benchmark_winding_field.py --direct-short-csv path/to/short_circuit.csv`.
 
 ## KiCad terminal solder mask
 

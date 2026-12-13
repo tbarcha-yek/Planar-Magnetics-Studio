@@ -5,12 +5,15 @@ All electromagnetic inputs come from the two bundled designs. Reference values
 in this script are observations only and never enter the application solver.
 """
 import argparse
+import csv
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+import planar_magnetics_fixture as fixture
 import planar_magnetics_studio as ui
 import planar_magnetics_toolkit as pm
 
@@ -111,13 +114,13 @@ def transformer_comparison(mesh, solver="2d"):
     sec_mw = (12.282989, 12.726336, 13.094070)
     total_mw = (22.966374, 23.620856, 24.174437)
     for i, freq in enumerate(FREQUENCIES_KHZ):
-        report = design.matrix(freq, solver=solver, mesh=mesh)
+        report = design.matrix(freq, solver=solver, mesh=mesh, include_top_feed=(freq == 500))
         loss = pm.matrix_copper_loss(report, {"P1": 1 / np.sqrt(2), "S1": -2.5 / np.sqrt(2)})
         for name, reference in (("P1", pri_mw), ("S1", sec_mw)):
             row("Both ports driven", freq, f"{name} loss (mW)",
                 1e3 * loss["windings"][name]["P_W"], reference[i])
         row("Both ports driven", freq, "Total solid loss (mW)", 1e3 * loss["P_W"], total_mw[i])
-        compare_secondary_run(freq, report)
+        compare_secondary_run(design, freq, report)
         if freq != 500:
             continue
         # Reference here is the positive current into Studio's IN terminal. Reversing
@@ -137,7 +140,16 @@ def transformer_comparison(mesh, solver="2d"):
         row("Primary only", freq, "Total solid loss (mW)", 1e3 * primary_only["P_W"], 26.376787)
 
 
-def compare_secondary_run(freq, report):
+def fixture_shorts(design, matrix):
+    top = matrix["maxwell_top_board"]
+    meta = pm.assemble_stack3d(design.geometry, design.plan, design.stack)[2]
+    closures = fixture.closure_resistances(design.geometry, design.plan, meta, matrix["f_hz"], 100.0)
+    top_board = pm.shorted_winding_impedance(top, "P1", "S1")
+    combined = fixture.shorted_copper_comparison(top, "P1", "S1", closures)["short"]
+    return top_board, combined, closures
+
+
+def compare_secondary_run(design, freq, report):
     r11, r12, r22, p1_mw, s1_mw, total_mw = SECONDARY_SWEEP[freq]
     for i, j, reference in ((0, 0, r11), (0, 1, -r12), (1, 1, r22)):
         row("Secondary only", freq, f"R{i+1}{j+1} (mΩ)",
@@ -159,6 +171,136 @@ def compare_secondary_run(freq, report):
         1e3 * studio["R_ohm"], 1e3 * z_short.real)
     row("S1 shorted, matrix reduction", freq, "Lin (nH)",
         1e9 * studio["L_H"], 1e9 * z_short.imag / omega)
+    top_board, combined, _ = fixture_shorts(design, report)
+    row("S1 shorted, top-fed PCB", freq, "Rin (mΩ)", 1e3 * top_board["R_ohm"], 1e3 * z_short.real)
+    row("S1 shorted, top-fed PCB and fixture series R", freq, "Rin (mΩ)",
+        1e3 * combined["R_ohm"], 1e3 * z_short.real)
+    row("S1 shorted, top-fed PCB and fixture series R", freq, "Lin (nH, PCB fields only)",
+        1e9 * combined["L_H"], 1e9 * z_short.imag / omega)
+
+
+def read_direct_short_csv(path):
+    """Read the native AEDT runner's quantity,value output in SI or labeled units."""
+    with path.open(encoding="utf-8-sig", newline="") as file:
+        reader = csv.reader(file)
+        if next(reader, None) != ["quantity", "value"]:
+            raise ValueError("Expected the quantity,value header from short_circuit.csv")
+        data = {}
+        for record in reader:
+            if not record:
+                continue
+            if len(record) != 2:
+                raise ValueError(f"Expected two CSV columns on line {reader.line_num}")
+            key, number = (v.strip() for v in record)
+            if not key or key in data:
+                raise ValueError(f"Missing or duplicate quantity on line {reader.line_num}")
+            try:
+                value = float(number)
+            except ValueError as exc:
+                raise ValueError(f"Invalid numeric value for {key}") from exc
+            if not math.isfinite(value):
+                raise ValueError(f"Expected a finite value for {key}")
+            data[key] = value
+    for key in ("frequency_Hz", "primary_peak_A", "P1_W", "S1_W"):
+        if key not in data:
+            raise ValueError(f"Missing required quantity {key}")
+    if data["primary_peak_A"] <= 0 or data["frequency_Hz"] <= 0:
+        raise ValueError("Supply a positive peak primary current and frequency")
+    if any(data.get(key, 0.0) < 0 for key in ("P1_W", "S1_W", "Wmag_avg_J")):
+        raise ValueError("Winding heat and magnetic energy must be nonnegative")
+    if "copper_sigma_S_per_m" in data:
+        sigma = 1e3 / pm._rho_cu(100.0)  # _rho_cu returns Ω mm
+        if not math.isclose(data["copper_sigma_S_per_m"], sigma, rel_tol=.005):
+            raise ValueError("The reported copper conductivity differs from the 100 °C benchmark")
+    i2 = data["primary_peak_A"] ** 2
+    def check_derived(key, computed):
+        if key in data and not math.isclose(data[key], computed, rel_tol=.005, abs_tol=1e-9):
+            raise ValueError(f"{key} is inconsistent with the integrated fields or peak current")
+        data[key] = computed
+    check_derived("Rsc_copper_mOhm", 2000 * (data["P1_W"] + data["S1_W"]) / i2)
+    if "Wmag_avg_J" in data:
+        check_derived("Lsc_energy_nH", 4e9 * data["Wmag_avg_J"] / i2)
+    for prefix in ("Ipri", "Isec"):
+        real = f"{prefix}_peak_real_A" in data
+        imag = f"{prefix}_peak_imag_A" in data
+        if real != imag:
+            raise ValueError(f"Supply both the real and imaginary peak components of {prefix}")
+    return data
+
+
+def direct_drive_currents(data):
+    """Convert the benchmark's native complex peak currents to Studio RMS polarity."""
+    peak = data["primary_peak_A"]
+    pri = complex(data.get("Ipri_peak_real_A", peak), data.get("Ipri_peak_imag_A", 0))
+    if not math.isclose(abs(pri), peak, rel_tol=.005):
+        raise ValueError("Reported primary phasor magnitude differs from primary_peak_A")
+    if "Isec_peak_real_A" not in data:
+        return None
+    sec = complex(data["Isec_peak_real_A"], data["Isec_peak_imag_A"])
+    return {"P1": pri / math.sqrt(2), "S1": -sec / math.sqrt(2)}
+
+
+def direct_short_comparison(path, mesh, solver):
+    """Compare a local field result with the bundled PM_FWX_01 model and fixture."""
+    data = read_direct_short_csv(path)
+    measured_currents = direct_drive_currents(data)
+    freq = data["frequency_Hz"]
+    design = load_design(TRANSFORMER)
+    matrix = design.matrix(freq / 1000, mesh=mesh, solver=solver, include_top_feed=True)
+    top = matrix["maxwell_top_board"]
+    pcb = pm.shorted_winding_impedance(matrix, "P1", "S1")
+    top_board, combined, closures = fixture_shorts(design, matrix)
+    print(f"## PM_FWX_01 direct short at {freq / 1000:g} kHz and 100 °C\n")
+    print(f"Primary {data['primary_peak_A']:g} A peak, secondary shorted. "
+          "Resistance is primary-referred. The fixture estimate includes series copper loss.\n")
+    print("| Quantity | Studio | Maxwell | Maxwell − Studio |")
+    print("|---|---:|---:|---:|")
+    def compare(label, predicted, measured):
+        print(f"| {label} | {predicted:.5g} | {measured:.5g} | {measured - predicted:+.5g} |")
+    compare("Intrinsic winding short R vs. complete winding bodies (mΩ)", pcb["R_ohm"] * 1e3,
+            data["Rsc_copper_mOhm"])
+    compare("Top-fed PCB short R vs. complete winding bodies (mΩ)", top_board["R_ohm"] * 1e3,
+            data["Rsc_copper_mOhm"])
+    compare("Top-fed PCB with fixture series R vs. complete winding bodies (mΩ)", combined["R_ohm"] * 1e3,
+            data["Rsc_copper_mOhm"])
+    for key, kind in (("Lsc_energy_nH", "field energy"), ("Lsc_terminal_nH", "terminal voltage")):
+        if key in data:
+            compare(f"Top-fed PCB with fixture series R vs. complete fixture {kind} L (nH)",
+                    combined["L_H"] * 1e9, data[key])
+    if measured_currents is not None:
+        compare("Magnitude of secondary / primary current with fixture series R",
+                abs(combined["current_ratio"]), abs(measured_currents["S1"] / measured_currents["P1"]))
+    print("\nThe inductance comparison uses PCB winding fields. The full fixture's magnetic "
+          "energy and coupling remain outside this estimate.\n")
+    if not ({"Lsc_energy_nH", "Lsc_terminal_nH"} & data.keys()):
+        print("The CSV supplies no Maxwell inductance or magnetic energy for comparison.\n")
+    if measured_currents is not None:
+        currents = measured_currents
+        print("Winding heat at the measured complex currents. Maxwell's secondary direction "
+              "is reversed on conversion to Studio.\n")
+    else:
+        scale = data["primary_peak_A"] / math.sqrt(2)
+        currents = {name: scale * phasor for name, phasor in combined["currents"].items()}
+        print("The CSV omits the secondary phasor. The heat prediction uses the short-circuit "
+              "currents calculated with fixture series resistance.\n")
+    loss = fixture.copper_loss_comparison(top, currents, closures)
+    print("| Winding | PCB (mW) | Arc (mW) | Pins (mW) | Combined (mW) | Maxwell (mW) | Maxwell − combined (mW) |")
+    print("|---|---:|---:|---:|---:|---:|---:|")
+    rows = []
+    for name, winding in loss["windings"].items():
+        values = [winding[k] * 1e3 for k in ("P_pcb_W", "P_arc_W", "P_pins_W", "P_total_W")]
+        measured = data[f"{name}_W"] * 1e3
+        rows.append([*values, measured, measured - values[3]])
+        print("| " + name + " | " + " | ".join(f"{x:.5f}" for x in rows[-1]) + " |")
+    print("| Total | " + " | ".join(f"{x:.5f}" for x in np.sum(rows, axis=0)) + " |")
+    profile = pm.stackup_field_profile(top, currents)
+    print("\n| Modeled PCB copper | Foils (mW) | Series links (mW) | Top terminal feeds (mW) |")
+    print("|---|---:|---:|---:|")
+    for name, winding in loss["windings"].items():
+        links = profile["series_link_loss_W"][name]
+        feeds = profile["terminal_feed_loss_W"][name]
+        foils = winding["P_pcb_W"] - links - feeds
+        print(f"| {name} | {1e3 * foils:.5f} | {1e3 * links:.5f} | {1e3 * feeds:.5f} |")
 
 
 if __name__ == "__main__":
@@ -166,6 +308,14 @@ if __name__ == "__main__":
     parser.add_argument("--mesh", choices=("standard", "fine"), default="standard")
     parser.add_argument("--solver", choices=("2d", "layers"), default="2d",
                         help="2D axisymmetric field or fast coupled analytical foils")
+    parser.add_argument("--direct-short-csv", type=Path, metavar="PATH",
+                        help="Compare only the PM_FWX_01 short_circuit.csv from the native AEDT test")
     args = parser.parse_args()
-    inductor_comparison(args.mesh, args.solver)
-    transformer_comparison(args.mesh, args.solver)
+    if args.direct_short_csv:
+        try:
+            direct_short_comparison(args.direct_short_csv, args.mesh, args.solver)
+        except (OSError, csv.Error, ValueError) as error:
+            parser.error(str(error))
+    else:
+        inductor_comparison(args.mesh, args.solver)
+        transformer_comparison(args.mesh, args.solver)

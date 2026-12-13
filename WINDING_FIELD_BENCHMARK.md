@@ -1,6 +1,6 @@
 # Winding-field benchmark
 
-Studio 7.14.0 was compared with supplied Ansys Maxwell 3D Eddy Current reports for two independent ER23/3.6/13 windings. These ER23 comparisons use 100 °C copper, centered stackups and zero adhesive. The resistance matrices represent winding copper. Maxwell's modeled closure conductor and terminal pins remain in its reported solid loss. Studio includes the horseshoe DC resistance and series link-barrel losses. The axisymmetric field model averages out angular variation around slits, terminals, via clusters and outer legs.
+Studio 7.15.0 retains the 7.14.0 intrinsic winding benchmark for two independent ER23/3.6/13 windings and adds a comparison at the Maxwell top closure. These ER23 comparisons use 100 °C copper, centered stackups and zero adhesive. The resistance matrices represent winding copper. Maxwell's modeled closure conductor and terminal pins remain in its reported solid loss. Studio's intrinsic winding model includes the horseshoe DC resistance and series link-barrel losses. The axisymmetric field model averages out angular variation around slits, terminals, via clusters and outer legs.
 
 Run the comparisons from the release directory with `python benchmark_winding_field.py`. The tables below use the standard mesh and give the signed error relative to Maxwell. Repeat with `python benchmark_winding_field.py --mesh fine` to check mesh sensitivity. The Maxwell reference numbers are transcriptions of simulation results, and are independent of all solver inputs. The benchmark uses the same matrix and loss functions as the AC resistance window. Run `python benchmark_winding_field.py --solver layers` to compare the analytical foil-network solver with the same 3D references. The gapped cases expose the limitations of its wide-foil approximation.
 
@@ -85,11 +85,39 @@ For a short at S1, its voltage is zero and its terminal current is solved. In th
 | Short-circuit inductance, Im(Z_in)/ω | 4.0646 nH | 29.3559 nH |
 | Magnitude of secondary / primary current | 2.499998 | 2.499773 |
 
-The reference uses the secondary-only run’s R matrix above and its full-precision L11, L12 and L22 of 193.822436, 77.524272 and 31.012525 µH in Studio polarity. The open-primary case with 1 A peak driven in the secondary is the unshorted source of the matrix. For the shorted terminal condition, the input resistance from the matrix agrees with the independent balanced loss of 23.6209 mW to 0.2% after current normalization. Its apparent inductance results from cancellation of terms near 194 µH. Numerical convergence of that small residual and the winding fixture contribution remain to be checked. Only the 500 kHz reduction is included because the available 400 and 600 kHz secondary-only reports contain R and loss, with no matching L matrices.
+The following rows use the same Maxwell matrix with the added PCB access paths and above-board fixture estimate. The 2D model uses the short-circuit currents solved at each successive reference plane.
+
+| 500 kHz comparison | Studio 2D | Maxwell matrix reduction |
+|---|---:|---:|
+| Top-fed PCB short-circuit resistance | 31.5135 mΩ | 47.3176 mΩ |
+| Top-fed PCB plus closure arc and pin series resistance | 34.2919 mΩ | 47.3176 mΩ |
+| Apparent inductance with that fixture resistance, PCB fields only | 4.0722 nH | 29.3559 nH |
+
+The reference uses the secondary-only run’s R matrix above and its full-precision L11, L12 and L22 of 193.822436, 77.524272 and 31.012525 µH in Studio polarity. The open-primary case with 1 A peak driven in the secondary is the unshorted source of the matrix. For the shorted terminal condition, the input resistance from the matrix agrees with the independent balanced loss of 23.6209 mW to 0.2% after current normalization. Its apparent inductance results from cancellation of terms near 194 µH. A direct short provides a separate field-energy and mesh convergence check. Only the 500 kHz reduction is included because the available 400 and 600 kHz secondary-only reports contain R and loss, with no matching L matrices.
 
 The fast 1D foil network gives 30.6284 mΩ and 4.2786 nH for this short. At the balanced drive it gives 15.31 mW, close to the 2D result of 15.29 mW. Differences between those solvers become large for other drives. With only the secondary excited, the 1D network predicts 0.0064 mW of open-primary heat, the 2D field solver predicts 0.5785 mW, and Maxwell reports 1.0896 mW. The paper’s wide-foil approximation was validated on a shorted transformer.
 
-Use the [direct Maxwell test](maxwell_tests/) to impose zero voltage at the same secondary winding terminal reference planes and compare convergence. The values in the table were reduced from matrices. The direct Maxwell result is pending.
+### Compare a local direct-short result
+
+Run the [direct Maxwell test](maxwell_tests/) to impose zero voltage on the secondary at its exported terminals. From the Studio directory, give the benchmark the resulting file path. The report prints locally.
+
+```console
+python benchmark_winding_field.py --direct-short-csv "path/to/short_circuit.csv"
+```
+
+The command uses the bundled PM_FWX_01 geometry at 100 °C and the frequency and primary peak amplitude in the CSV. Add `--mesh fine` to refine the Studio 2D mesh or `--solver layers` to use the foil network. Maxwell’s primary-referred copper resistance comes from the summed P1 and S1 average heat, `2(P1 + S1)/Ipk²`. For the linear eddy-current model the inductance from cycle-average magnetic energy is `4Wmag/Ipk²`. The report keeps any available terminal-voltage inductance as a separate reading.
+
+The short-circuit table compares three electrical models at their respective terminals.
+
+| Model | Copper included |
+|---|---|
+| Intrinsic winding | Foils and internal series links |
+| Top-fed PCB | Foils, internal series links, and the paths between the top terminal and the participating winding layers |
+| Top-fed PCB with fixture series resistance | Top-fed PCB and the estimated series resistance of the two external pins and closure arc of each winding |
+
+Each model solves the secondary short at its own reference plane. The last model includes the change in current sharing from the added series resistance. Its apparent inductance includes the winding magnetic response. A remaining inductance difference can include magnetic energy around the fixture and error in the PCB field model.
+
+The heat table answers a different question. When the CSV supplies both complex winding currents, Studio uses those currents directly to compare where copper heat occurs. It flips the secondary reference to agree with the PCB model and divides each peak phasor by √2. If the secondary phasor is missing, the report uses the shorted-port current predicted with fixture resistance and labels that assumption. The final column gives the signed difference between Maxwell's complete winding heat and the PCB-plus-fixture estimate. The modeled PCB breakdown lists foils, series links, and top terminal feeds in physical winding order. Aggregate winding heat alone cannot locate the residual within those regions.
 
 ### Published analytical comparison
 
@@ -108,5 +136,5 @@ Run `python -m unittest test_layer_energy` from the release directory to check t
 
 - **Effect of the gap.** At 500 kHz, closing the 0.30 mm gap in the six-series-turn winding reduces predicted resistance by 165.48 mΩ. Maxwell gives a reduction of 178.28 mΩ. The gapped and ungapped residuals have opposite signs. All nine inductor predictions are within 9% of the corresponding Maxwell resistances in this comparison.
 - **ER return path.** The field mesh uses the angular fraction of the actual nominal plate and paired leg outlines at each radius. The original circular-yoke, annular-leg prototype predicted 209.18 µH for the ungapped six-turn inductor. Using the actual angular cross-sections in the release brings that result to 171.15 µH, 14.6% above the 149.29 µH Maxwell result. The field model averages the azimuthal magnetic-potential variation and still permits flux to enter the distributed return at every angle. The reported field inductance is a diagnostic. The separate Studio inductance analysis retains its catalog and ideal-mating estimates.
-- **Parallel secondary.** Driving the primary with an open secondary still dissipates 15.73 mW in secondary copper, against 13.31 mW in Maxwell. This includes zero-net-current eddies within foils and circulating currents among the three parallel sheets of each turn. Balanced total copper loss is 35.3% low at 500 kHz. Most of the discrepancy in the quadratic loss expression follows from R12. The model's larger positive mutual term removes an extra 7.27 mW for these opposing currents. A simple series estimate of the closure conductors and terminal pins (0.84 mΩ primary and 0.44 mΩ secondary) would add about 1.80 mW at this drive. That accounts for only part of the 8.33 mW difference. The tables report winding-only predictions throughout.
+- **Parallel secondary.** Driving the primary with an open secondary dissipates 15.73 mW in Studio's secondary copper, against 13.31 mW in Maxwell. This includes eddy currents within each foil and circulating currents among the three parallel foils of each turn. Intrinsic balanced copper loss is 35.3% low at 500 kHz. Most of the discrepancy in the quadratic loss expression follows from R12. The model's larger positive mutual term removes an extra 7.27 mW for these opposing currents. Under the direct-short terminal condition the top-fed board plus closure resistance model gives a primary-referred result 27.5% below the Maxwell matrix reduction. Resistive access and closure contributions explain part of the difference. Remaining loss and leakage require spatial information from the 3D fields.
 - **Resolution.** At 500 kHz the fine mesh changes the three inductor resistances by less than 0.08%, transformer R11/R12/R22 by less than 0.13%, and the six-turn ungapped field inductance from 171.15 to 171.09 µH. Model differences above these amounts persist across the two meshes. Two resolutions do not establish an absolute convergence error.

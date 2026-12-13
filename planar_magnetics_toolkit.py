@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.14.0  (__version__ below)
+TOOLKIT VERSION v7.15.0  (__version__ below)
+  v7.15.0 Short-circuit analysis adds a top-fed board model and separates
+  estimated copper loss in the Maxwell closure from loss inside the board.
   v7.14.0 The AC analysis compares coupled analytical foil and 2D solutions,
         reports shorted-port impedance and resolves spacer magnetic energy.
   v7.13.0 AC resistance matrices use a coupled axisymmetric winding-field
@@ -968,7 +970,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.14.0"
+__version__ = "7.15.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -4353,7 +4355,8 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     # the L-matrix diagonals - negligible vs the uH magnetizing terms, but
     # NOT negligible vs the ~10 nH leakage; extract leakage from k or from
     # an energy difference, not from L diagonals alone.
-    pin_h = 1.0
+    from planar_magnetics_fixture import JUMPER_HEIGHT_MM, PIN_HEIGHT_MM, PIN_OVERLAP_MM
+    pin_h = PIN_HEIGHT_MM
     w("# 1 mm terminal pins on both ends of each terminal via - physical")
     w("# hardware features shared by ALL exports (magnetostatic, eddy,")
     w("# Q3D; Q3D assigns Source/Sink on the TOP pin faces). For the")
@@ -4393,12 +4396,12 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     # width = full pin diameter, so the strip completely covers each
     # terminal pin's top face (the old 1 mm stubs covered <50% of it and
     # left the pin's circular edge poking out - the "notch")
-    w_j, h_j = 2.0 * rc_v, 0.32
+    w_j, h_j = 2.0 * rc_v, JUMPER_HEIGHT_MM
     # ELEVATED onto the top pins (1 mm standoff): at the old height the
     # stubs ran 20 um above the top-layer copper - a proximity pair at
     # delta/5 that multiplied the test-lead loss several-fold (measured).
     # The loop now runs winding -> via -> top pin -> jumper -> pin -> via.
-    z_j = z_top + pin_h - 0.02 + h_j / 2.0   # dips 0.02 into the pin tops
+    z_j = z_top + pin_h - PIN_OVERLAP_MM + h_j / 2.0   # dips 0.02 into the pin tops
     theta_v = via_pitch_deg(d)
     # Centered ON the via ring. The old design stood off radially and
     # reached in with stubs because at board level an arc at Rv would
@@ -4878,8 +4881,9 @@ def turn_dcr_fdm(d: Derived, cu_weight: str, temp_C: float = 20.0,
     return resistance, fields
 
 
-def _link_via_ohm_per_mm(d: Derived, rc: float, temp_C: float, plating_um=None) -> float:
-    """Resistance per axial mm of one link-via cluster, including its entry correction."""
+def _link_via_ohm_per_mm(d: Derived, rc: float, temp_C: float, plating_um=None,
+                         *, apply_entry_factor=True) -> float:
+    """Axial resistance of a via cluster in Ω/mm; optionally apply the legacy entry correction."""
     if plating_um is not None and (not np.isfinite(plating_um) or plating_um <= 0):
         raise ValueError("Explicit via plating thickness must be finite and positive.")
     if plating_um is not None:               # legacy explicit annulus on rc
@@ -4897,7 +4901,8 @@ def _link_via_ohm_per_mm(d: Derived, rc: float, temp_C: float, plating_um=None) 
         # different currents and via counts agreeing on ~1.9. It lumps
         # pad-to-wall entry constriction, cap spreading resistance, and
         # the terminal barrels the link-only model excludes.
-        area /= VIA_ENTRY_FACTOR
+        if apply_entry_factor:
+            area /= VIA_ENTRY_FACTOR
     else:                                    # pre-v6 solid cylinders
         area = np.pi * rc ** 2
     return _rho_cu(temp_C) / area
@@ -5712,7 +5717,8 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
                          t_adh_um: float = 0.0, mat: dict = None,
                          pcb_bottom_clearance_mm: float = None,
                          mmf_return="core", mating: str = "catalog", *,
-                         solver=None, mesh="standard") -> dict:
+                         solver=None, mesh="standard", terminal_feed="ideal",
+                         include_top_feed=False) -> dict:
     """Winding-port copper resistance in ohms, for RMS currents entering IN.
 
     The default 2D solver resolves foil-width and thickness currents and connects
@@ -5726,10 +5732,18 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
     equal-sharing Dowell layers. For existing callers an explicit face
     return, per-layer MMF shares or disabled porosity also selects 1D when
     solver is omitted. mesh selects the resolution of the 2D field calculation.
+    With either coupled solver, terminal_feed='maxwell_top' feeds the PCB vias
+    from the top face. Alternatively include_top_feed=True attaches that board
+    model as maxwell_top_board to the ideal-terminal result, sharing the foil
+    field solve. Both board matrices exclude the above-board fixture.
     """
     legacy_options = not porosity or not (isinstance(mmf_return, str) and mmf_return == "core")
     if solver is None:
         solver = "1d" if legacy_options else "2d"
+    if terminal_feed not in ("ideal", "maxwell_top"):
+        raise ValueError("terminal_feed must be 'ideal' or 'maxwell_top'")
+    if include_top_feed and terminal_feed != "ideal":
+        raise ValueError("include_top_feed requires ideal terminals on the base matrix")
     if solver in ("2d", "layers"):
         if legacy_options:
             raise ValueError("MMF shares and porosity overrides require solver='1d'")
@@ -5738,9 +5752,12 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
             d, plan, stack, f_hz, temp_C, core=core or CoreDims(), mat=mat,
             gap_mm=gap_mm or 0.0, t_adh_um=t_adh_um,
             pcb_bottom_clearance_mm=pcb_bottom_clearance_mm, R_turn_dc=R_turn_dc,
-            grid_mm=grid_mm, mesh=mesh, mating=mating, solver=solver)
+            grid_mm=grid_mm, mesh=mesh, mating=mating, solver=solver,
+            terminal_feed=terminal_feed, include_top_feed=include_top_feed)
     if solver != "1d":
         raise ValueError("solver must be '1d', 'layers' or '2d'")
+    if terminal_feed != "ideal" or include_top_feed:
+        raise ValueError("Top-fed terminals require the 2D field or coupled foil solver")
     return _ac_resistance_matrix_1d(
         d, plan, stack, f_hz, temp_C, core, porosity, R_turn_dc, grid_mm, gap_mm,
         t_adh_um, mat, pcb_bottom_clearance_mm, mmf_return, mating)
@@ -5958,12 +5975,24 @@ def stackup_field_profile(matrix: dict, currents: dict) -> dict:
                 "thickness_mm": float(thickness), "energy_J": float(value)}
                for (top, bottom), thickness, value in
                zip(matrix["spacer_layer_pairs"], matrix["spacer_thickness_mm"], energy)]
-    link_heat = {}
-    for name in matrix["names"]:
-        region = (np.asarray(matrix["via_regions_ohm"][name])
-                  + 1j * np.asarray(matrix["via_regions_imag_ohm"][name]))
-        link_heat[name] = float((current.conj() @ region @ current).real)
+    def via_heat(prefix):
+        result = {}
+        for name in matrix["names"]:
+            region = (np.asarray(matrix[prefix + "_ohm"][name])
+                      + 1j * np.asarray(matrix[prefix + "_imag_ohm"][name]))
+            result[name] = float((current.conj() @ region @ current).real)
+        return result
+
+    link_heat = via_heat("via_regions")
+    if "terminal_via_regions_ohm" in matrix:
+        series_link_heat = via_heat("link_via_regions")
+        terminal_heat = via_heat("terminal_via_regions")
+    else:
+        # Earlier device-port matrices modelled only the inter-turn links.
+        series_link_heat = link_heat.copy()
+        terminal_heat = dict.fromkeys(matrix["names"], 0.0)
     return {"foils": _foil_profile(matrix, current), "spacers": spacers,
+            "series_link_loss_W": series_link_heat, "terminal_feed_loss_W": terminal_heat,
             "link_loss_W": link_heat, "P_W": loss["P_W"], "spacer_energy_J": float(energy.sum())}
 
 
@@ -9828,38 +9857,32 @@ def maxwell_turns_vars(plan: WindingPlan) -> dict:
     return {n: "N_" + g for n, g in maxwell_group_names(plan).items()}
 
 
-def _eddy_fixture_resistances(d, plan, meta, f_hz, temp_C):
-    """Series estimate for each export-only closure arc and two terminal pins."""
-    radius, pin = meta["via_ring_r"], meta["via_cyl_r"]
-    delta = skin_depth_mm(f_hz, temp_C)
-    width, height = 2 * pin, 0.32  # same jumper dimensions as the drawing, mm
-    area = width * height - max(width - 2*delta, 0) * max(height - 2*delta, 0)
-    pin_area = np.pi * (pin**2 - max(pin - delta, 0)**2)
-    end_angle = np.degrees(np.arcsin(pin / radius))
-    pitch = via_pitch_deg(d)
-    return np.array([_rho_cu(temp_C) * (radius * np.radians(2*(w.turns*pitch + end_angle))
-                                        / area + 2.0/pin_area) for w in plan.windings])
-
-
 def _eddy_field_reference(d, plan, stack, core, field_mat, mat, gap_mm, t_adh_um,
                           clearance, f_hz, temp_C, drive, primary_amplitude, voltage,
                           loads, sense, groups):
     """Comments for comparison at the exported frequency and nominal excitation."""
+    from planar_magnetics_fixture import closure_resistances, copper_loss_comparison
+
     names = [w.name for w in plan.windings]
     primary = plan.of_role("primary")[0]
     matrix = ac_resistance_matrix(d, plan, stack, f_hz, temp_C, core=core, mat=field_mat,
                                   gap_mm=gap_mm, t_adh_um=t_adh_um, pcb_bottom_clearance_mm=clearance,
-                                  solver="2d")
-    res = np.asarray(matrix["R_ohm"])
+                                  solver="2d", include_top_feed=True)
+    board = matrix["maxwell_top_board"]
     meta = assemble_stack3d(d, plan, stack)[2]
-    fixture = _eddy_fixture_resistances(d, plan, meta, f_hz, temp_C)
+    closures = closure_resistances(d, plan, meta, f_hz, temp_C)
+    fixture = np.array([closures[n]["R_ohm"] for n in names])
+    terminal_r = np.asarray(board["R_ohm"]) + np.diag(fixture)
     # Maxwell's positive reference follows each terminal sheet's normal.
     polarity = np.array([sense[n] for n in names])
-    oriented = res * np.outer(polarity, polarity)
+    sheet_sign = np.outer(polarity, polarity)
     lines = ["# Studio 2D winding-only R at %g kHz and %g C, mOhm, in Maxwell sheet directions."
              % (f_hz/1e3, temp_C), "#   port order " + " ".join(groups[n] for n in names)]
-    for n, row in zip(names, oriented):
+    for n, row in zip(names, np.asarray(matrix["R_ohm"]) * sheet_sign):
         lines.append("#   %s  %s" % (groups[n], "  ".join("%.6f" % (v * 1000) for v in row)))
+    lines.append("# Estimated copper R at Maxwell winding sheets, mOhm (top-fed board + jumper and pins).")
+    for n, row in zip(names, terminal_r * sheet_sign):
+        lines.append("#   fixture-port %s  %s" % (groups[n], "  ".join("%.6f" % (v * 1000) for v in row)))
     lines.append("# Estimated series R of the additional closure and pins, mOhm: " +
                  ", ".join("%s %.4f" % (n, r*1e3) for n, r in zip(names, fixture)))
     lines.append("# REGION AXES: " + ", ".join("%s = %.2f deg" % (n, meta["axes_deg"][n]) for n in names))
@@ -9882,7 +9905,7 @@ def _eddy_field_reference(d, plan, stack, core, field_mat, mat, gap_mm, t_adh_um
                 inductance = np.array([[al * 1e-9 * primary.turns**2]])
             else:
                 inductance = np.asarray(coupling(d, plan, stack, A_L_nH=al, core=core)["L_H"])
-            return np.linalg.solve(res + np.diag(fixture + load) + 2j*np.pi*f_hz*inductance, source)
+            return np.linalg.solve(terminal_r + np.diag(load) + 2j*np.pi*f_hz*inductance, source)
 
         ideal = resolve_A_L_nH(mat, core, gap_mm, t_adh_um, mating="ideal")
         current = solve_voltage(ideal)
@@ -9901,11 +9924,13 @@ def _eddy_field_reference(d, plan, stack, core, field_mat, mat, gap_mm, t_adh_um
 
     # Port and layer phasors in the Studio basis; copper heat in the actual
     # region includes eddy current in that region from *all* port currents.
-    heat = matrix_copper_loss(matrix, dict(zip(names, current/np.sqrt(2))))
+    heat = copper_loss_comparison(board, dict(zip(names, current/np.sqrt(2))), closures)
     lines.append("# Nominal currents and average PerWindingSolidLoss targets at the setup frequency.")
-    for n, i, r in zip(names, current, fixture):
-        winding_w = heat["windings"][n]["P_W"]
-        fixture_w = 0.5 * abs(i)**2 * r
+    lines.append("# Winding = top-fed PCB copper including terminal and link barrels. Fixture = jumper and top pins.")
+    lines.append("# Closure magnetic energy, local junction spreading, and external proximity effects are omitted.")
+    for n, i in zip(names, current):
+        winding_w = heat["windings"][n]["P_pcb_W"]
+        fixture_w = heat["windings"][n]["P_fixture_W"]
         lines.append("#   I_%s ~ %.3f A pk (%.3f A RMS)" % (n, abs(i), abs(i)/np.sqrt(2)))
         lines.append("#   P_cu_%s ~ %.6f mW winding + %.6f mW fixture = %.6f mW"
                      % (n, 1000*winding_w, 1000*fixture_w, 1000*(winding_w + fixture_w)))

@@ -446,13 +446,47 @@ def _report_data(kind, result):
                 driven, shorted = r["short_ports"]
                 points = r.get("short_sweep", [(r["f_hz"], r["short"])])
                 table(f"{driven} input, {shorted} shorted, other windings open",
-                      ("Frequency (kHz)", "R in (mΩ)", "L in (nH)", "|Is / Id|", "Phase (°)"),
+                      ("Frequency (kHz)", "Device R (mΩ)", "Device L (nH)", "|Is / Id|", "Phase (°)"),
                       [(_number(f, 3, .001), _number(v["R_ohm"], 6, 1e3),
                         _number(v["L_H"], 5, 1e9), _number(abs(v["current_ratio"]), 6),
                         _number(math.degrees(math.atan2(v["current_ratio"].imag,
                                                        v["current_ratio"].real)), 3)
                         if abs(v["current_ratio"]) > 0 else "—")
                        for f, v in points])
+                fixture = r.get("fixture_short")
+                if fixture:
+                    profile = r["fixture_profile"]
+                    rows = []
+                    for n, w in fixture["loss"]["windings"].items():
+                        values = (w["P_foil_W"], profile["series_link_loss_W"][n],
+                                  profile["terminal_feed_loss_W"][n], w["P_arc_W"],
+                                  w["P_pins_W"], w["P_total_W"])
+                        rows.append((n, *(_number(v, 5, 1e3) for v in values)))
+                    table(f"Top-fed PCB and closure copper loss at {r['f_hz']/1e3:g} kHz, 1 A RMS on {driven} (mW)",
+                          ("Winding", "Foils", "Link vias", "Feed vias", "Closure arc", "Upper pins", "Total"),
+                          rows)
+                    ratio = fixture["short"]["current_ratio"]
+                    table("Fixture-terminal short, 1 A RMS at the driven winding",
+                          ("Quantity", "Value"),
+                          [("Top-fed PCB copper loss (mW)", _number(fixture["loss"]["P_pcb_W"], 6, 1e3)),
+                           ("Closure copper loss (mW)", _number(fixture["loss"]["P_fixture_W"], 6, 1e3)),
+                           (f"PCB + closure R, referred to {driven} (mΩ)",
+                            _number(fixture["short"]["R_ohm"], 6, 1e3)),
+                           (f"Current ratio |I({shorted}) / I({driven})|", _number(abs(ratio), 6)),
+                           ("Ratio phase (degrees)", _number(math.degrees(math.atan2(ratio.imag, ratio.real)), 5)
+                            if abs(ratio) else "—")])
+                    table("Individual foils with the short applied at the fixture terminals",
+                          ("Layer", "Winding", "Turn", "|I| (A RMS)", "Phase (°)", "Foil loss (mW)"),
+                          [(f"L{v['layer']}", r["profile"][v["layer"]-1]["winding"],
+                            str(r["profile"][v["layer"]-1]["turn"]), _number(abs(v["I_A"]), 6),
+                            _number(math.degrees(math.atan2(v["I_A"].imag, v["I_A"].real)), 3)
+                            if abs(v["I_A"]) > 1e-12 else "—", _number(v["P_W"], 6, 1e3))
+                           for v in profile["foils"]])
+                    if "fixture_R_sweep" in r:
+                        table("Top-fed PCB + closure resistance sweep, referred to " + driven,
+                              ("Frequency (kHz)", "R in (mΩ)"),
+                              [(_number(f, 3, .001), _number(value, 6, 1e3))
+                               for (f, _), value in zip(points, r["fixture_R_sweep"])])
         else:
             table("Layer MMF and AC factor", ("Layer", "Winding", "F start", "F end", "m", "AC factor"),
                   ((i, v["winding"], _number(v["F0"]), _number(v["Fh"]),
@@ -1097,9 +1131,20 @@ class AnalysisWindow(tk.Toplevel):
             if self.kind == "acr":
                 notes += "\n\n" + result["report"]      # v7.10.0: the drive, the watts and the matrix
                 if "short" in result:
-                    notes += ("\n\nShort-circuit sweep validity\nThe winding R–L model assumes an ideal short "
-                              "at the terminals. Interwinding capacitance and fixture impedance are excluded. "
-                              "Use the sweep below the first winding self-resonance, which can occur below 10 MHz.")
+                    notes += ("\n\nShort-circuit sweep validity\nDevice R and L use an ideal short at the winding "
+                              "terminals. Use the sweep below the first winding self-resonance. The model excludes "
+                              "interwinding capacitance.")
+                    if "fixture_short" in result:
+                        notes += ("\nThe fixture comparison connects each winding to the board's top face through its "
+                                  "terminal vias and adds the series copper resistance of its closure jumper and two "
+                                  "upper pins. Internal via segments use their geometric barrel resistance. "
+                                  "Fixture current and heat use the resulting short-circuit solution and the "
+                                  f"same {result['matrix']['model_parts']['mating']} core-mating assumption as the device. "
+                                  "The model omits the fixture's magnetic fields and associated proximity losses. "
+                                  "The inductance shown applies only to the device. Losses are quoted at 1 A RMS; "
+                                  "for a 1 A peak sinusoidal drive, divide the reported watts by two.")
+                    elif result.get("fixture_unavailable"):
+                        notes += "\nFixture layout unavailable: " + result["fixture_unavailable"]
                 for view, data in (("stack", "stack_profile"), ("short", "short")):
                     if view in getattr(self, "view_buttons", {}):
                         self.view_buttons[view].configure(state="normal" if data in result else "disabled")

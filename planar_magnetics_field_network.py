@@ -11,14 +11,20 @@ from planar_magnetics_field import solve_foils
 from planar_magnetics_field_geometry import build_geometry
 
 
-def _winding_network(plan, placements, via_ohm_per_mm):
-    """Particular unit-port currents, zero-net circulating modes, and via loss."""
+def _winding_network(plan, placements, top_tap_z):
+    """Foil-current constraints and quadratic via lengths in the foil basis.
+
+    top_tap_z uses the same layer datum as CoilPlacement.z_mm. Distances
+    between top faces equal differences between these bottom-face coordinates
+    because all copper layers have the same thickness.
+    """
     foils = sorted(placements, key=lambda p: p.layer)
     count = len(foils)
     unit = np.eye(count)
     equal_split = np.zeros((count, len(plan.windings)))
     loop_vectors = []
-    via_loss = {}
+    link_lengths = {}
+    terminal_lengths = {}
     for col, winding in enumerate(plan.windings):
         groups = [[] for _ in range(winding.turns)]
         for i, foil in enumerate(foils):
@@ -31,7 +37,7 @@ def _winding_network(plan, placements, via_ohm_per_mm):
         # The current in each vertical barrel segment equals the current
         # already injected into that link by the foil taps encountered so far.
         # Interdigitated parallel groups may both inject and withdraw partway
-        # along a barrel. Terminal interconnects are ideal external nodes.
+        # along a barrel.
         loss = np.zeros((count, count))
         for upstream, downstream in zip(groups, groups[1:]):
             taps = sorted([(i, 1) for i in upstream] + [(i, -1) for i in downstream])
@@ -39,10 +45,24 @@ def _winding_network(plan, placements, via_ohm_per_mm):
             for (i, sign), (next_i, _) in zip(taps, taps[1:]):
                 carrying[i] += sign
                 length_mm = abs(foils[next_i].z_mm - foils[i].z_mm)
-                loss += via_ohm_per_mm * length_mm * np.outer(carrying, carrying)
-        via_loss[winding.name] = loss
+                loss += length_mm * np.outer(carrying, carrying)
+        link_lengths[winding.name] = loss
+
+        # In the Maxwell export both jumper pins approach from the top.
+        # Each terminal segment carries the sum of currents at deeper taps.
+        # Below the deepest tap the model carries zero axial transport current.
+        # One-turn windings have two distinct terminal columns on the same group.
+        terminal = np.zeros((count, count))
+        for group in (groups[0], groups[-1]):
+            carrying = np.zeros(count)
+            for k in range(len(group) - 1, -1, -1):
+                i = group[k]
+                carrying[i] = 1.
+                z_upper = foils[group[k-1]].z_mm if k else top_tap_z
+                terminal += (z_upper - foils[i].z_mm) * np.outer(carrying, carrying)
+        terminal_lengths[winding.name] = terminal
     loops = np.asarray(loop_vectors).reshape(-1, count).T
-    return foils, equal_split, loops, via_loss
+    return foils, equal_split, loops, link_lengths, terminal_lengths
 
 
 def _port_currents(impedance, equal_split, loops):
@@ -56,7 +76,7 @@ def _port_currents(impedance, equal_split, loops):
 def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
                          gap_mm=0.0, t_adh_um=0.0, pcb_bottom_clearance_mm=None,
                          R_turn_dc=None, grid_mm=0.05, mating="catalog", mesh="standard",
-                         solver="2d"):
+                         solver="2d", terminal_feed="ideal", include_top_feed=False):
     """Copper R and regional heat matrices in the application's winding-port order.
 
     The axisymmetric field solver or the 1D diffusion model supplies foil Z and heat.
@@ -64,7 +84,11 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     FDM DC resistance of the actual slit horseshoe. The field solution supplies
     the full excess above this minimum, including loss with zero net current.
     Link-barrel drops enter the circuit *before* solving the current division.
-    No ferrite, dielectric, terminal fixture, or external lead loss is added.
+    The ideal reference retains calibrated link barrels. With maxwell_top,
+    geometric barrel resistance is used for the internal links and terminals,
+    fed at the board's top face. Both exclude external pins and jumpers,
+    barrel inductance, and local 3D crowding. include_top_feed stores both
+    reductions from one foil-field solve under maxwell_top_board.
     """
     if not np.isfinite(f_hz) or f_hz <= 0:
         raise ValueError("frequency must be finite and positive")
@@ -72,6 +96,8 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         raise ValueError("mating must be 'catalog' or 'ideal'")
     if solver not in ("2d", "layers"):
         raise ValueError("Expected 2d field or coupled analytical layers")
+    if terminal_feed not in ("ideal", "maxwell_top"):
+        raise ValueError("terminal_feed must be 'ideal' or 'maxwell_top'")
     if mesh not in ("standard", "fine"):
         raise ValueError("mesh must be 'standard' or 'fine'")
     rho = pm._rho_cu(temp_C)
@@ -80,8 +106,8 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     if not np.isfinite(R_turn_dc) or R_turn_dc <= 0:
         raise ValueError("Single-turn DC resistance must be finite and positive.")
     placements, _, meta = pm.assemble_stack3d(d, plan, stack)
-    link_ohm_per_mm = pm._link_via_ohm_per_mm(d, meta["via_cyl_r"], temp_C)
-    foils, equal_split, loops, via = _winding_network(plan, placements, link_ohm_per_mm)
+    foils, equal_split, loops, link_lengths, terminal_lengths = _winding_network(
+        plan, placements, meta["stack_top_z"])
     core = core or pm.CoreDims()
     gap_mm = 0.0 if gap_mm is None else gap_mm
     geometry = build_geometry(d, stack, core, mat, gap_mm, t_adh_um, pcb_bottom_clearance_mm)
@@ -113,7 +139,41 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         desc = "1D coupled foil diffusion · complex parallel sharing · window-energy estimate"
         model_parts = {"kind": "1D coupled foil estimate", "gap_fringing": "omitted",
                        "net_mmf": "core reluctance return approximation", "mating": mating}
-    via_total = sum(via.values())
+    common = {
+        "solver": solver,
+        "active_layer_indices": [foil.layer for foil in foils],
+        "spacer_layer_pairs": [[upper.layer, lower.layer] for upper, lower in zip(foils, foils[1:])],
+        "spacer_thickness_mm": spacer_mm.tolist(),
+        "turns": {w.name: w.turns for w in plan.windings},
+        "f_hz": f_hz, "temp_C": temp_C, "delta_mm": pm.skin_depth_mm(f_hz, temp_C),
+        "R_turn_dc": R_turn_dc, "rule": "field", "mmf_return": None,
+        "mesh_shape": list(field.mesh_shape) if solver == "2d" else [],
+        "mesh": mesh if solver == "2d" else None,
+        "model_parts": {**model_parts, "mu_r": geometry.mu_r, "material_assumed": mat is None},
+        "model": desc, "note": "Positive winding current enters IN. Each diagonal is the other-ports-open condition.",
+    }
+
+    def reduce(feed):
+        rate = pm._link_via_ohm_per_mm(d, meta["via_cyl_r"], temp_C,
+                                      apply_entry_factor=(feed == "ideal"))
+        reduced = _reduce_foil_network(field, foils, plan, R_turn_dc, f_hz, equal_split,
+                                       loops, link_lengths, terminal_lengths, rate, feed)
+        return {**common, **reduced}
+
+    report = reduce(terminal_feed)
+    if include_top_feed and terminal_feed == "ideal":
+        report["maxwell_top_board"] = reduce("maxwell_top")
+    return report
+
+
+def _reduce_foil_network(field, foils, plan, R_turn_dc, f_hz, equal_split, loops,
+                         link_lengths, terminal_lengths, barrel_rate, terminal_feed):
+    link = {name: length * barrel_rate for name, length in link_lengths.items()}
+    terminal = {name: length * barrel_rate for name, length in terminal_lengths.items()}
+    via_total = sum(link.values())
+    top_fed = terminal_feed == "maxwell_top"
+    if top_fed:
+        via_total = via_total + sum(terminal.values())
     foil_dc = np.eye(len(foils)) * R_turn_dc
     shape_delta = R_turn_dc - np.asarray(field.dc_resistance_ohm)
     branch_z = field.impedance + np.diag(shape_delta) + via_total
@@ -130,39 +190,37 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
                    * shape_delta[:, None, None])
     foil_owner = np.array([foil.winding for foil in foils])
     names = tuple(w.name for w in plan.windings)
-    link_grams = {name: currents.conj().T @ matrix @ currents for name, matrix in via.items()}
+    link_grams = {name: currents.conj().T @ matrix @ currents for name, matrix in link.items()}
+    terminal_grams = {name: currents.conj().T @ matrix @ currents for name, matrix in terminal.items()} if top_fed else {}
+    via_grams = {name: link_grams[name] + terminal_grams.get(name, 0.) for name in names}
     regions = {}
     for name in names:
-        heat = foil_grams[foil_owner == name].sum(axis=0) + link_grams[name]
+        heat = foil_grams[foil_owner == name].sum(axis=0) + via_grams[name]
         regions[name] = (heat + heat.conj().T) * 0.5
     total_r = sum(regions.values()).real
     # L is a field-model diagnostic. Studio's main inductance model is separate.
     inductance = (port_z.imag + port_z.imag.T) / (4 * np.pi * f_hz)
     spacer_grams = currents.conj().T @ field.spacer_inductance_H @ currents
     report = {
-        "solver": solver, "names": names, "R_ohm": total_r.tolist(),
+        "terminal_feed": terminal_feed,
+        "barrel_ohm_per_mm": barrel_rate,
+        "L_field_H": inductance.tolist(),
+        "sheet_current_real": currents.real.tolist(), "sheet_current_imag": currents.imag.tolist(),
+        "names": names, "R_ohm": total_r.tolist(),
         "regions_ohm": {key: val.real.tolist() for key, val in regions.items()},
         "regions_imag_ohm": {key: val.imag.tolist() for key, val in regions.items()},
         "foil_regions_ohm": foil_grams.real.tolist(), "foil_regions_imag_ohm": foil_grams.imag.tolist(),
-        "via_regions_ohm": {name: matrix.real.tolist() for name, matrix in link_grams.items()},
-        "via_regions_imag_ohm": {name: matrix.imag.tolist() for name, matrix in link_grams.items()},
-        "spacer_layer_pairs": [[upper.layer, lower.layer] for upper, lower in zip(foils, foils[1:])],
-        "spacer_thickness_mm": spacer_mm.tolist(),
+        "via_regions_ohm": {name: matrix.real.tolist() for name, matrix in via_grams.items()},
+        "via_regions_imag_ohm": {name: matrix.imag.tolist() for name, matrix in via_grams.items()},
         "spacer_L_H": spacer_grams.real.tolist(), "spacer_L_imag_H": spacer_grams.imag.tolist(),
         "R_dc_ohm": dict(zip(names, dc.tolist())),
         "Fr_alone": dict(zip(names, (np.diag(total_r) / dc).tolist())),
-        "turns": {w.name: w.turns for w in plan.windings},
-        "f_hz": f_hz, "temp_C": temp_C, "delta_mm": pm.skin_depth_mm(f_hz, temp_C),
-        "R_turn_dc": R_turn_dc, "rule": "field", "mmf_return": None,
-        "active_layer_indices": [foil.layer for foil in foils],
-        "sheet_current_real": currents.real.tolist(), "sheet_current_imag": currents.imag.tolist(),
-        "L_field_H": inductance.tolist(),
-        "mesh_shape": list(field.mesh_shape) if solver == "2d" else [],
-        "mesh": mesh if solver == "2d" else None,
-        "model_parts": {**model_parts, "mu_r": geometry.mu_r, "material_assumed": mat is None},
-        "model": desc, "note": "Positive winding current enters IN. Each diagonal is the other-ports-open condition.",
     }
-    if solver == "layers":
+    if top_fed:
+        for key, grams in (("link_via", link_grams), ("terminal_via", terminal_grams)):
+            report[key + "_regions_ohm"] = {name: mat.real.tolist() for name, mat in grams.items()}
+            report[key + "_regions_imag_ohm"] = {name: mat.imag.tolist() for name, mat in grams.items()}
+    if hasattr(field, "foil_inductance_H"):
         internal = currents.conj().T @ field.foil_inductance_H @ currents
         report["foil_L_H"] = internal.real.tolist()
         report["foil_L_imag_H"] = internal.imag.tolist()

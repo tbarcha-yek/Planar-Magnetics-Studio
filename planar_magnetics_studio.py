@@ -12,6 +12,8 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.15.0 The short-circuit view compares device ports with the Maxwell
+          top-fed board and closure, and reports the heat in each current path.
   v7.14.0 AC analysis adds shorted-secondary impedance, coupled analytical
           layers and a stackup view of foil heat and spacer magnetic energy.
   v7.13.0 The AC resistance window solves radial and axial winding fields
@@ -2650,7 +2652,8 @@ class CoilApp(tk.Tk):
             views=(("current", "Current density"), ("potential", "Potential")))
 
     def show_acr(self):
-        from planar_magnetics_toolkit import (ac_resistance_matrix, acr_field_result,
+        from planar_magnetics_fixture import closure_resistances, shorted_copper_comparison
+        from planar_magnetics_toolkit import (ac_resistance_matrix, acr_field_result, assemble_stack3d,
                                              shorted_winding_impedance, stackup_field_profile)
 
         core, _, d, _ = self.coil_state
@@ -2693,11 +2696,20 @@ class CoilApp(tk.Tk):
 
         # Geometry, port directions and material belong to this one design window.
         # A different drive uses the same unit-current bases at each frequency.
+        @lru_cache(maxsize=1)
+        def fixture_geometry():
+            if port_pairs:
+                try:
+                    return assemble_stack3d(d, plan, stack)[2], ""
+                except ValueError as exc:
+                    return None, str(exc)
+            return None, ""
+
         @lru_cache(maxsize=32)
         def field_matrix(f_hz, temp, solver):
             try:
                 return ac_resistance_matrix(d, plan, stack, f_hz, temp, core=core, solver=solver,
-                                            **where)
+                                            include_top_feed=fixture_geometry()[0] is not None, **where)
             except ModuleNotFoundError as exc:
                 if (exc.name or "").split(".")[0] == "scipy":
                     raise ImportError("The 2D field solver requires SciPy. Install scipy in the "
@@ -2721,12 +2733,29 @@ class CoilApp(tk.Tk):
                 if pair:
                     res["short_ports"] = pair
                     res["short"] = shorted_winding_impedance(matrix, *pair)
+                    meta, problem = fixture_geometry()
+                    if meta is not None:
+                        closures = closure_resistances(d, plan, meta, freq, temp)
+                        top = matrix["maxwell_top_board"]
+                        comparison = shorted_copper_comparison(top, *pair, closures)
+                        res["fixture_short"] = comparison
+                        profile = stackup_field_profile(top, comparison["short"]["currents"])
+                        per_winding = comparison["loss"]["windings"]
+                        for name in per_winding:
+                            per_winding[name]["P_foil_W"] = 0.0
+                        for foil in profile["foils"]:
+                            name = stack.layer_windings[foil["layer"] - 1]
+                            per_winding[name]["P_foil_W"] += foil["P_W"]
+                        res["fixture_profile"] = profile
+                    else:
+                        res["fixture_unavailable"] = problem
                 if p["solver"].endswith("+ sweep"):
                     steps = 8 if solver == "2d" else 24
                     freqs = sorted({freq, *(10 ** (4 + 3 * i / steps) for i in range(steps + 1))})
                     curves = {w.name: [] if res["windings"][w.name]["Fr_eff"] is not None
                               else None for w in plan.windings}
                     shorts = []
+                    fixture_curve = []
                     for f in freqs:
                         if stopped.is_set():
                             return
@@ -2740,9 +2769,19 @@ class CoilApp(tk.Tk):
                         if pair:
                             shorts.append(res["short"] if f == freq
                                           else shorted_winding_impedance(point_matrix, *pair))
+                            if "fixture_short" in res:
+                                if f == freq:
+                                    fixture = res["fixture_short"]
+                                else:
+                                    fixture = shorted_copper_comparison(
+                                        point_matrix["maxwell_top_board"], *pair,
+                                        closure_resistances(d, plan, meta, f, temp))
+                                fixture_curve.append(fixture["short"]["R_ohm"])
                     res["sweep"] = {"f_hz": freqs, "Fr_eff": curves}
                     if pair:
                         res["short_sweep"] = list(zip(freqs, shorts))
+                        if fixture_curve:
+                            res["fixture_R_sweep"] = fixture_curve
                 return res
             return solve
 

@@ -759,10 +759,18 @@ def summarize_acr(res, plan, colors, cu_weight):
     if short:
         driven, shorted = res["short_ports"]
         views["short"] = [
-            _kpi("Input resistance", eng(short["R_ohm"], "Ω", 5), f"Re(Z) at {driven}", tone="navy"),
-            _kpi("Input inductance", eng(short["L_H"], "H", 5), f"Im(Z) / ω at {khz:g} kHz"),
-            _kpi("Shorted current ratio", f"{abs(short['current_ratio']):.5g}",
-                 f"|I({shorted}) / I({driven})|")]
+            _kpi("Device resistance", eng(short["R_ohm"], "Ω", 5), f"At {driven}, {shorted} shorted", tone="navy"),
+            _kpi("Device inductance", eng(short["L_H"], "H", 5), f"Im(Z) / ω at {khz:g} kHz")]
+        fixture = res.get("fixture_short")
+        if fixture:
+            views["short"].extend([
+                _kpi("Closure copper R", eng(fixture["R_fixture_referred_ohm"], "Ω", 4),
+                     f"Referred to {driven} at 1 A RMS"),
+                _kpi("PCB + closure R", eng(fixture["short"]["R_ohm"], "Ω", 5),
+                     "Top-fed PCB + series copper")])
+        else:
+            views["short"].append(_kpi("Shorted current ratio", f"{abs(short['current_ratio']):.5g}",
+                                       f"|I({shorted}) / I({driven})|"))
     return {"tiles": tiles, "badge": None, "views": views}
 
 
@@ -1774,10 +1782,34 @@ def _acr_short(fig, res, pal):
     driven, shorted = res["short_ports"]
     _section(fig, .035, .95, f"{driven} driven   ·   {shorted} shorted   ·   other ports open", pal)
     solver = "2D field" if res["matrix"]["solver"] == "2d" else "1D foil network"
-    _txt(fig, .035, .85, f"{solver}   ·   1 A RMS at {driven}, zero voltage across {shorted}",
-         9.5, pal["muted"])
     points = res.get("short_sweep")
+    subtitle = f"{solver}   ·   1 A RMS at {driven}"
+    subtitle += ("   ·   Solid = device R and L   ·   Dashed = PCB + closure R"
+                 if points and "fixture_R_sweep" in res else f", zero voltage across {shorted}")
+    _txt(fig, .035, .85, subtitle, 9.5, pal["muted"])
     if not points:
+        fixture = res.get("fixture_short")
+        if fixture:
+            profile = res["fixture_profile"]
+            _section(fig, .035, .71, "Top-fed PCB and Maxwell closure copper", pal)
+            _txt(fig, .035, .62, "Dissipation per winding (mW) with the short applied at the fixture terminals.",
+                 9.5, pal["muted"])
+            rows = []
+            for n, w in fixture["loss"]["windings"].items():
+                copper = (w["P_foil_W"], profile["series_link_loss_W"][n], profile["terminal_feed_loss_W"][n],
+                          w["P_fixture_W"], w["P_total_W"])
+                rows.append((n, *(f"{p*1e3:.4g}" for p in copper)))
+            height = min(.40, .095 * (len(rows) + 1))
+            _table(fig, [.035, .56 - height, .925, height],
+                   ("Winding", "Foils", "Link vias", "Feed vias", "Closure", "Total"), rows, pal,
+                   first=.17, size=10.5)
+            device_ratio = res["short"]["current_ratio"]
+            fixture_ratio = fixture["short"]["current_ratio"]
+            _txt(fig, .035, .092,
+                 f"I({shorted}) / I({driven})   ·   device {abs(device_ratio):.5g} ∠ {np.angle(device_ratio, deg=True):+.2f}°"
+                 f"   ·   PCB + closure {abs(fixture_ratio):.5g} ∠ {np.angle(fixture_ratio, deg=True):+.2f}°",
+                 9, pal["muted"])
+            return
         rows = [(n, "Driven" if n == driven else "Shorted" if n == shorted else "Open",
                  f"{abs(i):.5g}", f"{np.angle(i, deg=True):+.2f}" if i else "—")
                 for n, i in res["short"]["currents"].items()]
@@ -1793,7 +1825,10 @@ def _acr_short(fig, res, pal):
                                      (.575, "L_H", 1e9, "Input inductance (nH)")):
         ax = fig.add_axes([left, .19, .38, .50])
         ax.semilogx(freqs, [point[key] * factor for _, point in points],
-                    "o-", color=pal["navy"], ms=3.3, lw=1.5)
+                    "o-", color=pal["navy"], ms=3.3, lw=1.5, label="Device")
+        if key == "R_ohm" and "fixture_R_sweep" in res:
+            ax.semilogx(freqs, [r * factor for r in res["fixture_R_sweep"]],
+                        "--", color=pal["warn"], lw=1.6, label="PCB + closure")
         ax.axvline(res["f_hz"] / 1e3, color=pal["muted"], ls=":", lw=1)
         _note(fig, ax.set_title(title, color=pal["ink"], fontsize=10, loc="left"), 10)
         _note(fig, ax.set_xlabel("Frequency (kHz)", fontsize=9, color=pal["ink"]), 9)

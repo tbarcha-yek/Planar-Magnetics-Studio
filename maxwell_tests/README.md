@@ -2,6 +2,16 @@
 
 Use this test to obtain the 500 kHz primary-referred resistance and inductance of the PM_FWX_01 5:2 transformer with its secondary shorted. Both scripts are available in [PM_FWX_01_Maxwell_Short_Test.zip](PM_FWX_01_Maxwell_Short_Test.zip). Extract the ZIP before running them.
 
+## If the direct short is already solved
+
+1. Extract [PM_FWX_01_Saved_Field_Diagnostics.zip](PM_FWX_01_Saved_Field_Diagnostics.zip) into one folder. Open the saved **PM_FWX_01_short.aedt** with its original results directory present. Activate the Maxwell design containing **PM_DirectShort_500k**. Use the **Global** working coordinate system.
+2. Choose **Tools → Run Script** and select **pm_fwx_01_review_short.py**. This reads the 500 kHz LastAdaptive fields. It performs field integrals on the winding bodies and on temporary non-model boxes. Keep the design open while it processes the samples.
+3. Open the new **PM_Field_Diagnostics_…** folder next to that project. Start with **field_summary.txt**. It combines the energy and copper results, including messages about any unavailable measurements. The separate CSVs provide the figures for local analysis.
+
+The copper table splits each united winding by height into foil bands, barrel sections, top pins, jumper/contact and bottom stubs. A foil band includes its copper pads and any barrel portions in that slice. Each winding's sum is checked against its own whole-body integral. For each secondary turn, compare its three complex branch currents and check how closely their signed sum matches the terminal current.
+
+The energy table partitions stored magnetic energy among the core halves, PCB dielectric, two complete winding bodies and remaining space. Additional height bands show where the field is stored relative to the PCB. They provide an alternative partition and should be read separately from the material rows. Flux from the PCB and the jumpers shares the surrounding space, so the energy above the board alone cannot determine the fixture's series inductance.
+
 ## Run in AEDT
 
 1. If you have the original PM_FWX_01 **Maxwell 3D Eddy Current** project, open it and activate `planar_xfmr_eddy`. If you closed it without saving, open AEDT and choose **Tools → Run Script**. Run [pm_fwx_01_build_eddy.py](pm_fwx_01_build_eddy.py), save the project in your preferred folder, and leave `planar_xfmr_eddy` active. The builder recreates the ungapped transformer from the bundled Studio settings, including the fixture and the secondary's three parallel foils per turn. Proceed directly to step 2. The test runs its own solve.
