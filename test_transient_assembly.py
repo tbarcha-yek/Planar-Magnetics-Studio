@@ -67,53 +67,104 @@ class TransientAssemblyTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Expected"):
                     transient._td_set_drives(case, names, drives, 500000)
 
-    def test_project_clones_template_with_independent_schedules_and_trace_reads(self):
-        desktop, project, template = Mock(), Mock(), Mock()
-        desktop.GetVersion.return_value = "2024.2.0"
-        desktop.NewProject.return_value = project
-        template.GetSolutionType.return_value = "TransientAPhiFormulation"
-        template.SetActiveEditor.return_value.GetFaceIDs.return_value = ["41", "42", "43", "44", "45", "46"]
-        project.SetActiveDesign.return_value = template
-        project.GetTopDesignList.return_value = ["Maxwell 3D;TransientPadGeometry"]
+    def test_cases_build_independent_projects_without_clipboard(self):
         names, ports = ["P", "S"], {"P": "Device_P", "S": "Device_S"}
-        cases = []
-        def clone(proj, geom, label):
-            self.assertIs(proj, project)
-            self.assertEqual(geom, "TransientPadGeometry")
-            case = Mock()
+        cases = [
+            ("Open01_s64_c8", {"P": ("Current", 1.), "S": ("Current", 0.)}, 64, 8),
+            ("DirectShort_s128_c16", {"P": ("Current", .125), "S": ("Voltage", 0.)}, 128, 16),
+        ]
+        desktop = Mock()
+        desktop.GetVersion.return_value = "2024.2.0"
+        desktop.GetProjectList.return_value = []
+        projects = []
+        for label, drives, steps, count in cases:
+            project = Mock()
+            project.GetTopDesignList.return_value = []
+            clipboard_error = RuntimeError("Paste() - call failed")
+            project.Paste.side_effect = clipboard_error
+            project.CopyDesign.side_effect = AssertionError("A direct build should not copy a design")
+            project.DuplicateDesign.side_effect = AssertionError("A direct build should not duplicate a design")
+            case = project.SetActiveDesign.return_value
+            case.GetSolutionType.return_value = "TransientAPhiFormulation"
             case.ValidateDesign.return_value = 1
-            cases.append(case)
-            return case
+            case.SetActiveEditor.return_value.GetFaceIDs.return_value = list(range(41,47))
+            project.GetName.return_value = label
+            projects.append(project)
+        desktop.NewProject.side_effect = projects
+
         def post(folder, windings, frequency, primary, secondary, analyze_case, **settings):
             self.assertEqual((windings, frequency, primary, secondary), (names, 500e3, "P", "S"))
             self.assertEqual(settings, {"short_peak_A": .125, "refine": True})
-            for steps, count in ((64, 8), (128, 16)):
-                self.assertEqual(analyze_case("Direct_s%d_c%d" % (steps, count),
-                                             {"P": ("Current", .125), "S": ("Voltage", 0.)}, steps, count),
-                                 {"read": True})
+            for label, drives, steps, count in cases:
+                self.assertEqual(analyze_case(label, drives, steps, count), {"read": True})
             return "complete"
+
+        with tempfile.TemporaryDirectory() as folder:
+            board = str(Path(folder, "PM_Windings.aedb"))
+            bindings = [("P","PM_W01"), ("S","PM_W02")]
+            with patch.multiple(transient, create=True,
+                    build_pad_layout=Mock(return_value=(board, bindings)),
+                    _pad_clone=harmonic._pad_clone, _pad_insert_component=Mock(),
+                    _pad_proxy_names=Mock(return_value=ports),
+                    build_core_and_region=Mock(), _td_set_drives=Mock(),
+                    transient_read_traces=Mock(return_value={"read": True}), td_write_comparison=post):
+                result = transient.run_transient_padport_aedt(desktop, folder, {}, names, 500e3, "P", "S",
+                                                               short_peak_A=.125, settings={"refine": True})
+                self.assertEqual(result, "complete")
+                transient.build_pad_layout.assert_called_once_with(desktop, folder, {})
+                self.assertEqual(desktop.NewProject.call_count, 2)
+                self.assertEqual(transient.build_core_and_region.call_count, 2)
+                for i, (project, (label, drives, steps, count)) in enumerate(zip(projects, cases)):
+                    case = project.SetActiveDesign.return_value
+                    editor = case.SetActiveEditor.return_value
+                    project.InsertDesign.assert_called_once_with("Maxwell 3D", label, "TransientAPhiFormulation", "")
+                    project.SaveAs.assert_called_once()
+                    target = Path(project.SaveAs.call_args.args[0])
+                    self.assertEqual(target, Path(folder, "cases", label, label + ".aedt"))
+                    self.assertTrue(target.parent.is_dir())
+                    self.assertEqual(transient._pad_insert_component.call_args_list[i].args, (project, editor, board))
+                    # The core builder also registers its ferrite in the project's material manager.
+                    self.assertEqual(transient.build_core_and_region.call_args_list[i].args, (project, case, editor))
+                    self.assertEqual(transient._td_set_drives.call_args_list[i].args, (case, ports, drives, 500e3))
+                    module = case.GetModule.return_value
+                    module.InsertSetup.assert_called_once_with("TransientAPhiFormulation",
+                                                               transient._td_setup_args(500e3, steps, count))
+                    module.InitialMeshSettings.assert_called_once()
+                    module.AssignFluxTangential.assert_called_once_with(
+                        ["NAME:PM_OuterFlux", "Faces:=", [41, 42, 43, 44, 45, 46]])
+                    case.Analyze.assert_called_once_with("Setup1")
+                    self.assertEqual(transient.transient_read_traces.call_args_list[i].args[:3],
+                                     (case, "Setup1 : Transient", ports))
+                    notes = Path(folder, label + "_report_notes.txt").read_text()
+                    self.assertIn("Steps per period: %d" % steps, notes)
+                    self.assertIn(str(target), notes)
+                self.assertEqual([c.args[0] for c in desktop.CloseProject.call_args_list],
+                                 [label for label, drives, steps, count in cases])
+
+    def test_open_name_collision_and_failed_case_preserve_projects(self):
+        desktop, project = Mock(), Mock()
+        desktop.GetVersion.return_value = "2024.2"
+        desktop.GetProjectList.return_value = ["OPEN01_S64_C8"]
+        desktop.NewProject.return_value = project
+        case = project.SetActiveDesign.return_value
+        case.GetSolutionType.return_value = "TransientAPhiFormulation"
+
+        def post(folder, names, freq, primary, secondary, analyze_case, **settings):
+            analyze_case("Open01_s64_c8", {"P": ("Current", 1.)}, 64, 8)
+
         with tempfile.TemporaryDirectory() as folder, patch.multiple(
-                transient, create=True, build_pad_layout=Mock(return_value=("pcb.aedb", [("P","P"), ("S","S")])),
-                _pad_insert_component=Mock(), _pad_proxy_names=Mock(return_value=ports), build_core_and_region=Mock(),
-                _pad_clone=clone, _td_set_drives=Mock(), transient_read_traces=Mock(return_value={"read": True}),
+                transient, create=True, build_pad_layout=Mock(return_value=("w.aedb", [("P", "PM_W01")])),
+                _pad_insert_component=Mock(side_effect=RuntimeError("layout import failed")),
                 td_write_comparison=post):
-            result = transient.run_transient_padport_aedt(desktop, folder, {}, names, 500e3, "P", "S",
-                                                          short_peak_A=.125, settings={"refine": True})
-            self.assertEqual(result, "complete")
-            for i, (steps, count) in enumerate(((64, 8), (128, 16))):
-                sol = cases[i]
-                sol.GetModule.return_value.InsertSetup.assert_called_once_with("TransientAPhiFormulation",
-                    transient._td_setup_args(500e3, steps, count))
-                sol.Analyze.assert_called_once_with("Setup1")
-                notes = Path(folder, "Direct_s%d_c%d_report_notes.txt" % (steps, count))
-                self.assertIn("Steps per period: %d" % steps, notes.read_text())
-                self.assertEqual(transient.transient_read_traces.call_args_list[i].args[:3],
-                                 (sol, "Setup1 : Transient", ports))
-            template.GetModule.return_value.InitialMeshSettings.assert_called_once()
-            template.GetModule.return_value.AssignFluxTangential.assert_called_once_with(
-                ["NAME:PM_OuterFlux", "Faces:=", [41, 42, 43, 44, 45, 46]])
-            project.InsertDesign.assert_called_once_with("Maxwell 3D", "TransientPadGeometry",
-                                                        "TransientAPhiFormulation", "")
+            with self.assertRaisesRegex(RuntimeError, "layout import failed"):
+                transient.run_transient_padport_aedt(desktop, folder, {}, ["P"], 500e3, "P", None)
+            project.SaveAs.assert_called_once_with(
+                str(Path(folder, "cases", "Open01_s64_c8", "Open01_s64_c8_2.aedt")), False)
+            project.InsertDesign.assert_called_once_with("Maxwell 3D", "Open01_s64_c8", "TransientAPhiFormulation", "")
+            desktop.CloseProject.assert_not_called()
+            case.Analyze.assert_not_called()
+            notes = Path(folder, "Open01_s64_c8_report_notes.txt").read_text()
+            self.assertIn("layout import failed", notes)
 
 
 if __name__ == "__main__":

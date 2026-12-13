@@ -4,11 +4,13 @@ The PM_FWX_01 tests use the included five-turn primary and two-turn secondary wi
 
 ## Run the 2024 R2 transient pad-port comparison
 
-1. Start **AEDT 2024 R2** with **Maxwell 3D** and **HFSS 3D Layout** available. Choose **Tools → Run Script** and select the standalone file. An empty AEDT session is sufficient. [pm_fwx_01_transient_pad_ports.py](pm_fwx_01_transient_pad_ports.py)
+1. Download the current standalone script. If an earlier run stopped at `project.Paste()`, use the copy marked **7.18.1** or later in its header. Start **AEDT 2024 R2** with **Maxwell 3D** and **HFSS 3D Layout** available. Choose **Tools → Run Script** and select the standalone file. An empty AEDT session is sufficient. [pm_fwx_01_transient_pad_ports.py](pm_fwx_01_transient_pad_ports.py)
 2. The script builds PM_FWX_01 at **500 kHz and 100 °C** using the foil and barrel dimensions of the original jumper fixture. The top-side terminal pads supply current to the board. To reproduce the setup from Studio, open **Export → Maxwell Eddy Current**, select **Transient A-Phi pad ports (2024 R2+)** and **Match jumper-model barrels**, drive P1 at **1 A peak** and short S1.
 3. The matrix uses three sinusoidal excitations. It drives P1 alone, S1 alone and both in phase at 1 A peak each. An idle winding has zero net terminal current. A fourth excitation drives P1 while imposing a floating **0 V** between the S1 terminals. Maxwell solves the current in each of the three parallel foils per secondary turn. Each cycle lasts **2 µs**.
 4. Open the **PM_TransientPadPort_…** folder printed in the AEDT Message Manager and start with **pad_port_summary.txt**. The default run solves the four drives at 64 time steps per cycle, then repeats them at 128. At 500 kHz these steps are **31.25 ns** and **15.625 ns**, respectively. Budget for at least eight transient solves.
 5. Read **transient_convergence.csv** before comparing results. The script starts with eight cycles and can extend a drive to 16 or 32 cycles while checking that the last three periods repeat and that the DC offset has decayed. Compare the coarse and fine resistance entries in mΩ and the short-circuit inductance in nH. A time-step check measures time-discretization sensitivity. Spatial mesh accuracy requires its own check.
+
+Each attempt builds the model directly in its own project at `cases/<case>/<case>.aedt` inside the comparison folder. The projects share the winding layout in `PM_Windings.aedb`. Keep the folder together to reopen individual cases. Each script run creates a new comparison folder, so you can keep an earlier failed run for diagnosis. If a run stops, open `run_error.txt` in the folder named by Message Manager and read the last exception and the line immediately above it.
 
 | File | What to read |
 |---|---|

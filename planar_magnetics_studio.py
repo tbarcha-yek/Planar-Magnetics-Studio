@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.18.1 Maxwell transient tests build independent case projects in AEDT 2024 R2.
   v7.18.0 Maxwell pad terminals support transient A-Phi in AEDT 2024 R2.
   v7.17.0 Maxwell Eddy Current export adds a jumper-free pad-port model.
   v7.16.0 AC resistance adds a horseshoe sheet model and foil-region loss results.

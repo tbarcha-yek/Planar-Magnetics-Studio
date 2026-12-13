@@ -87,11 +87,12 @@ def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, g
         requirements = ("# AEDT Tools > Run Script. Requires Maxwell 3D and HFSS 3D Layout, 2025 R2 or newer.\n"
                         "# The AC Magnetic A-Phi layout feature is beta in 2025 R2.\n")
         controls = ""
+    project_note = ("# Each case builds its own Maxwell project in the output folder." if transient else
+                    "# Each run creates a new project and output folder.")
     # Deterministic, ASCII JSON keeps user names and floats safe in IronPython source.
     header = ('# -*- coding: utf-8 -*-\n'
               '# Planar Magnetics Studio ' + pm.__version__ + ' | jumper-free pad-port comparison\n'
-              + requirements + controls +
-              '# Each run creates a new project and output folder. Copper is the only dissipative material.\n'
+              + requirements + controls + project_note + ' Copper is the only dissipative material.\n'
               '# Set True to compare with the barrel-and-foil copper in the original jumper model.\n'
               'MATCH_JUMPER_BARRELS = ' + str(bool(match_jumper_barrels)) + '\n'
               'LEGACY_BARREL_CONTACTS = ' + repr(dict(sorted(barrel_geometry.items()))) + '\n'
@@ -105,7 +106,7 @@ def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, g
         # Embed only the common functions so the 2024 script can run on its own.
         import planar_magnetics_pad_aedt as ports
         parts.extend(getsource(fn) for fn in (ports._pad_insert_component, ports._pad_proxy_names,
-                                               ports._pad_set_choice, ports._pad_read_si, ports._pad_clone))
+                                               ports._pad_set_choice, ports._pad_read_si))
         files = ("planar_magnetics_transient_data.py", "planar_magnetics_transient_results.py",
                  "planar_magnetics_transient_aedt.py")
     else:

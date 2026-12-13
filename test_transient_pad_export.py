@@ -29,6 +29,8 @@ class TransientExportTests(unittest.TestCase):
                 elif isinstance(node, ast.Import):
                     self.assertFalse(any(alias.name.startswith("planar_magnetics") for alias in node.names))
                 self.assertNotIsInstance(node, (ast.JoinedStr, ast.AnnAssign))
+                if isinstance(node, ast.Attribute):
+                    self.assertNotIn(node.attr, {"CopyDesign", "Paste", "DuplicateDesign"})
             script = {"__name__": "export_verification"}
             exec(compile(code, str(path), "exec"), script)
             self.assertNotIn("run_padport_aedt", script)  # No frequency-domain version gate in this file.

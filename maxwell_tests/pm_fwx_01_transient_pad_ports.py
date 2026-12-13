@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-# Planar Magnetics Studio 7.18.0 | jumper-free pad-port comparison
+# Planar Magnetics Studio 7.18.1 | jumper-free pad-port comparison
 # Transient A-Phi. AEDT Tools > Run Script, 2024 R2 or newer.
 # Requires Maxwell 3D and HFSS 3D Layout. Start with an empty session or an open project.
 # Samples per period, initial and maximum settling periods, relative repeat tolerance,
 # and a second solve at half the timestep to check numerical convergence.
 TRANSIENT_SETTINGS = dict(steps_per_cycle=64, cycles=8, max_cycles=32, repeat_tolerance=0.005, refine=True)
-# Each run creates a new project and output folder. Copper is the only dissipative material.
+# Each case builds its own Maxwell project in the output folder. Copper is the only dissipative material.
 # Set True to compare with the barrel-and-foil copper in the original jumper model.
 MATCH_JUMPER_BARRELS = True
 LEGACY_BARREL_CONTACTS = {'contact_diameter_mm': 0.028000000000000004, 'contact_offset_mm': 0.23249999999999998, 'land_diameter_mm': 0.5}
@@ -356,19 +356,6 @@ def _pad_read_si(text, unit):
     if match.group(2) not in factor:
         raise ValueError("Unexpected proxy excitation unit: %s" % text)
     return float(match.group(1)) * factor[match.group(2)]
-
-
-def _pad_clone(project, template, label):
-    before = set(project.GetTopDesignList())
-    project.CopyDesign(template)
-    project.Paste()
-    added = set(project.GetTopDesignList()) - before
-    if len(added) != 1:
-        raise RuntimeError("Could not identify a unique new Maxwell design after copying the pad-port geometry")
-    original = str(added.pop()).split(";")[-1]
-    design = project.SetActiveDesign(original)
-    design.RenameDesignInstance(original, label)
-    return project.SetActiveDesign(label)
 
 
 # -*- coding: utf-8 -*-
@@ -1057,26 +1044,18 @@ def _td_setup_args(frequency_hz, steps_per_cycle, cycles):
             "N Steps:=", "1", "Steps From:=", "%.16gs" % start, "Steps To:=", "%.16gs" % stop]
 
 
-def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency_hz,
-                               primary, secondary, short_peak_A=1., settings=None):
-    """Create a fresh project, retaining each solve and its genuine terminal and loss traces."""
-    formulation = _td_formulation(desktop.GetVersion())
-    edb_path, bindings = build_pad_layout(desktop, directory, layout_spec)
-    if [w for w, port in bindings] != list(names):
-        raise ValueError("Layout winding order differs from the requested matrix")
-    project = desktop.NewProject()
-    project_path = os.path.join(directory, "PM_transient_pad_ports.aedt")
-    template = "TransientPadGeometry"
-    project.InsertDesign("Maxwell 3D", template, formulation, "")
-    design = project.SetActiveDesign(template)
+def _td_build_case(project, path, label, formulation, edb_path, bindings):
+    """Build on a newly inserted design so imported layout ports stay native to this project."""
+    project.InsertDesign("Maxwell 3D", label, formulation, "")
+    design = project.SetActiveDesign(label)
     actual = str(design.GetSolutionType())
     if re.sub("[^a-z]", "", actual.lower()) not in ("transientaphi", "transientaphiformulation"):
         raise RuntimeError("Expected Maxwell Transient A-Phi, found " + actual)
-    project.SaveAs(project_path, False)
+    project.SaveAs(path, False)
     editor = design.SetActiveEditor("3D Modeler")
     editor.SetModelUnits(["NAME:Units Parameter", "Units:=", "mm", "Rescale:=", False])
     _pad_insert_component(project, editor, edb_path)
-    _pad_proxy_names(design, bindings)
+    ports = _pad_proxy_names(design, bindings)
     build_core_and_region(project, design, editor)
     # A-Phi defaults to normal flux at the outer boundary. Apply the
     # tangential flux used by the conventional Eddy Current benchmark.
@@ -1091,44 +1070,66 @@ def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency
         ["NAME:GlobalCurvilinear", "Apply:=", False],
         ["NAME:GlobalModelRes", "UseAutoLength:=", True],
         "MeshMethod:=", "AnsoftClassic", "AllowPhiForLayeredGeometry:=", True])
-    project.Save()
+    return design, ports
+
+
+def run_transient_padport_aedt(desktop, directory, layout_spec, names, frequency_hz,
+                               primary, secondary, short_peak_A=1., settings=None):
+    """Solve each drive in an independent project referencing the same physical winding layout."""
+    formulation = _td_formulation(desktop.GetVersion())
+    edb_path, bindings = build_pad_layout(desktop, directory, layout_spec)
+    if [w for w, port in bindings] != list(names):
+        raise ValueError("Layout winding order differs from the requested matrix")
+    cases_dir = os.path.join(directory, "cases")
+    os.mkdir(cases_dir)
 
     def analyze_case(label, drives, steps_per_cycle, cycles):
-        # The caller uses different labels for settlement extensions and step
-        # refinements. Keep their projects/designs distinct for comparison.
         if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", label):
             raise ValueError("Invalid transient case name " + str(label))
-        if label in [str(n).split(";")[-1] for n in project.GetTopDesignList()]:
-            raise ValueError("Duplicate transient design name " + label)
-        notes = ["Project: " + project_path, "Case: " + label, "Solver: " + formulation,
+        case_dir = os.path.join(cases_dir, label)
+        os.mkdir(case_dir)
+        # AEDT identifies open projects by name even if saved in different directories.
+        open_names = set(str(name).lower() for name in (desktop.GetProjectList() or []))
+        stem = label
+        suffix = 2
+        while stem.lower() in open_names:
+            stem = "%s_%d" % (label, suffix)
+            suffix += 1
+        path = os.path.join(case_dir, stem + ".aedt")
+        notes = ["Project: " + path, "Case: " + label, "Solver: " + formulation,
                  "Frequency (Hz): %.12g" % frequency_hz, "Steps per period: %d" % steps_per_cycle,
                  "Simulated periods: %d" % cycles,
                  "Outer boundary: Flux Tangential on the six exterior vacuum Region faces.",
                  "Volume fields are saved at each time step in the final three periods."]
+        stage = "building case geometry"
         try:
-            case = _pad_clone(project, template, label)
-            ports = _pad_proxy_names(case, bindings)
+            project = desktop.NewProject()
+            case, ports = _td_build_case(project, path, label, formulation, edb_path, bindings)
+            stage = "assigning pad excitations and transient setup"
             _td_set_drives(case, ports, drives, frequency_hz)
             case.GetModule("AnalysisSetup").InsertSetup(formulation, _td_setup_args(frequency_hz, steps_per_cycle, cycles))
             project.Save()
+            stage = "validating and solving"
             if int(case.ValidateDesign()) != 1:
                 raise RuntimeError("Maxwell validation failed for " + label + ". See Message Manager.")
             desktop.AddMessage(project.GetName(), label, 0, "Solving " + label)
             case.Analyze("Setup1")
             project.Save()
-            return transient_read_traces(case, "Setup1 : Transient", ports, notes)
+            stage = "reading transient results"
+            traces = transient_read_traces(case, "Setup1 : Transient", ports, notes)
+            project.Save()
+            stage = "closing the saved case"
+            desktop.CloseProject(project.GetName())
+            return traces
         except Exception:
-            notes.append(traceback.format_exc())
+            notes.extend(["Stopped while " + stage, traceback.format_exc()])
             raise
         finally:
             with io.open(os.path.join(directory, label + "_report_notes.txt"), "w", encoding="utf-8") as out:
                 out.write(u"\n".join(notes) + u"\n")
 
-    try:
-        return td_write_comparison(directory, names, frequency_hz, primary, secondary,
-                                   analyze_case, short_peak_A=short_peak_A, **(settings or {}))
-    finally:
-        project.Save()
+    return td_write_comparison(directory, names, frequency_hz, primary, secondary,
+                               analyze_case, short_peak_A=short_peak_A, **(settings or {}))
 
 
 
