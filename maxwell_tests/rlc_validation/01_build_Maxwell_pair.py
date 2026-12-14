@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Run first. Enable Maxwell Eddy Current A-Phi Solution in 2024 R2 Beta Options.
+"""In 2024 R2 select an empty Maxwell 3D Eddy Current A-Phi design first.
 Extract the entire archive. Run inside AEDT via Tools > Run Script.
 """
 import os

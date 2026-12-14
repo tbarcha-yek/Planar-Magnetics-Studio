@@ -20,6 +20,119 @@ SIGMA = 44130128.1
 WANTED = ("P1", "S1", "PCB", "CORE_BOT", "CORE_TOP", "Region")
 
 
+def _release(tag):
+    m = re.search(r"(?:20)?(\d\d)\s*(?:[.\-]|[rR])\s*([12])\b", tag)
+    return (2000+int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _solver(raw):
+    value = (u"%s" % raw).lower().replace(u"\u03c6", "phi").replace(u"\u03d5", "phi")
+    return re.sub("[^a-z]", "", value)
+
+
+def _is_aphi(d):
+    return (d.GetDesignType() == "Maxwell 3D" and _solver(d.GetSolutionType()) in
+            ("eddycurrentaphi", "eddycurrentaphiformulation",
+             "acmagneticaphi", "acmagneticaphiformulation"))
+
+
+def _blank(d):
+    ed = d.SetActiveEditor("3D Modeler")
+    return (not any(list(ed.GetObjectsInGroup(g) or []) for g in ("Solids", "Sheets", "Lines"))
+            and not list(d.GetModule("BoundarySetup").GetExcitations() or [])
+            and not list(d.GetModule("AnalysisSetup").GetSetups() or []))
+
+
+def template(desktop, note):
+    """Only a selected empty, frequency-domain A-Phi design is eligible."""
+    try:
+        p = desktop.GetActiveProject()
+        d = p.GetActiveDesign() if p else None
+    except Exception as exc:
+        note("No active design available for inspection. "+str(exc))
+        return None
+    if not d or d.GetDesignType() != "Maxwell 3D":
+        note("No active Maxwell 3D design.")
+        return None
+    note(u"Active Maxwell 3D solution type = %s" % d.GetSolutionType())
+    if not _is_aphi(d):
+        note("Active design does not report a frequency-domain A-Phi solution type.")
+        return None
+    if not _blank(d):
+        note("Active A-Phi design is populated. It will not be copied.")
+        return None
+    note("Blank Maxwell 3D A-Phi template available.")
+    return p, d.GetName().split(";")[-1]
+
+
+def _names(p):
+    return set(s.split(";")[-1] for s in (p.GetTopDesignList() or []))
+
+
+def _paste_blank(project, label, note):
+    before = _names(project)
+    if label in before:
+        raise ValueError("A design with the requested name already exists in the new project.")
+    project.Paste()
+    added = _names(project)-before
+    if len(added) != 1:
+        raise ValueError("Could not identify a single copied design.")
+    name = added.pop()
+    d = project.SetActiveDesign(name)
+    if not _is_aphi(d) or not _blank(d):
+        raise ValueError("Paste did not preserve a blank Maxwell 3D frequency-domain A-Phi design.")
+    if name != label:
+        d.RenameDesignInstance(name, label)
+        d = project.SetActiveDesign(label)
+    if d.GetName().split(";")[-1] != label or not _is_aphi(d):
+        raise ValueError("Could not verify the copied A-Phi design "+label)
+    note(u"Copied %s using native solver %s." % (label,d.GetSolutionType()))
+
+
+def _insert(project, label, base, formulation, note):
+    """Try native insertion first. Verify the solver even if the API reports success."""
+    ap = base != formulation
+    try:
+        project.InsertDesign("Maxwell 3D", label, formulation, "")
+    except Exception as exc:
+        if not ap:
+            raise
+        note("Direct insertion failed. "+str(exc))
+        if label not in _names(project):
+            project.InsertDesign("Maxwell 3D", label, base, "")
+    d = project.SetActiveDesign(label)
+    if not ap:
+        return
+    if not _is_aphi(d) and _solver(d.GetSolutionType()) == _solver(base):
+        try:
+            d.SetSolutionType(formulation)
+        except Exception as exc:
+            note("SetSolutionType failed. "+str(exc))
+    note(u"%s solution readback = %s" % (label, d.GetSolutionType()))
+    if not _is_aphi(d):
+        raise ValueError("AEDT did not select frequency-domain A-Phi. No test geometry was built. "
+            "Open Solution Type in an empty Maxwell 3D design, select Eddy Current or AC Magnetic "
+            "with A-Phi and rerun the builder with that design active. If unavailable, check Beta "
+            "Options and restart AEDT. Run 00_check_Maxwell.py for the active solver details.")
+
+
+def _new_project(desktop, labels, base, formulation, note):
+    source = template(desktop,note) if base != formulation else None
+    if source:
+        # Copy before the new project becomes active. Never change the source
+        # design or rely on script-visible solver aliases to switch its type.
+        source[0].CopyDesign(source[1])
+    project = desktop.NewProject()
+    for i, label in enumerate(labels):
+        if source:
+            if i:
+                project.CopyDesign(labels[0])
+            _paste_blank(project, label, note)
+        else:
+            _insert(project, label, base, formulation, note)
+    return project
+
+
 def _bool(v):
     if str(v).lower() in ("true", "1", "-1"):
         return True
@@ -29,11 +142,11 @@ def _bool(v):
 
 
 def check_design(d, label):
-    actual = str(d.GetSolutionType()).lower().replace("-", "").replace(" ", "")
-    if d.GetDesignType() != "Maxwell 3D" or not actual.startswith(("eddycurrent","acmagnetic")):
+    actual = _solver(d.GetSolutionType())
+    if d.GetDesignType() != "Maxwell 3D" or not (_is_aphi(d) or actual in ("eddycurrent","acmagnetic")):
         raise ValueError("Expected a Maxwell 3D AC design.")
-    if ("aphi" in actual) != ("_TW_" not in label):
-        raise ValueError("Wrong formulation for " + label + " (" + actual + "). Check Beta Options.")
+    if _is_aphi(d) != ("_TW_" not in label):
+        raise ValueError("Wrong formulation for " + label + " (" + actual + ").")
     ed = d.SetActiveEditor("3D Modeler")
     if str(ed.GetModelUnits()).lower() != "mm" or ed.GetActiveCoordinateSystem() != "Global":
         raise ValueError("Restore Global coordinates and mm before extraction.")
@@ -152,25 +265,21 @@ def build(desktop, directory, mode, note, sweep=None, radius=80.):
     if float(radius) < 40:
         raise ValueError("Use at least 40 mm half width.")
     tag = str(desktop.GetVersion())
-    year = re.search(r"(20\d\d)\.(\d+)", tag)
-    newer = bool(year and (int(year.group(1)),int(year.group(2))) >= (2025,2))
+    year = _release(tag)
+    newer = bool(year and year >= (2025,2))
     base = "AC Magnetic" if newer else "EddyCurrent"
     ap = mode != "diagnostic"
+    if ap and year and year < (2024, 2):
+        raise ValueError("Frequency-domain Maxwell 3D A-Phi requires 2024 R2 or later. Found "+tag)
     formulation = ("AC Magnetic APhi" if newer else "EddyCurrentAPhiFormulation") if ap else base
-    project = desktop.NewProject()
-    path = os.path.join(directory, "PM_FWX_01_" + mode + ".aedt")
+    note("Requested formulation "+formulation)
+    project = _new_project(desktop, NAMES[mode], base, formulation, note)
+    path = os.path.join(directory, "PM_FWX_01_" + mode + "_" + uuid.uuid4().hex[:8] + ".aedt")
     note("New project " + path)
     for i, label in enumerate(NAMES[mode]):
-        project.InsertDesign("Maxwell 3D", label, base, "")
         d = project.SetActiveDesign(label)
-        if ap:
-            try:
-                d.SetSolutionType(formulation)
-                if "aphi" not in re.sub("[^a-z]", "", str(d.GetSolutionType()).lower()):
-                    raise ValueError(str(d.GetSolutionType()))
-            except Exception as exc:
-                raise ValueError("Enable Maxwell Eddy Current A-Phi Solution under Desktop Configuration > "
-                    "Beta Options in AEDT 2024 R2. No T-Omega substitution was made. " + str(exc))
+        if ap and not _is_aphi(d):
+            raise ValueError("The A-Phi solver was not preserved for " + label)
         if i == 0:
             project.SaveAs(path, False)
             GEOM["materials"](project, lossless=ap)
@@ -179,8 +288,11 @@ def build(desktop, directory, mode, note, sweep=None, radius=80.):
         GEOM["board"](editor)
         GEOM["bridge"](editor)
         _region(editor, float(radius))
-        _excite(d, label, newer, note)
-        _setup(d, formulation, mode, sweep)
+        note("Assigning the P1 excitation for "+label)
+        _excite(d, label, bool(year and year >= (2025,1)), note)
+        setup_type = d.GetSolutionType() if ap else formulation
+        note(u"Creating Setup1 using %s." % setup_type)
+        _setup(d, setup_type, mode, sweep)
         project.Save()
         check_design(d, label)
         _status(d.GetModule("BoundarySetup"), label, note)

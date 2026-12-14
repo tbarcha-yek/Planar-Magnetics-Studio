@@ -1,17 +1,21 @@
 # PM_FWX_01 | Open-secondary validation in AEDT
 
-**Run 01 and 02 first.** These scripts target the native IronPython engine in AEDT 2024 R2. They create a new project from the PM_FWX_01 geometry included here. You do not need Studio, PyAEDT, or your previous Maxwell projects to run them. Keep every file in this folder together. Run only the numbered scripts. The scripts have undergone offline checks with simulated AEDT responses. A real Ansys run is still required.
+**Maxwell 3D alone is enough for the paired test.** Run the numbered scripts through **Tools → Run Script** using AEDT's native IronPython engine. Keep all files together. No Studio or external Python installation is needed.
 
 ## First experiment · 500 kHz
 
-1. Extract the entire ZIP to a short writable local path such as `C:\PMtest`. In AEDT 2024 R2 go to **Tools → Options → General Options → Desktop Configuration → Beta Options** and enable **Maxwell Eddy Current A-Phi Solution**. Restart AEDT if prompted.
-2. Select **Tools → Run Script → 01_build_Maxwell_pair.py**. It creates a separate project under `runs/pair_…`. The project has two designs. The script creates and validates their setups without launching any solves.
-3. In **each design**, right-click **Excitations → Set Eddy Effects**. Confirm the single global **Displacement Current** checkbox is **cleared for PM_AP_OFF** and **checked for PM_AP_ON**. Set it manually if needed. The 2024 R2 beta can lack a reliable per-object readback for the global setting. If you see a table of separate objects, stop and check the solution type. Verify that **pri** uses **Double Potentials**, 1 A peak at 0°, on the P1 bridge. S1 has no source, jumper, lead, ground, load or port.
-4. Save. Right-click the **new project → Analyze All** or analyze **Setup1** under each design. Wait for both to finish. Check adaptive convergence for both, then save. Retain the matching `.aedtresults` folder.
-5. With either design active, run **02_export_Maxwell.py**. It reads both saved solutions. The section integrals can take time. Keep the design in Global coordinates and millimetres. The script creates temporary non-model integration boxes and calculator expressions and removes them afterward. It never starts a solve.
-6. Send the new **runs/export_….zip** named in Message Manager. It includes the comparison, raw fields, current samples, convergence exports when supported and the log. If either convergence file is absent, include the Setup1 convergence screenshot. No project or field database is needed initially.
+1. Extract the entire ZIP into a fresh writable local folder. For example, use `C:\PMtest`. If you previously saw `EddyCurrentAPhiFormulation is NOT a valid solution type`, replace the entire script folder so the updated helpers load.
+2. Activate a **blank Maxwell 3D design**. You can reuse the empty `PM_AP_OFF` left by the failed build. Open **Maxwell 3D → Solution Type**, select **Eddy Current**, check **A-Phi Formulation** under Eddy Current and click **OK**. Leave the design empty, without geometry, sources or analysis setups. The transient A-Phi solver is a different formulation.
+3. Run **00_check_Maxwell.py**. It reports the installed version and the solver returned by the active design without creating a project or starting a solve. Look for **READY** in Message Manager. If it is missing, send the lines in `runs/preflight_…/run_log.txt` and a screenshot of Solution Type.
+4. Leave the blank design active and run **01_build_Maxwell_pair.py**. It copies the blank design into a separate project under `runs/pair_…` and checks both copies before building geometry. This route avoids the rejected `SetSolutionType` command. Your template is left intact. The script creates and validates the setups without launching any solves.
+5. In **each design**, right-click **Excitations → Set Eddy Effects**. Confirm the global **Displacement Current** checkbox is **cleared for PM_AP_OFF** and **checked for PM_AP_ON**. Set it manually if needed. The 2024 R2 beta can lack a reliable per-object readback for the global setting. If you see a table of separate objects, stop and check the solution type. Verify that **pri** uses **Double Potentials**, 1 A peak at 0°, on the P1 bridge. S1 has no source, jumper, lead, ground, load or port.
+6. Save the new project and **Analyze All**, or analyze **Setup1** in each of its two designs. Check adaptive convergence and save again. Retain the matching `.aedtresults` folder.
+7. With either solved design active, run **02_export_Maxwell.py**. It reads both saved solutions. Leave the design in Global coordinates and millimetres. The script creates temporary non-model integration boxes and calculator expressions and removes them afterward. It never starts a solve.
+8. Send the new **runs/export_….zip** named in Message Manager. It contains the comparison, raw fields, current samples, convergence exports when supported and the log. If a convergence file is missing, include the Setup1 convergence screenshot. No project or field database is needed initially.
 
-If A-Phi is missing, use **11** and **12** with HFSS if available. If the build fails, send the corresponding `runs/…/run_log.txt`, the first red Message Manager entry and your exact AEDT version. If the export reports incomplete data, send the partial ZIP. Keep any completed solves.
+**Only if A-Phi is unavailable in the 2024 R2 selector**, enable **Maxwell Eddy Current A-Phi Solution** under **Tools → Options → General Options → Desktop Configuration → Beta Options** and restart AEDT. If you can already select it, skip this step.
+
+With no eligible blank template, builders 01, 03 and 04 can also attempt automatic solver selection. Use the blank-template procedure above on installations that reject the scripted name. If a build fails, share its `runs/…/run_log.txt` and the first red Message Manager entry. For incomplete exports, send the partial ZIP and keep any completed solves. The included scripts have been tested offline with simulated responses. Native AEDT execution still needs confirmation.
 
 ## Hypothesis and reference values
 
@@ -40,9 +44,9 @@ The main predicted change is **+6.153 mW of board copper**. Record both absolute
 
 | Script | When to use it |
 |---|---|
-| **04_build_finer_pair.py** | Repeat the same pair with a 0.1% adaptive target and nine minimum passes, compared with 0.35% and five. Solve both, then rerun **02**. |
+| **04_build_finer_pair.py** | Activate the blank A-Phi template again. Repeat the pair with a 0.1% adaptive target and nine minimum passes, compared with 0.35% and five. Solve both, then rerun **02**. |
 | **11_build_HFSS.py** → **12_export_HFSS.py** | Independent Driven Modal check with PCB dielectric loss and a single P1 port. Covers 0.5–2.5 MHz. Run **13_refine_HFSS.py** after the wide sweep for a 500 Hz grid around the first admittance crossing. Solve Fine, then rerun **12**. Send the **hfss_export_….zip**. See [HFSS instructions](HFSS.md). |
-| **03_build_Maxwell_sweep.py** | Alternative if HFSS is unavailable. Inspect displacement ON, solve Setup1, then use **02**. Saves fields at 23 samples from 1.0 to 2.1 MHz. This can use considerable disk space. If a crossing is bracketed, edit SWEEP_HZ to narrow the interval in a new project. |
+| **03_build_Maxwell_sweep.py** | Maxwell resonance test. Use the same blank A-Phi template. Inspect displacement ON, solve Setup1, then use **02**. Saves fields at 23 samples from 1.0 to 2.1 MHz. This can use considerable disk space. If a crossing is bracketed, edit SWEEP_HZ to narrow the interval in a new project. |
 | **05_build_TOmega_diagnostic.py** | Optional standard Eddy Current diagnostic. Solve both and run **02**. The two T-Omega designs differ only in PCB displacement. Air and ferrite displacement are off. The standard formulation has limitations along driven conductors. This check alone cannot establish the full distributed response. |
 | **studio_reference.py** | Optional CPython 3 utility for regenerating the prediction files from the v7.24.0 repository. Put the Studio root on PYTHONPATH or run it from maxwell_tests/rlc_validation in the repository. Never run it inside AEDT. |
 

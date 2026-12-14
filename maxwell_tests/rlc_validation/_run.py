@@ -21,7 +21,9 @@ def run(desktop, action, **kwargs):
     def note(message):
         with io.open(logfile, "a", encoding="utf-8") as f:
             f.write(u"%s\n" % message)
-        if message.startswith(("CHECK", "INCOMPLETE")):
+        if action == "preflight":
+            desktop.AddMessage("", "", 0, message)
+        elif message.startswith(("CHECK", "INCOMPLETE")):
             desktop.AddMessage("", "", 1, message)
     note("PM_FWX_01 | Studio 7.24.0 | "+action+" | AEDT "+str(desktop.GetVersion()))
     desktop.AddMessage("", "", 0, "Open S1 run folder "+directory)
@@ -35,7 +37,13 @@ def run(desktop, action, **kwargs):
                 h[action[5:]](desktop, directory)
         else:
             m = runpy.run_path(os.path.join(HERE, "_maxwell.py"))
-            if export:
+            if action == "preflight":
+                if m["template"](desktop, note):
+                    note("READY. Leave this empty A-Phi design active and run 01_build_Maxwell_pair.py.")
+                else:
+                    note("No blank A-Phi template selected. In an empty Maxwell 3D design open Solution Type "
+                         "and select Eddy Current or AC Magnetic with A-Phi. Run this check again.")
+            elif export:
                 m["export"](desktop, directory, note)
             else:
                 m["build"](desktop, directory, action, note, **kwargs)
