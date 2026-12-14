@@ -41,7 +41,7 @@ Download and extract [PM_FWX_01_boundary_loss_tests.zip](PM_FWX_01_boundary_loss
 | Primary only | 1 A | 0 A | Run [pm_fwx_01_boundary_primary_only.py](pm_fwx_01_boundary_primary_only.py). In the new project, right-click **Analysis → Setup1 → Analyze**. Then run the same winding-loss script. |
 | Secondary only | 0 A | 1 A | Repeat with [pm_fwx_01_boundary_secondary_only.py](pm_fwx_01_boundary_secondary_only.py). Analyze **Setup1** and run the winding-loss script. |
 
-Each single-drive script builds and saves a separate project. The two-winding report needs the accompanying `pm_fwx_01_boundary_secondary_loss.py` from this revision. After each extraction, open the `winding_loss.txt` path in Message Manager. The **Inside PCB** row gives primary, secondary and total copper heat for that excitation. The lead row and winding totals provide a separate integration check.
+The primary-only and secondary-only builders each run directly as a standalone AEDT script and save a fresh project. For a completed balanced case, resume at the primary-only row. The two-winding report needs the accompanying `pm_fwx_01_boundary_secondary_loss.py` from this revision. After each extraction, open the `winding_loss.txt` path in Message Manager. The **Inside PCB** row gives primary, secondary and total copper heat for that excitation. The lead row and winding totals provide a separate integration check.
 
 Use the **total Inside PCB** values, in mW, for all three cases. In the exported Maxwell orientation the balanced currents are in phase. Let `P10`, `P01` and `Pbal` denote primary-only, secondary-only and balanced PCB heat. The real symmetric PCB loss matrix for these current phases has entries in mΩ given by
 
