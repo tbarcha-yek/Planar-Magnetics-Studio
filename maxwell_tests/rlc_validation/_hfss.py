@@ -122,6 +122,15 @@ def _active(desktop):
     d = p.GetActiveDesign() if p else None
     if d is None or str(d.GetDesignType()) != "HFSS" or str(d.GetName()).split(";")[-1] != DESIGN:
         raise ValueError("Activate the PM_FWX_01_HFSS design before running this script.")
+    # A terminal or composite solution has different source normalization.
+    # The single-port power balance below also assumes there is no S1 port.
+    solver = str(d.GetSolutionType()).lower().replace(" ", "")
+    if solver not in ("drivenmodal", "modal", "hfssmodal", "hfssmodalnetwork"):
+        raise ValueError("Use the original HFSS Driven Modal network design. Found "+solver)
+    exc = list(d.GetModule("BoundarySetup").GetExcitations() or [])
+    if (len(exc) != 2 or str(exc[0]) not in ("1", "1:1") or
+            str(exc[1]).lower().replace(" ", "") != "lumpedport"):
+        raise ValueError("Expected only lumped port 1 on P1. Found "+str(exc))
     return d
 
 
@@ -132,6 +141,14 @@ def _data(report, sweep, expr, field=False):
     if field:
         category, ctx = "Fields", []
         selection += ["Phase:=", ["0deg"]]
+    else:
+        # The 2024 R2 CreateReport guide lists both modal category names.
+        try:
+            available = list(report.GetAvailableReportTypes() or [])
+        except Exception:
+            available = []
+        if category not in available and "Modal S Parameters" in available:
+            category = "Modal S Parameters"
     values = list(report.GetSolutionDataPerVariation(category, SETUP+" : "+sweep, ctx, selection, [expr]))
     if len(values) != 1:
         raise ValueError("Need one nominal solution for "+expr+" in "+sweep)
@@ -147,18 +164,23 @@ def _data(report, sweep, expr, field=False):
     return sorted((f, complex(r, i)) for f, r, i in zip(freq, real, imag))
 
 
-def _response(report, sweep):
+def _response(report, sweep, center=None):
     rows = []
     for f, s in _data(report, sweep, "S(1,1)"):
         if min(abs(1.-s), abs(1.+s)) < 1.e-13:
             raise ValueError("Singular S11 at %.12g Hz. Inspect port and convergence." % f)
         z = ZREF*(1.+s)/(1.-s)
         rows.append((f, s, z, 1./z))
-    if sweep in ("Check500", "Wide"):
-        expected = list(range(500000, 600000, 50000) if sweep == "Check500"
-                        else range(600000, 2500001, 50000))
-        if len(rows) != len(expected) or any(abs(a-r[0]) > .1 for a, r in zip(expected, rows)):
-            raise ValueError("Incomplete or changed frequency grid in "+sweep)
+    if sweep == "Check500":
+        expected = [500000, 550000]
+    elif sweep == "Wide":
+        expected = range(600000, 2500001, 50000)
+    elif sweep == "Fine" and center is not None:
+        expected = range(center-10000, center+10001, 500)
+    else:
+        raise ValueError("No reference frequency grid for "+sweep)
+    if len(rows) != len(expected) or any(abs(a-r[0]) > .1 for a, r in zip(expected, rows)):
+        raise ValueError("Incomplete or changed frequency grid in "+sweep)
     return rows
 
 
@@ -170,17 +192,22 @@ def _cross(rows):
     return None
 
 
+def _fine_center(check, wide):
+    if not check or not wide:
+        raise ValueError("Need complete Check500 and Wide results to verify the Fine sweep center.")
+    cross = _cross(check+wide)
+    if not cross:
+        raise ValueError("No inductive-to-capacitive crossing in 0.5 to 2.5 MHz. Inspect the wide result first.")
+    return int(round(cross[2]/500.))*500
+
+
 def refine(desktop):
     design = _active(desktop)
     a = design.GetModule("AnalysisSetup")
     if "Fine" in list(a.GetSweeps(SETUP)):
         raise ValueError("Fine already exists. No setup changed.")
     report = design.GetModule("ReportSetup")
-    rows = _response(report, "Check500")+_response(report, "Wide")
-    cross = _cross(rows)
-    if not cross:
-        raise ValueError("No inductive-to-capacitive crossing in 0.5 to 2.5 MHz. Export the wide result first.")
-    mid = int(round(cross[2]/500.))*500
+    mid = _fine_center(_response(report, "Check500"), _response(report, "Wide"))
     _sweep(a, "Fine", mid-10000, mid+10000, 500)
     desktop.AddMessage("", "", 0, "Added Fine near %d Hz. Save and analyze Fine, then export again." % mid)
     return mid
@@ -247,14 +274,17 @@ def export(desktop, directory):
         with io.open(path, "w", encoding="utf-8") as out:
             note.write(u"PM_FWX_01_HFSS. S(1,1) with real %.8g ohm reference. Check convergence separately.\n" % ZREF)
             out.write(u"sweep,Hz,S_re,S_im,Z_re_ohm,Z_im_ohm,Z_abs_ohm,Y_re_S,Y_im_S\n")
-            rows, dataset = [], []
+            rows, wide, dataset = [], [], []
             for name in ("Check500", "Wide", "Fine"):
                 if name in sets:
                     try:
-                        current = _response(report, name)
+                        center = _fine_center(rows, wide) if name == "Fine" else None
+                        current = _response(report, name, center)
                         dataset.append((name, current))
                         if name == "Check500":
                             rows = current
+                        elif name == "Wide":
+                            wide = current
                     except Exception as err:
                         note.write(u"Incomplete %s sweep. %s\n" % (name, err))
                         desktop.AddMessage("", "", 1, "Incomplete "+name+" sweep. See hfss_summary.txt.")

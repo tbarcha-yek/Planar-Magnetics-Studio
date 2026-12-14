@@ -1,5 +1,6 @@
 """AEDT RLC setup regression tests with no native Ansys installation."""
 from pathlib import Path
+import csv
 import runpy
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ import zipfile
 
 KIT = Path(__file__).resolve().parent / "maxwell_tests" / "rlc_validation"
 M = runpy.run_path(str(KIT / "_maxwell.py"))
+RUN = runpy.run_path(str(KIT / "_run.py"))
 AP = "EddyCurrentAPhiFormulation"
 
 
@@ -146,20 +148,130 @@ class OpenSecondarySetupTests(unittest.TestCase):
         good = ["pri_ref", "Voltage", "pri", "Current"]
         b.GetExcitations.return_value = good
         b.GetBoundaryAssignment.side_effect = lambda name: [31 if name == "pri" else 47]
-        ed.GetObjectNameByFaceID.return_value = "P1"
+        ed.GetObjectIDByName.return_value = 7
+        with self.assertRaisesRegex(ValueError, "Setup1 is missing"):
+            M["check_design"](d, d.GetName())
+        b.GetSetups.return_value = ["Setup1"]
         self.assertIs(M["check_design"](d, d.GetName()), ed)
         for bad in (good[2:], good+["sec", "Current"], ["pri", "Voltage", "pri_ref", "Current"]):
             b.GetExcitations.return_value = bad
             with self.assertRaisesRegex(ValueError, "Expected only pri"):
                 M["check_design"](d, d.GetName())
         b.GetExcitations.return_value = good
-        ed.GetObjectNameByFaceID.return_value = "S1"
+        b.GetBoundaryAssignment.side_effect = lambda name: [78]
         with self.assertRaisesRegex(ValueError, "assignment"):
             M["check_design"](d, d.GetName())
-        ed.GetObjectNameByFaceID.return_value = "P1"
+        b.GetBoundaryAssignment.side_effect = lambda name: [7]
+        M["check_design"](d, d.GetName(), self.log.append)
+        self.assertTrue(any("face ID unavailable" in line for line in self.log))
+        ed.GetObjectNameByFaceID.assert_not_called()
         b.GetBoundaryAssignment.side_effect = lambda name: [31]
         with self.assertRaisesRegex(ValueError, "assignment"):
             M["check_design"](d, d.GetName())
+
+    def test_si_readback_rejects_incorrect_setpoints(self):
+        d = blank("PM_WALL_OFF")
+        ed = d.SetActiveEditor.return_value
+        ed.GetModelUnits.return_value = "mm"
+        ed.GetActiveCoordinateSystem.return_value = "Global"
+        ed.GetObjectsInGroup.side_effect = lambda g: M["WANTED"] if g == "Solids" else []
+        b = d.GetModule.return_value
+        b.GetSetups.return_value = ["Setup1"]
+        b.GetExcitations.return_value = ["pri", "Current", "pri_ref", "Voltage"]
+        b.GetBoundaryAssignment.side_effect = lambda name: [31 if name == "pri" else 47]
+        folder = d.GetChildObject.return_value
+        folder.GetChildNames.return_value = ["Setup1", "pri", "pri_ref"]
+        node = folder.GetChildObject.return_value
+        node.GetPropNames.return_value = ["Frequency", "Current", "Voltage"]
+        correct = dict(Frequency=5e5, Current=1., Voltage=0.)
+        node.GetPropSIValue.side_effect = correct.__getitem__
+        M["check_design"](d, d.GetName())
+        for key, bad in (("Frequency", 5e4), ("Current", .707), ("Voltage", 1.)):
+            node.GetPropSIValue.side_effect = dict(correct, **{key:bad}).__getitem__
+            with self.assertRaisesRegex(ValueError, key):
+                M["check_design"](d, d.GetName())
+        node.GetPropSIValue.side_effect = lambda k: float("nan")
+        M["check_design"](d, d.GetName())
+
+    def test_switch_uncertainty_never_prints_ready(self):
+        for setting, opposite in ((False, True), (None, False)):
+            d = blank("PM_WALL_ON")
+            self.designs[d.GetName()] = d
+            d.GetModule.return_value.GetDisplacementCurrent.return_value = setting
+            with patch.dict(M["_validate_setups"].__globals__, check_design=MagicMock()):
+                M["_validate_setups"](self.desktop, self.dst, [d.GetName()], self.log.append)
+            self.assertFalse(any(line.startswith("READY.") for line in self.log))
+            self.assertTrue(any("CHECK before solving" in line for line in self.log))
+            self.assertEqual(any("All object flags disagree" in line for line in self.log), opposite)
+            self.log.clear()
+
+    def test_aphi_copper_fallback_and_zero_heat_guard(self):
+        d = blank("PM_WALL_ON")
+        ed = d.SetActiveEditor.return_value
+        ed.GetObjectsInGroup.side_effect = lambda g: [ed.CreateBox.call_args.args[1][2]]
+        calls = []
+        def sample(design, kind, body, mask=None):
+            calls.append(kind)
+            if kind == "J2":
+                raise ValueError("missing J")
+            return {500000.: .02 / M["SIGMA"]}
+        with patch.dict(M["_read_fields"].__globals__, integral=sample):
+            fields = M["_read_fields"](d, d.GetName(), self.log.append)
+        for key in ("P1", "S1", "board", "fixture"):
+            self.assertAlmostEqual(fields[key][500000.], .01)
+        self.assertNotIn("OhmicLoss", calls)
+        values = {"P1": .02, "S1": .01, "mag_J": 1e-5, "pcb_E2": 60., "all_E2": 100.,
+                  "CORE_TOP": .0002, "CORE_BOT": .0002}
+        def point(data, on=True, verified=True):
+            return M["_point"]({k: {500000.:v} for k,v in data.items()}, 500000., True, on, verified)
+        self.assertIn("energy_Z", point(values))
+        for key in ("P1","S1","mag_J","pcb_E2","reported_Apk"):
+            changed = dict(values)
+            changed["current(pri)" if key == "reported_Apk" else key] = 0.
+            self.assertNotIn("energy_Z", point(changed))
+        self.assertNotIn("energy_Z", point({"mag_J":1e-5,"P1":.02,"S1":.01,
+                                             "CORE_TOP":.0002,"CORE_BOT":.0002}, False, False))
+
+    def test_comparison_quarantines_unverified_results(self):
+        off = dict(Cu_board_mW=25.3, S1_mean_mA=0., _review="check_displacement")
+        on = dict(Cu_board_mW=31.5, S1_mean_mA=31.8)
+        def rows():
+            M["_compare"](self.folder, [("PM_WALL_OFF",off),("PM_WALL_ON",on)], self.log.append)
+            with (Path(self.folder)/"comparison.csv").open() as f:
+                return {(r["case"],r["metric"]):r for r in csv.DictReader(f)}
+        results = rows()
+        self.assertNotIn(("ON_minus_OFF", "Cu_board_mW"), results)
+        self.assertFalse(results["PM_WALL_OFF","Cu_board_mW"]["signed_percent_of_AEDT"])
+        self.assertTrue(results["PM_WALL_ON","Cu_board_mW"]["signed_percent_of_AEDT"])
+        off.clear()
+        off.update(Cu_board_mW=25.3)
+        results = rows()
+        self.assertAlmostEqual(float(results["ON_minus_OFF","Cu_board_mW"]["AEDT"]),6.2)
+        self.assertEqual(results["PM_WALL_ON","S1_mean_mA"]["review"],"check_OFF_current")
+        off["S1_mean_mA"] = 0.
+        self.assertTrue(rows()["PM_WALL_ON","S1_mean_mA"]["signed_percent_of_AEDT"])
+
+    def test_incomplete_sweep_saves_raw_without_interpolating(self):
+        fs = [1e6, 1.05e6, 1.10e6, 1.20e6, 1.25e6]
+        points = {f:dict(board_J=.00001,energy_Z=100.+1j*(1.15e6-f)) for f in fs}
+        with self.assertRaisesRegex(ValueError, "Incomplete grid"):
+            M["_response"](self.folder, "PM_WALL_SWEEP", points, self.log.append)
+        self.assertTrue((Path(self.folder)/"PM_WALL_SWEEP_fields.csv").exists())
+        self.assertFalse(any("interpolated" in line for line in self.log))
+
+    def test_path_and_export_recovery(self):
+        self.assertIn("259", RUN["_path_warning"]("C:/"+"x"*160))
+        self.assertIsNone(RUN["_path_warning"]("C:/PMtest/runs"))
+        with patch.dict(M["_compare"].__globals__, HERE=self.folder):
+            M["_compare"](self.folder, [], self.log.append)
+        self.assertTrue(any("Restore reference" in s for s in self.log))
+        report = Path(self.folder)/"run_log.txt"
+        report.write_text("pre-existing error")
+        with patch.object(zipfile.ZipFile,"write",side_effect=IOError("disk full")):
+            with self.assertRaisesRegex(IOError, "disk full"):
+                RUN["_bundle"](self.folder)
+        self.assertEqual(report.read_text(),"pre-existing error")
+        self.assertFalse(Path(self.folder+".zip.part").exists())
 
     def test_existing_design_path_report_is_read_only(self):
         d = blank("PM_AP_ON")

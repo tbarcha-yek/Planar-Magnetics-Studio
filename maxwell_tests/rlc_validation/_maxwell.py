@@ -142,7 +142,24 @@ def _bool(v):
     raise ValueError("No Boolean readback from Maxwell")
 
 
-def check_design(d, label):
+def _read_si(design, group, item, prop):
+    """Query only advertised properties. The beta exposes a subset of the tree."""
+    try:
+        folder = design.GetChildObject(group)
+        if item not in list(folder.GetChildNames() or []):
+            return None
+        node = folder.GetChildObject(item)
+        if prop not in list(node.GetPropNames() or []):
+            return None
+        value = float(node.GetPropSIValue(prop))
+        if not math.isnan(value) and not math.isinf(value):
+            return value
+    except Exception:
+        pass
+    return None
+
+
+def check_design(d, label, note=None):
     actual = _solver(d.GetSolutionType())
     if d.GetDesignType() != "Maxwell 3D" or not (_is_aphi(d) or actual in ("eddycurrent","acmagnetic")):
         raise ValueError("Expected a Maxwell 3D AC design.")
@@ -168,14 +185,34 @@ def check_design(d, label):
             raise ValueError("Expected only pri (current) and pri_ref (voltage) on P1. Found "+str(exc))
         # Some releases expose only the body, or no assignment IDs. A known
         # face on the wrong pin or another conductor must never pass silently.
-        for name, expected in zip(("pri", "pri_ref"), GEOM["wall_faces"](ed)):
+        faces = GEOM["wall_faces"](ed)
+        for name, expected in zip(("pri", "pri_ref"), faces):
             try:
-                ids = list(b.GetBoundaryAssignment(name) or [])
-                owners = [ed.GetObjectNameByFaceID(int(i)) for i in ids]
+                ids = [int(i) for i in (b.GetBoundaryAssignment(name) or [])]
             except Exception:
+                ids = []
+            if ids == [expected]:
                 continue
-            if any(owners) and (owners != ["P1"] or int(ids[0]) != expected):
-                raise ValueError("Unexpected "+name+" assignment. Verify both top faces on P1.")
+            if ids:
+                try:
+                    body = int(ed.GetObjectIDByName("P1"))
+                except Exception:
+                    body = None
+                if ids != [body] or ids[0] in faces:
+                    raise ValueError("Unexpected "+name+" assignment. Verify both top faces on P1.")
+            if note:
+                note("CHECK "+label+" "+name+" face ID unavailable. Verify the P1 lead tops manually.")
+    if "Setup1" not in list(d.GetModule("AnalysisSetup").GetSetups() or []):
+        raise ValueError("Setup1 is missing in "+label+". Inspect the Analysis tree before solving.")
+    expected_values = [("Analysis","Setup1","Frequency",1800000. if label.endswith("SWEEP") else 500000.)]
+    if "_TW_" not in label:
+        expected_values += [("Excitations","pri","Current",1.), ("Excitations","pri_ref","Voltage",0.)]
+    for group, item, prop, target in expected_values:
+        value = _read_si(d, group, item, prop)
+        if note:
+            note("%s %s %s SI readback %s." % (label, item, prop, value if value is not None else "unavailable"))
+        if value is not None and abs(value-target) > 1.e-8*max(1.,abs(target)):
+            raise ValueError("%s %s in %s reads %g SI. Expected %g." % (item,prop,label,value,target))
     return ed
 
 
@@ -200,9 +237,11 @@ def _status(boundary, label, note):
             if state[body] != expected:
                 raise ValueError("Unexpected displacement setting for " + body + ". Check Set Eddy Effects.")
     elif any(state[k] != want for k in WANTED):
-        note("CHECK MANUALLY. Global APhi displacement should be " + str(want) +
-             ". The per-object getters did not confirm the switch.")
-        return False
+        opposite = all(state[k] == (not want) for k in WANTED)
+        reason = ("All object flags disagree." if opposite else "Object flags are mixed or unavailable.")
+        note("CHECK MANUALLY. "+label+". "+reason+" Confirm global Displacement Current is "+
+             ("ON" if want else "OFF")+" under Excitations > Set Eddy Effects.")
+        return False if opposite else None
     return True
 
 
@@ -288,11 +327,12 @@ def _setup(d, formulation, mode, sweep):
 def _validate_setups(desktop, project, labels, note):
     """Validate each saved design even if a sibling fails native path checks."""
     passed = []
+    pending = []
     for label in labels:
         d = project.SetActiveDesign(label)
         try:
-            check_design(d, label)
-            _status(d.GetModule("BoundarySetup"), label, note)
+            check_design(d, label, note)
+            confirmed = _status(d.GetModule("BoundarySetup"), label, note)
             if int(d.ValidateDesign()) != 1:
                 raise RuntimeError("See Message Manager for the native validation error.")
         except Exception as exc:
@@ -309,12 +349,18 @@ def _validate_setups(desktop, project, labels, note):
         finally:
             PATHS["report"](d, note)
         passed.append(label)
+        if not confirmed:
+            pending.append(label)
         note(label+" passed design validation.")
     if not passed:
         raise RuntimeError("No setup passed validation. See Message Manager. No solve was started.")
     project.SetActiveDesign(passed[0])
     project.Save()
-    if len(passed) < len(labels):
+    if pending:
+        note("CHECK before solving. Native validation passed for "+", ".join(passed)+
+             ". Verify the global displacement switch manually in "+", ".join(pending)+
+             ". Solve only verified designs.")
+    elif len(passed) < len(labels):
         note("INCOMPLETE pair. Only "+passed[0]+" passed. Verify its settings and analyze only its "
              "Setup1. Save and run 02_export_Maxwell.py for partial results.")
     else:
@@ -447,6 +493,13 @@ def _terminal_series(d, note):
     for category in report.GetAvailableReportTypes():
         if str(category).lower() == "fields":
             continue
+        try:
+            if (SOLN not in list(report.GetAvailableSolutions(category) or [])
+                    or "Data Table" not in list(report.GetAvailableDisplayTypes(category) or [])):
+                continue
+        except Exception as exc:
+            note("Optional report discovery unavailable for "+str(category)+". "+str(exc))
+            continue
         for context in (["Domain:=", "Sweep"], []):
             try:
                 groups = report.GetAllCategories(category, "Data Table", SOLN, context)
@@ -460,6 +513,8 @@ def _terminal_series(d, note):
                         if key in ("terminalvoltage(pri)","inputvoltage(pri)","terminalcurrent(pri)",
                                    "inputcurrent(pri)","current(pri)") and key not in observed:
                             observed[key] = series(report,expr,category,context)
+                if observed:
+                    break
             except Exception as exc:
                 note("Optional terminal reports unavailable. " + str(exc))
     return observed
@@ -477,11 +532,22 @@ def _read_fields(d, label, note):
             values[name] = rows
         except Exception as exc:
             note(label + " missing " + name + " (" + kind + "). " + str(exc))
+    def copper(name, body, mask=None):
+        get(name,"J2",body,mask)
+        if name in values and max(values[name].values()) > 0.:
+            return
+        if "_TW_" in label:
+            get(name,"OhmicLoss",body,mask)
+        else:
+            # 2024 R2 A-Phi exposes E and J. OhmicLoss is not guaranteed.
+            note(label+" using peak E for copper loss in "+name+".")
+            values.pop(name, None)
+            get(name,"E2",body,mask)
+            if name in values:
+                values[name] = dict((f,.5*SIGMA*q) for f,q in values[name].items())
     get("mag_J","Wm","AllObjects")
     for body in ("P1","S1"):
-        get(body,"J2",body)
-        if body not in values or not max(values[body].values()):
-            get(body,"OhmicLoss",body)
+        copper(body,body)
     on = not label.endswith("OFF")
     if on:
         get("pcb_E2","E2","PCB")
@@ -490,15 +556,13 @@ def _read_fields(d, label, note):
             get("all_E2","E2","AllObjects")
         for body in ("CORE_TOP","CORE_BOT"):
             get(body,"E2",body)
-    if not label.endswith("SWEEP"):
+    if not label.endswith("SWEEP") and "P1" in values:
         editor = d.SetActiveEditor("3D Modeler")
         fixture_top = GEOM["WALL_TOP_MM"] if label.startswith("PM_WALL_") else 3.45
         for name,lo,hi in (("board",0.,2.04),("fixture",2.04,fixture_top)):
             try:
                 with _box(editor,lo,hi) as slab:
-                    get(name,"J2","P1",slab)
-                    if name not in values or not max(values[name].values()):
-                        get(name,"OhmicLoss","P1",slab)
+                    copper(name,"P1",slab)
             except Exception as exc:
                 note("Incomplete P1 partition "+name+". "+str(exc))
     try:
@@ -508,11 +572,11 @@ def _read_fields(d, label, note):
     return values
 
 
-def _point(values, f, ap, on):
+def _point(values, f, ap, on, confirmed=True):
     """Return SI scalars. Reconstruct impedance by complex power in the closed box."""
     r = dict((k,arr[f]) for k,arr in values.items() if f in arr)
     omega = 2*math.pi*f
-    if not on:
+    if not on and confirmed:
         r["electric_J"] = r["board_J"] = r["die_W"] = 0.
     elif "pcb_E2" in r:
         r["board_J"] = .25*EPS*3.4*r["pcb_E2"]
@@ -528,7 +592,8 @@ def _point(values, f, ap, on):
         r["core_W"] = 0.
     elif "CORE_TOP" in r and "CORE_BOT" in r:
         r["core_W"] = .5*.2*(r["CORE_TOP"]+r["CORE_BOT"])
-    if all(k in r for k in ("mag_J","electric_J","P1","S1","core_W","die_W")):
+    if ((confirmed or on) and all(k in r for k in ("mag_J","electric_J","P1","S1","core_W","die_W"))
+            and min(r["P1"],r["S1"],r["mag_J"]) > 0. and (not on or r.get("board_J",0.) > 0.)):
         p = r["P1"]+r["S1"]+r["core_W"]+r["die_W"]
         # Peak 1 A. Q = 2 omega (Wm - We) with time-average energies.
         r["energy_Z"] = complex(2*p,4*omega*(r["mag_J"]-r["electric_J"]))
@@ -536,6 +601,8 @@ def _point(values, f, ap, on):
         if key in r:
             r["reported_Apk"] = r[key]
             break
+    if "reported_Apk" in r and abs(abs(r["reported_Apk"])-1.) > .001:
+        r.pop("energy_Z", None)
     for key in ("terminalvoltage(pri)","inputvoltage(pri)"):
         if key in r and abs(r[key]) > 0. and abs(r.get("reported_Apk",1.)) > 0.:
             r["terminal_Z"] = r[key]/r.get("reported_Apk",1.)
@@ -557,7 +624,7 @@ def _csv(path, headings, rows):
             out.write(u",".join(cells)+u"\n")
 
 
-def _response(directory, label, points, note):
+def _response(directory, label, points, note, confirmed=True):
     fixture_col = "P1_leads_W" if label.startswith("PM_WALL_") else "bridge_W"
     headers = ["Hz","P1_with_fixture_W","S1_W","P1_board_W",fixture_col,"mag_J","electric_J",
                "PCB_electric_J","PCB_dielectric_W","ferrite_conduction_W","reported_Ipk_A",
@@ -574,11 +641,21 @@ def _response(directory, label, points, note):
         rows.append(row)
     _csv(os.path.join(directory,label+"_fields.csv"),headers,rows)
     if label.endswith("SWEEP"):
+        fs = sorted(points)
+        if not confirmed:
+            note("CHECK. Displacement unconfirmed. Raw sweep saved without a resonance estimate.")
+            return
+        if (len(fs) < 5 or any(abs((f-fs[0])-i*(fs[1]-fs[0])) > .1 for i,f in enumerate(fs))
+                or any(p.get("board_J",0.) <= 0. or abs(abs(p.get("reported_Apk",1.))-1.) > .001
+                       for p in points.values())):
+            raise ValueError("Incomplete grid, missing PCB electric energy or incorrect drive. Raw sweep saved.")
+        usable = False
         for key in ("terminal_Z","energy_Z"):
             zs = [(f,p[key]) for f,p in sorted(points.items()) if p.get(key)]
-            if len(zs) < 5:
-                note("No usable sweep for " + key)
+            if len(zs) != len(fs):
+                note("No complete sweep for " + key)
                 continue
+            usable = True
             fmax,zmax = max(zs,key=lambda x:abs(x[1]))
             note("%s highest sampled |Z| %.7g ohm at %.9g Hz across %d samples." %
                  (key,abs(zmax),fmax,len(zs)))
@@ -592,10 +669,12 @@ def _response(directory, label, points, note):
                      ((key,)+hits[0]))
             else:
                 note("No bracket for "+key+". Do not assign a resonance.")
+        if not usable:
+            raise ValueError("No complete impedance series. Inspect the saved fields and sweep grid.")
 
 
 def _extract(design, label, directory, note):
-    check_design(design,label)
+    check_design(design,label,note)
     PATHS["report"](design, note)
     ok = _status(design.GetModule("BoundarySetup"),label,note)
     try:
@@ -606,22 +685,13 @@ def _extract(design, label, directory, note):
     fs = sorted(set(f for series_ in v.values() for f in series_))
     ap = "_TW_" not in label
     on = not label.endswith("OFF")
-    points = dict((f,_point(v,f,ap,on)) for f in fs)
+    points = dict((f,_point(v,f,ap,on,ok)) for f in fs)
     if not points:
         raise ValueError("No saved fields. Analyze Setup1, save, and check the .aedtresults folder.")
-    _response(directory,label,points,note)
+    _response(directory,label,points,note,ok)
     if label.endswith("SWEEP"):
-        if len(fs) < 5 or not any(p.get("board_J",0)>0. for p in points.values()):
-            raise ValueError("Incomplete sweep or no electric field inside the PCB. Check Save Fields and displacement.")
-        if not any(sum(1 for p in points.values() if p.get(key)) >= 5
-                   for key in ("terminal_Z","energy_Z")):
-            raise ValueError("No usable impedance series. Inspect the saved fields or use the HFSS check.")
         return None
     p = _single(points)
-    if not ok:
-        note("CHECK MANUALLY. Confirm the global switch in " + label + " before comparing.")
-    if not on and ok is False:
-        note("CHECK. Unconfirmed OFF control. Verify the global displacement checkbox before using the results.")
     if "reported_Apk" in p and abs(abs(p["reported_Apk"])-1)>.001:
         raise ValueError("Unexpected terminal current. Use 1 A peak.")
     if on and p.get("board_J",0.) <= 0.:
@@ -632,6 +702,9 @@ def _extract(design, label, directory, note):
         if not ze or abs(abs(zt)-abs(ze)) > .02*abs(zt):
             note("CHECK. Terminal and energy impedance magnitudes disagree by more than 2%.")
     metrics = {}
+    if not ok:
+        metrics["_review"] = "check_displacement"
+        note("CHECK "+label+" global switch. Raw values retained. Percentages and paired change withheld.")
     if all(k in p for k in ("P1","S1","board","fixture")) and p["P1"] > 0:
         split = (p["board"]+p["fixture"])/p["P1"]-1.
         note("%s P1 partition residual %+.6g percent. Fixture %.7g mW." %
@@ -651,7 +724,7 @@ def _extract(design, label, directory, note):
     def read(expr):
         return _single(series(rep,expr))
     cuts = os.path.join(directory,label+"_cuts.csv")
-    current = CUTS["measure"](design, read, cuts)
+    current = CUTS["measure"](design, read, cuts) if "P1" in p or "S1" in p else None
     if current is not None:
         metrics["S1_mean_mA"] = abs(current)*1.e3
         with io.open(cuts,encoding="utf-8") as f:
@@ -662,8 +735,12 @@ def _extract(design, label, directory, note):
              (label,control,current.real*1000,current.imag*1000))
         if not on:
             note("OFF largest S1 turn-sum residual %.5g mA RMS."%(1000.*residual))
-            if abs(control*math.sqrt(2)-1.)>.02 or residual>.0015:
-                note("CHECK. OFF residual or P1 control too large for a 5% current comparison. Refine the mesh.")
+            if abs(control*math.sqrt(2)-1.)>.02:
+                metrics["_review"] = "check_P1_control"
+                note("CHECK. OFF P1 control differs from 0.7071 A RMS by more than 2%. Verify the drive and mesh.")
+            if residual>.0015:
+                metrics.pop("S1_mean_mA",None)
+                note("CHECK. OFF turn residual exceeds 1.5 mA RMS. Inspect the raw cuts before comparing S1.")
     else:
         note("CHECK. Incomplete section probes. Inspect "+label+"_cuts.csv.")
     if "Cu_board_mW" not in metrics:
@@ -673,37 +750,59 @@ def _extract(design, label, directory, note):
     return metrics
 
 
-def _compare(directory, results, note):
+def _references():
     with io.open(os.path.join(HERE,"reference","studio.csv"),encoding="utf-8") as f:
         columns = f.readline().strip().split(",")
         refs = {}
         for line in f:
+            if not line.strip():
+                continue
             row = line.strip().split(",")
             refs[str(row[0])] = dict(zip(map(str,columns[1:]),map(float,row[1:])))
+    for name in ("Top_OFF","Top_ON","Top_PCB"):
+        for key in ("P1_board_mW","S1_mW","Cu_board_mW","S1_mean_mA","Pdie_mW","Zin_abs_ohm"):
+            value = refs[name][key]
+            if math.isnan(value) or math.isinf(value):
+                raise ValueError("Invalid Studio reference "+name+" "+key)
+    return refs
+
+
+def _compare(directory, results, note):
+    try:
+        refs = _references()
+    except (IOError, OSError, ValueError, KeyError) as exc:
+        note("INCOMPLETE comparison. Restore reference/studio.csv and rerun 02. Raw exports retained. "+str(exc))
+        return
     rows, previous = [], None
     for label,observed in results:
         fixture = "P1_wall_0V_return" if label.startswith("PM_WALL_") else "P1_bridge"
         ref = "Top_OFF" if label.endswith("OFF") else ("Top_PCB" if "_TW_" in label else "Top_ON")
         if observed is None:
             continue
-        for key in sorted(observed):
+        review = observed.get("_review", "")
+        for key in sorted(k for k in observed if not k.startswith("_")):
+            flag = review
+            if (key == "S1_mean_mA" and not label.endswith("OFF") and
+                    (not previous or key not in previous or previous.get("_review"))):
+                flag = flag or "check_OFF_current"
             value = observed[key]
             calc = refs[ref][key]
-            delta = calc-value
-            pct = 100*delta/value if abs(value)>1e-9 and abs(calc)>1e-9 else None
-            rows.append((label,ref,key,value,calc,delta,pct,fixture))
+            delta = None if flag else calc-value
+            pct = 100*delta/value if not flag and abs(value)>1e-9 and abs(calc)>1e-9 else None
+            rows.append((label,ref,key,value,calc,delta,pct,fixture,flag))
             note("%s %s Maxwell %.8g, Studio %.8g."%(label,key,value,calc))
         if label.endswith("OFF"):
             previous = observed
-        elif previous and "Cu_board_mW" in observed and "Cu_board_mW" in previous:
+        elif (previous and not review and not previous.get("_review")
+              and "Cu_board_mW" in observed and "Cu_board_mW" in previous):
             gain = observed["Cu_board_mW"]-previous["Cu_board_mW"]
             predicted = refs[ref]["Cu_board_mW"]-refs["Top_OFF"]["Cu_board_mW"]
             rows.append(("ON_minus_OFF",ref,"Cu_board_mW",gain,predicted,predicted-gain,
-                         100*(predicted-gain)/gain if abs(gain)>1.e-9 else None,fixture))
+                         100*(predicted-gain)/gain if abs(gain)>1.e-9 else None,fixture,""))
             note("Change in board copper %.8g mW measured, %.8g mW predicted."%(gain,predicted))
     _csv(os.path.join(directory,"comparison.csv"),
         ["case","studio_model","metric","AEDT","Studio","Studio_minus_AEDT","signed_percent_of_AEDT",
-         "AEDT_fixture"],rows)
+         "AEDT_fixture","review"],rows)
 
 
 def export(desktop,directory,note):

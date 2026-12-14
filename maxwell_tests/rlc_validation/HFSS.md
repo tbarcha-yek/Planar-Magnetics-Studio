@@ -10,6 +10,8 @@ Use this independent check if you have **HFSS 3D** and sufficient memory. It inc
 4. Activate this design and run the HFSS export script. Read `hfss_summary.txt` and `hfss_impedance.csv`. The export uses the complex S11 values, including phase. If a field integral fails, the impedance CSV remains useful.
 5. After both sweeps are solved, the optional HFSS refinement script adds **Fine** to the active setup. It centers a ±10 kHz discrete sweep on the first interpolated inductive-to-capacitive admittance crossing and uses 500 Hz spacing. Save, analyze **Fine**, then export again. If no crossing is bracketed, inspect the wide response before extending the range. A sampled maximum at a sweep endpoint gives no evidence of a local peak.
 
+Scripts **12** and **13** check for a modal network with one lumped port named **1**. Verify the impedance, renormalization and incident power manually. During export, **Fine** needs 41 samples on the grid calculated from the two complete coarse sweeps. A missing or changed grid is flagged in the summary. Valid coarse results remain available.
+
 ## What to compare
 
 - Inspect both the sampled peak of |Z| and the crossing of Im(Y) from negative to positive. They can differ in lossy windings. Compare the first bracketed peak to the Studio estimate around 1.54 MHz. A narrow peak between samples can be missed. The conversion uses Z = 1000 × (1 + S11)/(1 − S11) and Y = 1/Z. The 1000 Ω reference sets the wave normalization. There is no external 1000 Ω resistor on S1. Near S11 = 1, the peak amplitude is especially sensitive to numerical noise.
@@ -23,5 +25,5 @@ Use this independent check if you have **HFSS 3D** and sufficient memory. It inc
 - [HFSS modal lumped ports and enhanced low-frequency accuracy](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS/Content/HFSS/AssignLumpedPortsforModalSolutions.htm)
 - [HFSS solution setup scripting](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS/Subsystems/HFSS%20Scripting/Content/InsertSetup.htm)
 - [HFSS discrete sweep scripting](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS/Subsystems/HFSS%20Scripting/Content/InsertFrequencySweep.htm)
-- [HFSS field calculator phasors and quantities](https://ansyshelp.ansys.com/public/views/secured/electronics/v261/en/subsystems/hfss/Content/ReportsandPostProc/QuantityCommand.htm)
-- [HFSS modal source scaling](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v251/en/Subsystems/HFSS/Content/ReportsandPostProc/ScalingSourcesforHFSS.htm) and [accepted power](https://ansyshelp.ansys.com/public/views/secured/electronics/v261/en/subsystems/HFSS/Content/HFSS/AcceptedPower.htm)
+- [HFSS field calculator phasors and quantities](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS/Content/ReportsandPostProc/QuantityCommand.htm)
+- [HFSS modal source scaling](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS/Content/ReportsandPostProc/ScalingSourcesforHFSS.htm) and [accepted power](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS/Content/HFSS/AcceptedPower.htm)
