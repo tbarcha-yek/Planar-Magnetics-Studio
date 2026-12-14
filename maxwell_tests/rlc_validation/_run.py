@@ -21,7 +21,7 @@ def run(desktop, action, **kwargs):
     def note(message):
         with io.open(logfile, "a", encoding="utf-8") as f:
             f.write(u"%s\n" % message)
-        if action == "preflight" or message.startswith("READY."):
+        if action == "preflight" or message.startswith(("READY.", "PATH ", "SOURCE ")):
             desktop.AddMessage("", "", 0, message)
         elif message.startswith(("CHECK", "INCOMPLETE")):
             desktop.AddMessage("", "", 1, message)

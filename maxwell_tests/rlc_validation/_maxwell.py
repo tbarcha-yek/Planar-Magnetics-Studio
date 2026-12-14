@@ -12,9 +12,10 @@ from contextlib import contextmanager
 HERE = os.path.dirname(os.path.abspath(__file__))
 GEOM = runpy.run_path(os.path.join(HERE, "_geometry.py"))
 CUTS = runpy.run_path(os.path.join(HERE, "_cuts.py"))
+PATHS = runpy.run_path(os.path.join(HERE, "00_show_Maxwell_paths.py"))
 SOLN = "Setup1 : LastAdaptive"
-NAMES = {"pair": ("PM_AP_OFF", "PM_AP_ON"), "fine": ("PM_FINE_OFF", "PM_FINE_ON"),
-         "diagnostic": ("PM_TW_OFF", "PM_TW_PCB"), "sweep": ("PM_AP_SWEEP",)}
+NAMES = {"pair": ("PM_WALL_OFF", "PM_WALL_ON"), "fine": ("PM_WALL_FINE_OFF", "PM_WALL_FINE_ON"),
+         "diagnostic": ("PM_TW_OFF", "PM_TW_PCB"), "sweep": ("PM_WALL_SWEEP",)}
 EPS = 8.8541878128e-12
 SIGMA = 44130128.1
 WANTED = ("P1", "S1", "PCB", "CORE_BOT", "CORE_TOP", "Region")
@@ -152,11 +153,29 @@ def check_design(d, label):
         raise ValueError("Restore Global coordinates and mm before extraction.")
     if set(ed.GetObjectsInGroup("Solids")) != set(WANTED):
         raise ValueError("Unexpected solids. Use the original PM open-S1 model.")
-    if set(ed.GetObjectsInGroup("Sheets")) != set(["ISECT_P1"]):
-        raise ValueError("Expected only the primary source sheet.")
-    exc = list(d.GetModule("BoundarySetup").GetExcitations())
-    if "pri" not in exc[::2] or set(exc[::2]) - set(["pri", "priT"]):
-        raise ValueError("Expected one P1 source and no S1 excitation. Found " + str(exc))
+    sheets = set(ed.GetObjectsInGroup("Sheets") or [])
+    b = d.GetModule("BoundarySetup")
+    exc = list(b.GetExcitations() or [])
+    if "_TW_" in label:
+        if sheets != set(["ISECT_P1"]) or "pri" not in exc[::2] or set(exc[::2]) - set(["pri", "priT"]):
+            raise ValueError("Expected the T-Omega primary bridge with no S1 excitation.")
+    else:
+        if sheets:
+            raise ValueError("Expected two P1 wall faces with no internal sheets. Rebuild with 01.")
+        sources = dict(zip(exc[::2], exc[1::2]))
+        if (len(exc) != 4 or "current" not in str(sources.get("pri","")).lower()
+                or "voltage" not in str(sources.get("pri_ref","")).lower()):
+            raise ValueError("Expected only pri (current) and pri_ref (voltage) on P1. Found "+str(exc))
+        # Some releases expose only the body, or no assignment IDs. A known
+        # face on the wrong pin or another conductor must never pass silently.
+        for name, expected in zip(("pri", "pri_ref"), GEOM["wall_faces"](ed)):
+            try:
+                ids = list(b.GetBoundaryAssignment(name) or [])
+                owners = [ed.GetObjectNameByFaceID(int(i)) for i in ids]
+            except Exception:
+                continue
+            if any(owners) and (owners != ["P1"] or int(ids[0]) != expected):
+                raise ValueError("Unexpected "+name+" assignment. Verify both top faces on P1.")
     return ed
 
 
@@ -187,13 +206,15 @@ def _status(boundary, label, note):
     return True
 
 
-def _region(editor, radius):
-    # Identical finite, nonradiating domain for the two tests. No external leads.
+def _region(editor, radius, wall=False):
+    # Both primary lead ends must coincide with the outer boundary.
     args = ["NAME:RegionParameters"]
     for axis, center in (("X", 0.), ("Y", 0.), ("Z", 1.02)):
         for sign in ("+", "-"):
             key = sign + axis + "Padding"
             x = center + (radius if sign == "+" else -radius)
+            if wall and key == "+ZPadding":
+                x = GEOM["WALL_TOP_MM"]
             args += [key+"Type:=", "Absolute Position", key+":=", "%.6fmm" % x]
     editor.CreateRegion(args, ["NAME:Attributes", "Name:=", "Region", "Flags:=", "Wireframe#",
         "Color:=", "(200 200 200)", "Transparency:=", 1, "PartCoordinateSystem:=", "Global",
@@ -217,28 +238,27 @@ def _excite(design, label, newer, note):
                         "Displacement Current:=", metal or (name == "PCB" and on)])
         b.SetEddyEffect(["NAME:Eddy Effect Setting",vec])
         return
-    # OFF needs a potential datum on the driven path. Reference the return
-    # side of the existing internal cut. With displacement ON, preserve the
-    # floating differential source used by Studio's charge-neutral RLC model.
-    model_name = "Double Potentials" if on else "Double Potentials with Ground"
-    model = model_name if newer else (1 if on else 2)
-    note("%s requested pri on ISECT_P1, 1 A peak, 0 deg, %s (API %s). S1 open." %
-         (label, model_name, model))
-    def current(assignment):
-        b.AssignCurrent(["NAME:pri"] + assignment + ["Current:=", "1A",
-                         "Phase:=", "0deg", "CurrentExcitationModel:=", model,
-                         "Point out of terminal:=", False])
-    try:
-        current(["Objects:=", ["ISECT_P1"]])
-    except Exception as exc:
-        # Some desktop versions record a face ID rather than a sheet name.
-        if "pri" in list(b.GetExcitations())[::2]:
-            raise
-        note("Trying the face form of the internal P1 terminal. "+str(exc))
-        faces = list(design.SetActiveEditor("3D Modeler").GetFaceIDs("ISECT_P1"))
-        if len(faces) != 1:
-            raise ValueError("Expected one internal primary terminal face.")
-        current(["Faces:=", [int(faces[0])]])
+    # Frequency-domain A-Phi in 2024 R2 requires a separate voltage source.
+    # Its terminals use the AC conduction syntax. Later releases expose a
+    # model selector for these external faces. AssignVoltageAPhi is transient.
+    feed, ret = GEOM["wall_faces"](design.SetActiveEditor("3D Modeler"))
+    note("%s P1 wall faces IN %d (pri, 1 A peak), OUT %d (pri_ref, 0 V). S1 open." %
+         (label, feed, ret))
+    voltage = ["NAME:pri_ref", "Faces:=", [ret], "Voltage:=", "0V", "Phase:=", "0deg"]
+    current = ["NAME:pri", "Faces:=", [feed], "Current:=", "1A", "Phase:=", "0deg"]
+    if newer:
+        voltage += ["VoltageAphiExcitationModel:=", "Single Potential",
+                    "VoltageAPhi_Point_out_of_terminal:=", False]
+        current += ["CurrentExcitationModel:=", "Single Potential"]
+    current += ["Point out of terminal:=", False]
+    # Preserve the geometry, other terminal and Setup1 if the beta rejects
+    # a command. check_design requires both sources before validation/export.
+    for command, args, target in (("AssignVoltage", voltage, "P1 OUT, +X, 0 V"),
+                                  ("AssignCurrent", current, "P1 IN, -X, 1 A peak")):
+        try:
+            getattr(b, command)(args)
+        except Exception as exc:
+            note("CHECK "+label+" "+command+" failed. Inspect "+args[0][5:]+" on "+target+". "+str(exc))
     try:
         b.SetEddyEffect(["NAME:Eddy Effect Setting",
                          ["NAME:EddyEffectVector","Displacement Current:=",on]])
@@ -283,11 +303,11 @@ def _validate_setups(desktop, project, labels, note):
             except Exception as log_error:
                 note("Could not copy Message Manager errors. "+str(log_error))
             if "_TW_" not in label:
-                expected = ("displacement OFF and pri = Double Potentials with Ground"
-                            if label.endswith("OFF") else "displacement ON and pri = Double Potentials")
-                note("CHECK "+label+" for "+expected+". For a path error, highlight the reported "
-                     "path under Excitations > Conduction Paths > Show Conduction Paths. Keep S1 open.")
+                note("CHECK "+label+" for pri (1 A) and pri_ref (0 V) on different P1 lead tops. "
+                     "Keep S1 open. See PATH and SOURCE in the run log.")
             continue
+        finally:
+            PATHS["report"](d, note)
         passed.append(label)
         note(label+" passed design validation.")
     if not passed:
@@ -318,7 +338,7 @@ def build(desktop, directory, mode, note, sweep=None, radius=80.):
     project = _new_project(desktop, NAMES[mode], base, formulation, note)
     path = os.path.join(directory, "PM_FWX_01_" + mode + "_" + uuid.uuid4().hex[:8] + ".aedt")
     note("New project " + path)
-    # Populate the floating case first. Keep the export order OFF, ON.
+    # Populate the displacement case first. Keep the export order OFF, ON.
     labels = NAMES[mode][::-1] if mode in ("pair", "fine") else NAMES[mode]
     for i, label in enumerate(labels):
         d = project.SetActiveDesign(label)
@@ -330,8 +350,8 @@ def build(desktop, directory, mode, note, sweep=None, radius=80.):
         editor = d.SetActiveEditor("3D Modeler")
         editor.SetModelUnits(["NAME:Units Parameter", "Units:=", "mm", "Rescale:=", False])
         GEOM["board"](editor)
-        GEOM["bridge"](editor)
-        _region(editor, float(radius))
+        GEOM["wall_leads" if ap else "bridge"](editor)
+        _region(editor, float(radius), wall=ap)
         note("Assigning the P1 excitation for "+label)
         _excite(d, label, bool(year and year >= (2025,1)), note)
         setup_type = d.GetSolutionType() if ap else formulation
@@ -472,7 +492,8 @@ def _read_fields(d, label, note):
             get(body,"E2",body)
     if not label.endswith("SWEEP"):
         editor = d.SetActiveEditor("3D Modeler")
-        for name,lo,hi in (("board",0.,2.04),("bridge",2.04,3.45)):
+        fixture_top = GEOM["WALL_TOP_MM"] if label.startswith("PM_WALL_") else 3.45
+        for name,lo,hi in (("board",0.,2.04),("fixture",2.04,fixture_top)):
             try:
                 with _box(editor,lo,hi) as slab:
                     get(name,"J2","P1",slab)
@@ -537,13 +558,14 @@ def _csv(path, headings, rows):
 
 
 def _response(directory, label, points, note):
-    headers = ["Hz","P1_with_fixture_W","S1_W","P1_board_W","bridge_W","mag_J","electric_J",
+    fixture_col = "P1_leads_W" if label.startswith("PM_WALL_") else "bridge_W"
+    headers = ["Hz","P1_with_fixture_W","S1_W","P1_board_W",fixture_col,"mag_J","electric_J",
                "PCB_electric_J","PCB_dielectric_W","ferrite_conduction_W","reported_Ipk_A",
                "field_Zre_ohm","field_Zim_ohm","field_Zabs_ohm",
                "terminal_Zre_ohm","terminal_Zim_ohm","terminal_Zabs_ohm"]
     rows = []
     for f,p in sorted(points.items()):
-        row = [f]+[p.get(k) for k in ("P1","S1","board","bridge","mag_J","electric_J",
+        row = [f]+[p.get(k) for k in ("P1","S1","board","fixture","mag_J","electric_J",
                                           "board_J","die_W","core_W")]
         row += [abs(p["reported_Apk"]) if "reported_Apk" in p else None]
         for k in ("energy_Z","terminal_Z"):
@@ -574,6 +596,7 @@ def _response(directory, label, points, note):
 
 def _extract(design, label, directory, note):
     check_design(design,label)
+    PATHS["report"](design, note)
     ok = _status(design.GetModule("BoundarySetup"),label,note)
     try:
         design.ExportConvergence("Setup1","",os.path.join(directory,label+".conv"))
@@ -609,11 +632,11 @@ def _extract(design, label, directory, note):
         if not ze or abs(abs(zt)-abs(ze)) > .02*abs(zt):
             note("CHECK. Terminal and energy impedance magnitudes disagree by more than 2%.")
     metrics = {}
-    if all(k in p for k in ("P1","S1","board","bridge")) and p["P1"] > 0:
-        split = (p["board"]+p["bridge"])/p["P1"]-1.
-        note("%s P1 partition residual %+.6g percent. Bridge %.7g mW." %
-             (label,100*split,p["bridge"]*1e3))
-        if abs(split) <= .02 and min(p["board"],p["bridge"],p["S1"]) > 0:
+    if all(k in p for k in ("P1","S1","board","fixture")) and p["P1"] > 0:
+        split = (p["board"]+p["fixture"])/p["P1"]-1.
+        note("%s P1 partition residual %+.6g percent. Fixture %.7g mW." %
+             (label,100*split,p["fixture"]*1e3))
+        if abs(split) <= .02 and min(p["board"],p["fixture"],p["S1"]) > 0:
             metrics["P1_board_mW"] = 1e3*p["board"]
             metrics["Cu_board_mW"] = 1e3*(p["board"]+p["S1"])
         else:
@@ -659,6 +682,7 @@ def _compare(directory, results, note):
             refs[str(row[0])] = dict(zip(map(str,columns[1:]),map(float,row[1:])))
     rows, previous = [], None
     for label,observed in results:
+        fixture = "P1_wall_0V_return" if label.startswith("PM_WALL_") else "P1_bridge"
         ref = "Top_OFF" if label.endswith("OFF") else ("Top_PCB" if "_TW_" in label else "Top_ON")
         if observed is None:
             continue
@@ -667,7 +691,7 @@ def _compare(directory, results, note):
             calc = refs[ref][key]
             delta = calc-value
             pct = 100*delta/value if abs(value)>1e-9 and abs(calc)>1e-9 else None
-            rows.append((label,ref,key,value,calc,delta,pct))
+            rows.append((label,ref,key,value,calc,delta,pct,fixture))
             note("%s %s Maxwell %.8g, Studio %.8g."%(label,key,value,calc))
         if label.endswith("OFF"):
             previous = observed
@@ -675,10 +699,11 @@ def _compare(directory, results, note):
             gain = observed["Cu_board_mW"]-previous["Cu_board_mW"]
             predicted = refs[ref]["Cu_board_mW"]-refs["Top_OFF"]["Cu_board_mW"]
             rows.append(("ON_minus_OFF",ref,"Cu_board_mW",gain,predicted,predicted-gain,
-                         100*(predicted-gain)/gain if abs(gain)>1.e-9 else None))
+                         100*(predicted-gain)/gain if abs(gain)>1.e-9 else None,fixture))
             note("Change in board copper %.8g mW measured, %.8g mW predicted."%(gain,predicted))
     _csv(os.path.join(directory,"comparison.csv"),
-        ["case","studio_model","metric","AEDT","Studio","Studio_minus_AEDT","signed_percent_of_AEDT"],rows)
+        ["case","studio_model","metric","AEDT","Studio","Studio_minus_AEDT","signed_percent_of_AEDT",
+         "AEDT_fixture"],rows)
 
 
 def export(desktop,directory,note):
@@ -692,6 +717,10 @@ def export(desktop,directory,note):
         raise ValueError("Activate one of the new open-S1 designs. Old boundary experiments cannot be reused.")
     labels = NAMES[modes[0]]
     note("Project "+str(p.GetName())+". "+SOLN+". Inspect adaptive convergence before comparing.")
+    if initial.startswith("PM_WALL_"):
+        note("P1 has two 9.78 mm leads and a 0 V return. Board heat excludes the leads. "
+             "Impedance includes them. Studio uses a floating differential drive without leads. "
+             "Differences include fixture effects and cannot establish intrinsic model accuracy alone.")
     results = []
     try:
         for label in labels:

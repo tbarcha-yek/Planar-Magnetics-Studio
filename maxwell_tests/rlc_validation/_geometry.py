@@ -2,9 +2,43 @@
 """PM_FWX_01 v7.24.0 geometry. No solution, excitation, project or file actions.
 
 From maxwell_tests/eddy_comparison/pm_fwx_01_eddy_jumper.py at ec8f3a1.
-The board has no external connections. Maxwell uses only the two P1 top pins
-and the P1 source bridge. There is no S1 fixture or terminal of any kind.
+The board has no external connections. Add either the P1 wall leads or
+the P1 source bridge. There is no S1 fixture or terminal of any kind.
 """
+
+WALL_TOP_MM = 11.82
+WALL_PINS = (("IN", -6.144233, -9.186350), ("OUT", 6.144233, -9.186350))
+
+
+def wall_leads(oEditor):
+    """Use the P1 pins from pm_fwx_01_eddy_boundary.py on the top vacuum wall."""
+    for end, x, y in WALL_PINS:
+        name = "WALL_P1_" + end
+        oEditor.CreateCylinder(
+            ["NAME:CylinderParameters", "XCenter:=", "%.6fmm" % x, "YCenter:=", "%.6fmm" % y,
+             "ZCenter:=", "2.040000mm", "Radius:=", "0.977500mm", "Height:=", "%.6fmm" % (WALL_TOP_MM-2.04),
+             "WhichAxis:=", "Z", "NumSides:=", "0"],
+            ["NAME:Attributes", "Name:=", name, "Flags:=", "", "Color:=", "(210 150 55)",
+             "Transparency:=", 0, "PartCoordinateSystem:=", "Global", "UDMId:=", "",
+             "MaterialValue:=", '"PM_COPPER"', "SurfaceMaterialValue:=", '""', "SolveInside:=", True,
+             "ShellElement:=", False, "ShellElementThickness:=", "0mm", "IsMaterialEditable:=", True,
+             "UseMaterialAppearance:=", False, "IsLightweight:=", False])
+        oEditor.Unite(["NAME:Selections", "Selections:=", "P1," + name],
+                      ["NAME:UniteParameters", "KeepOriginals:=", False])
+
+
+def wall_faces(oEditor):
+    """Find the IN and OUT faces after the region and leads have been built."""
+    faces = []
+    for end, x, y in WALL_PINS:
+        fid = int(oEditor.GetFaceByPosition(
+            ["NAME:FaceParameters", "BodyName:=", "P1", "XPosition:=", "%.6fmm" % x,
+             "YPosition:=", "%.6fmm" % y, "ZPosition:=", "%.6fmm" % WALL_TOP_MM]))
+        if fid <= 0 or fid in faces:
+            raise RuntimeError("Could not identify a unique P1 wall face at " + end)
+        faces.append(fid)
+    return tuple(faces)
+
 
 def materials(project, lossless=False):
     oDefinitionManager = project.GetDefinitionManager()

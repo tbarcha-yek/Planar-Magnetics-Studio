@@ -17,6 +17,8 @@ def blank(name, solver=AP):
     d.GetDesignType.return_value = "Maxwell 3D"
     d.GetSolutionType.return_value = solver
     d.SetActiveEditor.return_value.GetObjectsInGroup.return_value = []
+    d.SetActiveEditor.return_value.GetFaceByPosition.side_effect = lambda args: (
+        31 if args[args.index("XPosition:=")+1].startswith("-") else 47)
     d.GetModule.return_value.GetExcitations.return_value = []
     d.GetModule.return_value.GetSetups.return_value = []
     d.ValidateDesign.return_value = 1
@@ -32,7 +34,7 @@ class OpenSecondarySetupTests(unittest.TestCase):
         self.desktop = MagicMock()
         self.desktop.GetVersion.return_value = "2024.2.1"
         self.src = self.desktop.GetActiveProject.return_value
-        self.template = self.src.GetActiveDesign.return_value = blank("PM_AP_OFF")
+        self.template = self.src.GetActiveDesign.return_value = blank("PM_WALL_OFF")
         self.dst = self.desktop.NewProject.return_value
         self.designs = {"Default": blank("Default", "Magnetostatic")}
         self.dst.GetTopDesignList.side_effect = lambda: ["Maxwell 3D;" + k for k in self.designs]
@@ -42,7 +44,7 @@ class OpenSecondarySetupTests(unittest.TestCase):
         self.log = []
 
     def paste(self):
-        name = "PM_AP_OFF" if not self.pasted else "PM_AP_OFF1"
+        name = "PM_WALL_OFF" if not self.pasted else "PM_WALL_OFF1"
         d = self.designs[name] = blank(name, self.template.GetSolutionType())
         self.pasted.append(d)
 
@@ -56,9 +58,9 @@ class OpenSecondarySetupTests(unittest.TestCase):
         # Keep the geometry and excitation methods live, mock only AEDT post-build checks.
         with patch.dict(M["build"].__globals__, check_design=MagicMock(), _status=MagicMock()):
             M["build"](self.desktop, self.folder, "pair", self.log.append)
-        self.assertEqual(list(self.designs), ["Default", "PM_AP_OFF", "PM_AP_ON"])
-        self.src.CopyDesign.assert_called_once_with("PM_AP_OFF")
-        self.dst.CopyDesign.assert_called_once_with("PM_AP_OFF")
+        self.assertEqual(list(self.designs), ["Default", "PM_WALL_OFF", "PM_WALL_ON"])
+        self.src.CopyDesign.assert_called_once_with("PM_WALL_OFF")
+        self.dst.CopyDesign.assert_called_once_with("PM_WALL_OFF")
         self.dst.InsertDesign.assert_not_called()
         self.src.Save.assert_not_called()
         self.template.SetSolutionType.assert_not_called()
@@ -70,30 +72,126 @@ class OpenSecondarySetupTests(unittest.TestCase):
             self.assertEqual(module.InsertSetup.call_args.args[0], AP)
             self.assertEqual(module.AssignCurrent.call_count, 1)
             args = module.AssignCurrent.call_args.args[0]
-            self.assertEqual(args[:3], ["NAME:pri", "Objects:=", ["ISECT_P1"]])
-            self.assertEqual(args[args.index("Current:=")+1], "1A")
-            self.assertEqual(args[args.index("CurrentExcitationModel:=")+1], 1 if on else 2)
-            module.AssignVoltage.assert_not_called()
+            self.assertEqual(args, ["NAME:pri", "Faces:=", [31], "Current:=", "1A",
+                                    "Phase:=", "0deg", "Point out of terminal:=", False])
+            module.AssignVoltage.assert_called_once_with(
+                ["NAME:pri_ref", "Faces:=", [47], "Voltage:=", "0V", "Phase:=", "0deg"])
             module.AssignVoltageAPhi.assert_not_called()
             module.AssignWindingGroup.assert_not_called()
+            ed = d.SetActiveEditor.return_value
+            region = ed.CreateRegion.call_args.args[0]
+            self.assertEqual(region[region.index("+ZPadding:=")+1], "11.820000mm")
+            self.assertEqual(region[region.index("-ZPadding:=")+1], "-78.980000mm")
+            pins = {c.args[1][2]: c.args[0] for c in ed.CreateCylinder.call_args_list
+                    if c.args[1][2].startswith("WALL_")}
+            self.assertEqual(set(pins), {"WALL_P1_IN", "WALL_P1_OUT"})
+            for pin in pins.values():
+                self.assertEqual(pin[pin.index("Height:=")+1], "9.780000mm")
+                self.assertEqual(pin[pin.index("ZCenter:=")+1], "2.040000mm")
+            self.assertFalse(any(c.args[1][2].startswith("JMP_") for c in ed.CreatePolyline.call_args_list))
+            self.assertFalse(any(c.args[1][2].startswith("ISECT_") for c in ed.CreateRectangle.call_args_list))
             d.Analyze.assert_not_called()
         self.assertTrue(any(s.startswith("READY.") for s in self.log))
 
-    def test_aphi_models_on_face_assignment_and_later_releases(self):
+    def test_wall_fixture_on_fine_pair_and_sweep(self):
         for label in M["NAMES"]["fine"] + M["NAMES"]["sweep"]:
-            for strings in (False, True):
+            for newer in (False, True):
                 d = blank(label)
                 b = d.GetModule.return_value
-                b.AssignCurrent.side_effect = [ValueError("Use face ID"), None]
-                d.SetActiveEditor.return_value.GetFaceIDs.return_value = ["61"]
-                M["_excite"](d, label, strings, self.log.append)
-                is_off = label.endswith("OFF")
-                expected = ("Double Potentials with Ground" if is_off else "Double Potentials")
-                args = b.AssignCurrent.call_args.args[0]
-                self.assertEqual(args[:3], ["NAME:pri", "Faces:=", [61]])
-                self.assertEqual(args[args.index("CurrentExcitationModel:=")+1],
-                                 expected if strings else (2 if is_off else 1))
-                self.assertEqual(b.SetEddyEffect.call_args.args[0][1][-1], not is_off)
+                M["_excite"](d, label, newer, self.log.append)
+                for command, face in ((b.AssignCurrent, 31), (b.AssignVoltage, 47)):
+                    args = command.call_args.args[0]
+                    self.assertEqual(args[1:3], ["Faces:=", [face]])
+                    self.assertEqual("Single Potential" in args, newer)
+                    self.assertNotIn("Double Potentials", str(args))
+                self.assertEqual(b.SetEddyEffect.call_args.args[0][1][-1], not label.endswith("OFF"))
+
+    def test_distinct_terminal_faces_required_before_assignments(self):
+        for faces in ([12, 12], [0, 12], [12, -1]):
+            d = blank("PM_WALL_OFF")
+            d.SetActiveEditor.return_value.GetFaceByPosition.side_effect = faces
+            with self.assertRaisesRegex(RuntimeError, "unique P1"):
+                M["_excite"](d, "PM_WALL_OFF", False, self.log.append)
+            d.GetModule.return_value.AssignCurrent.assert_not_called()
+            d.GetModule.return_value.AssignVoltage.assert_not_called()
+
+    def test_rejected_voltage_keeps_setups_but_blocks_validation(self):
+        def reject():
+            self.paste()
+            d = self.pasted[-1]
+            b = d.GetModule.return_value
+            b.AssignVoltage.side_effect = RuntimeError("Rejected voltage")
+            b.AssignCurrent.side_effect = lambda args: setattr(b.GetExcitations, "return_value", ["pri", "Current"])
+            ed = d.SetActiveEditor.return_value
+            ed.GetModelUnits.return_value = "mm"
+            ed.GetActiveCoordinateSystem.return_value = "Global"
+            ed.GetObjectsInGroup.side_effect = lambda g: M["WANTED"] if g == "Solids" and b.AssignCurrent.called else []
+        self.dst.Paste.side_effect = reject
+        with self.assertRaisesRegex(RuntimeError, "No setup passed"):
+            M["build"](self.desktop, self.folder, "pair", self.log.append)
+        self.assertEqual(len(self.pasted), 2)
+        for d in self.pasted:
+            d.GetModule.return_value.InsertSetup.assert_called_once()
+            d.ValidateDesign.assert_not_called()
+        self.assertTrue(any("pri_ref on P1 OUT" in line for line in self.log))
+        self.assertTrue(any("Expected only pri" in line for line in self.log))
+
+    def test_validate_assignment_guards(self):
+        d = blank("PM_WALL_ON")
+        ed = d.SetActiveEditor.return_value
+        ed.GetModelUnits.return_value = "mm"
+        ed.GetActiveCoordinateSystem.return_value = "Global"
+        ed.GetObjectsInGroup.side_effect = lambda g: M["WANTED"] if g == "Solids" else []
+        b = d.GetModule.return_value
+        good = ["pri_ref", "Voltage", "pri", "Current"]
+        b.GetExcitations.return_value = good
+        b.GetBoundaryAssignment.side_effect = lambda name: [31 if name == "pri" else 47]
+        ed.GetObjectNameByFaceID.return_value = "P1"
+        self.assertIs(M["check_design"](d, d.GetName()), ed)
+        for bad in (good[2:], good+["sec", "Current"], ["pri", "Voltage", "pri_ref", "Current"]):
+            b.GetExcitations.return_value = bad
+            with self.assertRaisesRegex(ValueError, "Expected only pri"):
+                M["check_design"](d, d.GetName())
+        b.GetExcitations.return_value = good
+        ed.GetObjectNameByFaceID.return_value = "S1"
+        with self.assertRaisesRegex(ValueError, "assignment"):
+            M["check_design"](d, d.GetName())
+        ed.GetObjectNameByFaceID.return_value = "P1"
+        b.GetBoundaryAssignment.side_effect = lambda name: [31]
+        with self.assertRaisesRegex(ValueError, "assignment"):
+            M["check_design"](d, d.GetName())
+
+    def test_existing_design_path_report_is_read_only(self):
+        d = blank("PM_AP_ON")
+        b = d.GetModule.return_value
+        b.GetConductionPaths.return_value = ["Path1", "Path2"]
+        b.GetConductionPathObjects.side_effect = {"Path1": ["S1"], "Path2": ["P1"]}.__getitem__
+        b.GetExcitations.return_value = ["pri", "Current"]
+        b.GetBoundaryAssignment.return_value = ["901"]
+        paths = M["PATHS"]["report"](d, self.log.append)
+        self.assertEqual(paths, {"Path1": ["S1"], "Path2": ["P1"]})
+        self.assertIn("PATH PM_AP_ON Path2 = P1", self.log)
+        self.assertTrue(any(msg.startswith("SOURCE PM_AP_ON pri (Current) 901") for msg in self.log))
+        b.GetConductionPaths.side_effect = ValueError("Unsupported")
+        self.assertEqual(M["PATHS"]["report"](d, self.log.append), {})
+        d.ValidateDesign.assert_not_called()
+        d.SetActiveEditor.assert_not_called()
+        b.AssignCurrent.assert_not_called()
+        b.AssignVoltage.assert_not_called()
+        d.Analyze.assert_not_called()
+
+    def test_partition_spans_entire_fixture(self):
+        for label, expected in (("PM_WALL_ON", "9.780000mm"), ("PM_TW_OFF", "1.410000mm")):
+            d = blank(label)
+            ed = d.SetActiveEditor.return_value
+            ed.GetObjectsInGroup.side_effect = lambda group: [ed.CreateBox.call_args.args[1][2]]
+            with patch.dict(M["_read_fields"].__globals__, integral=lambda *args: {500000.: .1}):
+                fields = M["_read_fields"](d, label, self.log.append)
+            self.assertEqual(fields["fixture"], {500000.: .1})
+            self.assertEqual(ed.CreateBox.call_count, 2)
+            args = ed.CreateBox.call_args.args[0]
+            self.assertEqual(args[args.index("ZPosition:=")+1], "2.040000mm")
+            self.assertEqual(args[args.index("ZSize:=")+1], expected)
 
     def test_bad_off_path_does_not_block_on_or_advertise_a_complete_pair(self):
         def paste_with_path_error():
@@ -109,9 +207,9 @@ class OpenSecondarySetupTests(unittest.TestCase):
             design.ValidateDesign.assert_called_once()
             design.GetModule.return_value.InsertSetup.assert_called_once()
             design.Analyze.assert_not_called()
-        self.assertEqual(self.dst.SetActiveDesign.call_args.args, ("PM_AP_ON",))
+        self.assertEqual(self.dst.SetActiveDesign.call_args.args, ("PM_WALL_ON",))
         self.assertTrue(any("Path2" in msg for msg in self.log))
-        self.assertTrue(any("Only PM_AP_ON passed" in msg for msg in self.log))
+        self.assertTrue(any("Only PM_WALL_ON passed" in msg for msg in self.log))
         self.assertFalse(any("Analyze All" in msg or msg.startswith("READY.") for msg in self.log))
 
     def test_exception_in_on_still_validates_off_and_rejects_two_failures(self):
@@ -121,7 +219,7 @@ class OpenSecondarySetupTests(unittest.TestCase):
         on.ValidateDesign.side_effect = RuntimeError("Invalid path")
         with patch.dict(M["_validate_setups"].__globals__, check_design=MagicMock(), _status=MagicMock()):
             M["_validate_setups"](self.desktop, self.dst, labels, self.log.append)
-            self.assertTrue(any("Only PM_FINE_OFF passed" in msg for msg in self.log))
+            self.assertTrue(any("Only PM_WALL_FINE_OFF passed" in msg for msg in self.log))
             off.ValidateDesign.return_value = 0
             with self.assertRaisesRegex(RuntimeError, "No setup passed"):
                 M["_validate_setups"](self.desktop, self.dst, labels, self.log.append)
@@ -132,22 +230,22 @@ class OpenSecondarySetupTests(unittest.TestCase):
         labels = M["NAMES"]["pair"]
         self.designs.update({label: blank(label) for label in labels})
         self.src.SetActiveDesign.side_effect = self.designs.__getitem__
-        self.src.GetActiveDesign.return_value = self.designs["PM_AP_ON"]
-        self.designs["PM_AP_OFF"].ValidateDesign.return_value = 0
+        self.src.GetActiveDesign.return_value = self.designs["PM_WALL_ON"]
+        self.designs["PM_WALL_OFF"].ValidateDesign.return_value = 0
         reader = MagicMock(return_value={"Cu_board_mW": 31.0})
         with patch.dict(M["export"].__globals__, _extract=reader):
             M["export"](self.desktop, self.folder, self.log.append)
-        reader.assert_called_once_with(self.designs["PM_AP_ON"], "PM_AP_ON", self.folder, self.log.append)
+        reader.assert_called_once_with(self.designs["PM_WALL_ON"], "PM_WALL_ON", self.folder, self.log.append)
         data = (Path(self.folder) / "comparison.csv").read_text()
-        self.assertIn("PM_AP_ON,Top_ON,Cu_board_mW", data)
+        self.assertIn("PM_WALL_ON,Top_ON,Cu_board_mW", data)
         self.assertNotIn("ON_minus_OFF", data)
-        self.assertTrue(any(msg.startswith("INCOMPLETE PM_AP_OFF") for msg in self.log))
+        self.assertTrue(any(msg.startswith("INCOMPLETE PM_WALL_OFF") for msg in self.log))
 
     def test_preflight_without_geometry_or_project_creation(self):
         driver = runpy.run_path(str(KIT / "_run.py"))["run"]
         with patch.dict(driver.__globals__, HERE=self.folder):
             # The driver loads the adjacent module afresh.
-            for name in ("_maxwell.py", "_geometry.py", "_cuts.py"):
+            for name in ("_maxwell.py", "_geometry.py", "_cuts.py", "00_show_Maxwell_paths.py"):
                 (Path(self.folder) / name).write_bytes((KIT / name).read_bytes())
             path = driver(self.desktop, "preflight")
         self.assertIn("READY", (Path(path) / "run_log.txt").read_text())
