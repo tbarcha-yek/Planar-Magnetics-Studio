@@ -1,4 +1,6 @@
-# Planar Magnetics Studio 7.19.0
+# Planar Magnetics Studio 7.20.0
+
+**Horseshoe sheet** now solves current sharing through individual pad contacts and via barrels together with the foil currents. For PM_FWX_01 at 500 kHz and 100 °C, balanced PCB loss is 22.26 mW against 20.79 mW in Maxwell. With only the secondary driven, open-primary heat is still 32% low. Run `python benchmark_boundary.py` for the [PCB resistance matrix and per-winding comparison](WINDING_FIELD_BENCHMARK.md).
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
@@ -52,7 +54,7 @@ The horseshoe solve uses the actual slit, pads and barrel positions and solves f
 
 ### Comparing the PCB with a Maxwell fixture
 
-In **Short circuit**, the device result uses Studio's winding ports. The fixture comparison feeds both terminals of each winding from the top face of the PCB, as the exported Maxwell jumper does. Studio solves current division again with the resistance of each barrel segment between foil taps. It then adds the series copper resistance of the external pins and closure arc and solves for the shorted winding current. The comparison uses the same foil field solution for both terminal connections.
+In **Short circuit**, the device result uses Studio's winding ports. The fixture comparison feeds both terminals of each winding from the top face of the PCB, as the exported Maxwell jumper does. Studio solves current division again with the resistance of each barrel segment between foil taps. Horseshoe sheet also includes the partial inductance of the axial paths. It then adds the series copper resistance of the external pins and closure arc and solves for the shorted winding current. The comparison reuses the axisymmetric solution for both terminal connections.
 
 Read the winding loss breakdown to see how much heat falls in foils, inter-turn links, terminal barrels and the above-board fixture. All displayed powers use 1 A RMS at the driven port. For a Maxwell test with 1 A peak, divide those powers by two. The closure model estimates copper resistance only. The apparent inductance at the device ports excludes the magnetic field of the external pins and arc.
 

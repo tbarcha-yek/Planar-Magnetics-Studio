@@ -74,7 +74,10 @@ def _contact_currents(mask, electrode, n_sites, pitch_m):
     g += dy.reshape(-1, n_sites).T @ dy.reshape(-1, n_sites)
     n = n_sites // 2
     volts = np.zeros((n_sites, n_sites - 1))
-    volts[:n, 0] = 1 / g[:n, :n].sum()
+    # Equal injections define the transport coordinate only. Independent
+    # transfers below redistribute current in the coupled barrel solve.
+    drive = np.r_[np.ones(n), -np.ones(n)] / n
+    volts[:-1, 0] = np.linalg.solve(g[:-1, :-1], drive[:-1])
     if n > 1:
         transfers = []
         for start in (0, n):
@@ -111,9 +114,9 @@ def _loop_streams(d, sx, sy, cells, pitch_mm, enriched):
         streams.append(radial)
         if order <= 3:
             streams.extend((radial * np.cos(angle), radial * np.sin(angle)))
-        if order == 1 or (enriched and order == 2):
+        if order <= (3 if enriched else 2):
             streams.extend((radial * np.cos(2 * angle), radial * np.sin(2 * angle)))
-        if enriched and order == 1:
+        if order <= (2 if enriched else 1):
             streams.extend((radial * np.cos(3 * angle), radial * np.sin(3 * angle)))
     for sign in (-1, 1):
         # Centers in the two broad pad transitions and in the narrower ends.

@@ -1,5 +1,41 @@
 # Winding-field benchmark
 
+## PM_FWX_01 PCB copper in 7.20.0
+
+Run `python benchmark_boundary.py` and `python benchmark_boundary.py --mesh fine`. Both use **Horseshoe sheet** with top-fed PCB terminals at 500 kHz and 100 °C. The default **2D field** and the operating-point harmonic model remain separate. The script compares against the **Inside PCB** rows from the [three boundary-lead tests](maxwell_tests/eddy_comparison/README.md). The lead losses are excluded. The external leads can still influence current distribution in Maxwell. Studio does not model their field.
+
+### Resistance matrix
+
+Each drive uses peak amperes in Studio's IN reference. With P and S in amperes and R in mΩ, the cycle-average loss in mW is (R11 P² + 2 R12 P S + R22 S²)/2. The two single drives determine the diagonals. The (1, −2.5) drive determines R12. Reversing the S port negates R12. These are reconstructed PCB losses from three separately solved excitations, so small differences between their adaptive meshes can affect the result. The three drives cannot recover the imaginary cross terms of individual winding heat matrices.
+
+| mΩ | Maxwell PCB | 7.19.0 | Foil changes only | 7.20.0 | Error | Fine mesh |
+|---|---:|---:|---:|---:|---:|---:|
+| R11 | 49.4055 | 55.7138 | 55.3707 | 53.9765 | +9.25% | 54.0111 |
+| R12 = R21 | 10.7109 | 12.2557 | 12.2112 | 11.9271 | +11.35% | 11.9725 |
+| R22 | 7.3175 | 8.1152 | 8.0517 | 8.0276 | +9.70% | 8.0462 |
+
+### Winding heat
+
+| Peak drive (P, S) | Copper | Maxwell mW | 7.19.0 mW | 7.20.0 mW | Error | Fine mW |
+|---|---|---:|---:|---:|---:|---:|
+| (1, 0) | P1 | 12.456986 | 14.0718 | 13.7535 | +10.41% | 13.6797 |
+| | S1 | 12.245772 | 13.7851 | 13.2347 | +8.08% | 13.3258 |
+| | Total | 24.702758 | 27.8569 | 26.9882 | +9.25% | 27.0055 |
+| (0, 1) | P1 | 0.978015 | 0.6562 | 0.6610 | −32.41% | 0.6576 |
+| | S1 | 2.680749 | 3.4014 | 3.3528 | +25.07% | 3.3655 |
+| | Total | 3.658764 | 4.0576 | 4.0138 | +9.70% | 4.0231 |
+| (1, −2.5) | P1 | 10.110545 | 11.0734 | 10.6107 | +4.95% | 10.4699 |
+| | S1 | 10.682309 | 11.5042 | 11.6461 | +9.02% | 11.7489 |
+| | Total | 20.792854 | 22.5776 | 22.2568 | +7.04% | 22.2188 |
+
+Totals sum the displayed Maxwell winding values. The secondary-only report prints 3.658763 mW before individual rounding. The secondary-only heat split remains the largest uncertainty. Balanced S1 heat also moved farther from the reference by 0.142 mW while the total improved. Use the per-winding discrepancies when assessing thermal margin.
+
+### What changed
+
+The sheet basis adds angular harmonics and uses cubic interpolation on a periodic Fourier grid. The parallel-foil loop solve uses orthonormal coordinates within the turn-current constraints. Each pad now has independent barrel transfer currents. Kirchhoff's law closes each floating link at every barrel. The solver includes axial segment resistance and free-space self and mutual partial inductance before reducing to winding ports. Individual segment heat is integrated separately from the sheet heat. Ideal terminals still short the local contacts. Top-fed terminals join at the board surface.
+
+The axial model uses the barrel radius to regularize collinear filament interactions. It omits current variation around and through the plated wall. The sheet and axisymmetric calculations still omit local interference between their eddy currents and the angular ferrite response. No Maxwell values enter the solver. The comparison measures agreement on this geometry and frequency only.
+
 ## Finite horseshoe sheets in 7.16.0
 
 Run `python benchmark_winding_field.py --solver horseshoe` from the repository directory. The following results use the same bundled designs, copper at 100 °C, and 500 kHz. The transformer comparison with the shorted secondary includes the top-fed board and the calculated series resistance of Maxwell's closure. Its reference comes from the secondary-drive Maxwell matrix below. The other rows use device ports.

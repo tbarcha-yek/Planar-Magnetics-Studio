@@ -69,8 +69,11 @@ def _port_currents(impedance, equal_split, loops):
     """Solve zero loop voltage while enforcing each turn's required net current."""
     if loops.shape[1] == 0:
         return equal_split
-    loop_voltage = loops.T @ impedance
-    return equal_split - loops @ np.linalg.solve(loop_voltage @ loops, loop_voltage @ equal_split)
+    # Orthonormal turn-nullspace coordinates avoid conditioning that
+    # depends on the choice of reference foil in a large parallel group.
+    basis, _ = np.linalg.qr(loops, mode="reduced")
+    loop_voltage = basis.T @ impedance
+    return equal_split - basis @ np.linalg.solve(loop_voltage @ basis, loop_voltage @ equal_split)
 
 
 def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
@@ -89,9 +92,9 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     barrels. The finite horseshoe model resolves spreading into the contacts
     and uses the geometric barrel resistance for both references. With maxwell_top,
     geometric barrel resistance is used for the internal links and terminals,
-    fed at the board's top face. Both exclude external pins and jumpers,
-    barrel inductance, and local 3D crowding. include_top_feed stores both
-    reductions from one foil-field solve under maxwell_top_board.
+    fed at the board's top face. Both exclude external pins, jumpers
+    and local 3D crowding. Only horseshoe includes axial partial inductance.
+    include_top_feed attaches a second reduction under maxwell_top_board.
     """
     if not np.isfinite(f_hz) or f_hz <= 0:
         raise ValueError("frequency must be finite and positive")
@@ -122,12 +125,15 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     spacer_mm = bounds[:-1, 0] - bounds[1:, 1]
     if solver == "horseshoe":
         from planar_magnetics_sheet_field import solve_horseshoe_foils
-        field = solve_horseshoe_foils(d, foils, meta, geometry, f_hz, rho * 1e-3, mesh=mesh)
+        rz = solve_foils(geometry, f_hz, rho * 1e-3, refinement=1. if mesh == "standard" else 1.6,
+                         resolve_mirror=True)
+        field = solve_horseshoe_foils(d, foils, meta, geometry, f_hz, rho * 1e-3, mesh=mesh,
+                                      top=terminal_feed == "maxwell_top", rz=rz)
         desc = "Finite horseshoe sheets · coupled in-plane currents · axisymmetric core and gap"
         model_parts = {"kind": "Finite horseshoe sheet estimate", "gap_fringing": "axisymmetric",
                        "net_mmf": "axisymmetric core field", "mating": "physical faces",
-                       "barrels": "axial transport through physical barrel area",
-                       "contacts": "equipotential cluster at individual barrel rims"}
+                       "barrels": "coupled axial segments with partial inductance",
+                       "contacts": "individual rim currents constrained at each tap"}
         turn_dc = np.asarray(field.dc_resistance_ohm)
         R_turn_dc = float(np.mean(turn_dc))   # conventional scalar summary; individual values retained below
     elif solver == "2d":
@@ -178,7 +184,11 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     def reduce(feed):
         rate = pm._link_via_ohm_per_mm(d, meta["via_cyl_r"], temp_C,
                                       apply_entry_factor=(feed == "ideal" and solver != "horseshoe"))
-        reduced = _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split,
+        selected = field
+        if solver == "horseshoe" and feed != terminal_feed:
+            selected = solve_horseshoe_foils(d, foils, meta, geometry, f_hz, rho * 1e-3,
+                                             mesh=mesh, top=True, rz=rz)
+        reduced = _reduce_foil_network(selected, foils, plan, turn_dc, f_hz, equal_split,
                                        loops, link_lengths, terminal_lengths, rate, feed)
         return {**common, **reduced}
 
@@ -196,12 +206,19 @@ def _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split, loops,
     top_fed = terminal_feed == "maxwell_top"
     if top_fed:
         via_total = via_total + sum(terminal.values())
+    # Horseshoe impedance already includes the vertical conductors.
+    if hasattr(field, "barrel_grams"):
+        via_total = 0.
+        link = {name: field.barrel_grams.get((name, False), np.zeros_like(field.impedance))
+                for name in link}
+        terminal = {name: field.barrel_grams.get((name, True), np.zeros_like(field.impedance))
+                    for name in terminal}
     foil_dc = np.diag(turn_dc)
     shape_delta = turn_dc - np.asarray(field.dc_resistance_ohm)
     branch_z = field.impedance + np.diag(shape_delta) + via_total
     currents = _port_currents(branch_z, equal_split, loops)
     port_z = equal_split.T @ branch_z @ currents
-    dc_z = foil_dc + via_total
+    dc_z = getattr(field, "dc_network", foil_dc + via_total)
     dc_currents = _port_currents(dc_z, equal_split, loops)
     dc = np.diag(equal_split.T @ dc_z @ dc_currents)
 

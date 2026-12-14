@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.19.0  (__version__ below)
+TOOLKIT VERSION v7.20.0  (__version__ below)
+  v7.20.0 Couple horseshoe sheet currents to individual pad and via paths.
   v7.19.0 Export matched jumper, boundary-lead and closed-foil Maxwell Eddy Current models.
   v7.18.5 Scope Maxwell messages to the newly saved case before importing its geometry.
   v7.18.4 The transient pad-port model embeds the foils in one routed laminate and checks the first mesh.
@@ -981,7 +982,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.19.0"
+__version__ = "7.20.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache

@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.20.0 Couple horseshoe sheet currents to individual pad and via paths.
   v7.19.0 Maxwell Eddy Current exports a matched set with jumpers, boundary leads and closed rings.
   v7.18.5 Transient cases open their saved project before querying Maxwell messages.
   v7.18.4 The transient pad-port precheck generates the first mesh and checks net assignments.

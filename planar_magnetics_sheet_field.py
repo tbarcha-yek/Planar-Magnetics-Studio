@@ -15,6 +15,7 @@ from functools import lru_cache
 import numpy as np
 from scipy import fft, linalg
 
+from planar_magnetics_barrels import barrel_network
 from planar_magnetics_field import solve_foils
 from planar_magnetics_sheet_mesh import sheet_basis, sheet_pitch_mm
 from planar_magnetics_toolkit import CoilPlacement, Derived
@@ -31,6 +32,8 @@ class HorseshoeSolution:
     mesh_shape: tuple
     spacer_inductance_H: np.ndarray
     sheet_zones: dict
+    dc_network: np.ndarray
+    barrel_grams: dict
 
 
 def _polar_grid(coords, pitch):
@@ -76,14 +79,23 @@ def _spectrum(coords, jx, jy, pitch, grid):
     azimuthal = np.empty_like(radial)
     indices = (np.arange(n) - n // 2) % nfft
 
+    # Cubic interpolation reduces attenuation of outer-radius currents.
+    # The stencil crosses both kx=0 and the Nyquist seam, so sample the
+    # periodic full spectrum rather than clamping the half-plane FFT.
+    def stencil(t):
+        return ((-1, -.5*t*(1-t)**2), (0, 1-2.5*t*t+1.5*t**3),
+                (1, .5*t+2*t*t-1.5*t**3), (2, -.5*t*t*(1-t)))
+
+    xs, ys = stencil(ax), stencil(ay)
+
     def transform(values):
         canvas = np.zeros((values.shape[-1], nfft, nfft), dtype=np.float32)
         canvas[:, indices[:, None], indices] = np.moveaxis(values, -1, 0)
-        spectrum = fft.rfft2(canvas)
+        spectrum = fft.fft2(canvas)
         sample = np.zeros((len(k), len(canvas)), dtype=np.complex64)
-        for i, wx in ((0, 1-ax), (1, ax)):
-            for j, wy in ((0, 1-ay), (1, ay)):
-                sample += (wx * wy)[:, None] * spectrum[:, (iy+j) % nfft, ix+i].T
+        for i, wx in xs:
+            for j, wy in ys:
+                sample += (wx * wy)[:, None] * spectrum[:, (iy+j) % nfft, (ix+i) % nfft].T
         return sample
 
     for first in range(0, modes, 4):
@@ -231,18 +243,18 @@ def _condense(z, ports, loops):
     return response
 
 
-def solve_horseshoe_foils(d, foils, meta, geometry, f_hz, resistivity_ohm_m, mesh="standard"):
+def solve_horseshoe_foils(d, foils, meta, geometry, f_hz, resistivity_ohm_m, mesh="standard", *, top=False, rz=None):
     """Port impedance and per-foil Joule Grams for unit RMS foil excitations.
 
     Heat from the two magnetic subproblems adds at fixed net foil currents.
     The reported XY regions place half the annular excess in each half-ring.
     A mirror sample uses the r,z solver's local squared eddy-current integral;
     local interference with the horseshoe transport current is unresolved.
-    Spacers contain only the axisymmetric field energy. Barrel Joule loss is
-    computed by the winding network outside this foil solution.
+    Spacers contain only the axisymmetric field energy. Barrel heat is returned separately from sheet heat.
     """
     ref = {"standard": 1., "fine": 1.6}[mesh]
-    rz = solve_foils(geometry, f_hz, resistivity_ohm_m, refinement=ref, resolve_mirror=True)
+    if rz is None:
+        rz = solve_foils(geometry, f_hz, resistivity_ohm_m, refinement=ref, resolve_mirror=True)
     dims = tuple(vars(d).items())
     layers = tuple((foil.rot_deg, meta["axes_deg"][foil.winding]) for foil in foils)
     bounds = geometry.foil_z_mm
@@ -264,13 +276,32 @@ def solve_horseshoe_foils(d, foils, meta, geometry, f_hz, resistivity_ohm_m, mes
             thickness = .001 * np.diff(np.asarray(bounds), axis=1).ravel()
             sheet_r = resistivity_ohm_m / thickness
             resistance = linalg.block_diag(*(r*g[:3].sum(axis=0) for r, g in zip(sheet_r, zone_grams)))
-            sheet_z = resistance + 2j * np.pi * f_hz * inductance
             ports = np.array([s.start for s in slices])
-            loops = np.flatnonzero(~np.isin(np.arange(len(sheet_z)), ports))
-            response = _condense(sheet_z, ports, loops)
+            loops = np.flatnonzero(~np.isin(np.arange(len(resistance)), ports))
+            # Isolated sheet DC is diagnostic. Port DC uses the full network below.
             dc_response = _condense(resistance, ports, loops).real
             dc = np.diag(resistance[ports] @ dc_response)
-            z = rz.impedance - np.diag(rz.dc_resistance_ohm) + sheet_z[ports] @ response
+            transform, paths, lengths, owners, axial_l = barrel_network(d, foils, meta, slices, top)
+            radius = meta["via_cyl_r"]
+            area = np.pi * radius**2
+            if d.via_drill_mm is not None:
+                wall = d.via_plating_um / 1000
+                area = np.pi * wall * (d.via_drill_mm - wall)
+            rates = lengths * (resistivity_ohm_m * 1000 / area)
+            r = transform.T @ resistance @ transform + paths.T @ (rates[:, None] * paths)
+            network = r + 2j*np.pi*f_hz * (transform.T @ inductance @ transform + axial_l)
+            count = len(foils)
+            ports, loops = np.arange(count), np.arange(count, len(r))
+            ac = _condense(network, ports, loops)
+            dc_network = r[ports] @ _condense(r, ports, loops).real
+            response = transform @ ac
+            z = rz.impedance - np.diag(rz.dc_resistance_ohm) + network[ports] @ ac
+            axial = paths @ ac
+            barrels = {}
+            for owner in set(owners):
+                selected = np.array([o == owner for o in owners])
+                current = axial[selected]
+                barrels[owner] = current.conj().T @ (rates[selected, None] * current)
             zones = {key: np.empty_like(rz.region_resistance) for key in _ZONES}
             for i, (s, forms, rate) in enumerate(zip(slices, zone_grams, sheet_r)):
                 grams = response[s].conj().T @ (rate * forms) @ response[s]
@@ -285,4 +316,4 @@ def solve_horseshoe_foils(d, foils, meta, geometry, f_hz, resistivity_ohm_m, mes
         for key in ("mirror_minus", "mirror_plus"):
             zones[key] += rz.mirror_excess_ohm
     total = zones["opposite"] + zones["facing"] + zones["tips"]
-    return HorseshoeSolution(z, total, dc, (nxy,nxy), rz.spacer_inductance_H, zones)
+    return HorseshoeSolution(z, total, dc, (nxy,nxy), rz.spacer_inductance_H, zones, dc_network, barrels)
