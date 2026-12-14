@@ -8,6 +8,7 @@ import numpy as np
 from matplotlib.figure import Figure
 
 import benchmark_winding_field as bench
+from planar_magnetics_comparison import compare
 import planar_magnetics_dialogs as dialogs
 import planar_magnetics_studio as studio
 import planar_magnetics_toolkit as pm
@@ -80,6 +81,14 @@ class ShortFixtureViewTests(unittest.TestCase):
                          "I P1": 1, "I S1": 0})(Event())
         matrix = report["matrix"]
         self.assertEqual(matrix["solver"], "coupled")
+        self.assertEqual(fields[0][2], "Coupled foil")
+        self.assertEqual(set(report["terminals"]), {"device", "pcb", "jumper", "boundary"})
+        ref = report["maxwell"]["boundary"]
+        case = compare(report["terminals"]["boundary"], "boundary", ref["drives"][-1][0], ref)
+        self.assertAlmostEqual(case["total"].studio, 22.259326, delta=.0001)
+        self.assertAlmostEqual(case["total"].maxwell, 23.418779)
+        self.assertTrue(all(v.passed for key in ("R", "L") for row in case[key] for v in row))
+        self.assertEqual([v.passed for v in case["loss"]], [True, False])
         metrics, tables = dialogs._report_data("acr", report)
         self.assertEqual(dict(metrics)["Winding-loss model"], "Coupled foil")
         rows = {title: data for title, _, data in tables}
@@ -110,7 +119,11 @@ class ShortFixtureViewTests(unittest.TestCase):
         rows = {title: data for title, _, data in dialogs._report_data("acr", report)[1]}
         self.assertIn("Axisymmetric fallback", dict(rows["Drive and model"])["Magnetic return"])
         self.assertIn("Device inductance matrix (µH)", rows)
-        self.assertFalse(any("Top-fed" in title for title in rows))
+        # A single port can have a different terminal feed, but no shorted partner.
+        self.assertIn("Top-fed PCB inductance matrix, excluding fixture (µH)", rows)
+        self.assertNotIn("short", report)
+        self.assertEqual(report["maxwell"], {})
+        self.assertIs(report["terminals"]["pcb"], report["matrix"]["maxwell_top_board"])
 
 
 if __name__ == "__main__":

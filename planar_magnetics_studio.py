@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.23.0 Default to Coupled foil. Compare four terminal choices with Maxwell.
   v7.22.0 Context help, adaptive analysis and export forms, stale result warnings.
   v7.21.0 AC resistance adds Coupled foil and shows winding inductance matrices in Results.
   v7.20.0 Couple horseshoe sheet currents to individual pad and via paths.
@@ -2814,7 +2815,7 @@ class CoilApp(tk.Tk):
         colors = winding_colors(plan)
         # The coupled thickness solve is offered at the selected frequency only.
         choices = {}
-        for key in ("2d", "coupled", "horseshoe", "layers"):
+        for key in ("coupled", "2d", "horseshoe", "layers"):
             label = visuals.AC_FIELD_MODELS[key]
             choices[label] = key
             if key != "coupled":
@@ -2824,6 +2825,7 @@ class CoilApp(tk.Tk):
                   ("f", "Frequency (kHz)", f"{self.default_f_khz:g}"),
                   ("t", "Copper temp (°C)", f"{self.default_temp_C:g}")]
         fields += [("I " + w.name, f"{w.name} current (A)", None) for w in plan.windings]
+        fields.append(("mesh", "Field mesh", "Standard", ("Standard", "Fine")))
         names = [w.name for w in plan.windings]
         port_pairs = {f"{a} → {b}": (a, b) for a in names for b in names if a != b}
         views = [("losses", "Winding losses"), ("matrix", "R matrix"), ("stack", "Stackup"),
@@ -2836,6 +2838,20 @@ class CoilApp(tk.Tk):
             views.append(("short", "Short circuit"))
         where = dict(gap_mm=self.gap_mm, t_adh_um=self.t_adh_um, mat=self._current_mat(),
                      pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
+
+        # Reference selection happens after solving. It never supplies a coefficient
+        # or a drive to the field calculation.
+        from planar_magnetics_references import saved_reference
+        from planar_magnetics_terminals import build_terminals
+        geometry = {key: where[key] for key in ("gap_mm", "t_adh_um", "pcb_bottom_clearance_mm")}
+        sample = saved_reference(d, plan, stack, core, where["mat"], **geometry,
+                                 f_hz=500e3, temp_C=100.)
+
+        def attach_comparison(result, p, terminals):
+            result["terminals"] = terminals
+            result["benchmark_design"] = bool(sample)
+            result["maxwell"] = sample if p["f"] == 500 and p["t"] == 100 else {}
+            return result
 
         def currents(p):
             if p["f"] <= 0:
@@ -2852,24 +2868,24 @@ class CoilApp(tk.Tk):
             return entered if all(given) else None
 
         def render(fig, p):
-            return render_acr_fig(fig, d, plan, stack, f_hz=p["f"] * 1e3, temp_C=p["t"],
-                                  core=core, winding_currents=currents(p), solver="1d", **where)
+            result = render_acr_fig(fig, d, plan, stack, f_hz=p["f"] * 1e3, temp_C=p["t"],
+                                    core=core, winding_currents=currents(p), solver="1d", **where)
+            return attach_comparison(result, p, build_terminals(result["matrix"], d, plan, stack,
+                                                                  core, **geometry))
 
         # Geometry, port directions and material belong to this one design window.
         # A different drive uses the same unit-current bases at each frequency.
         @lru_cache(maxsize=1)
         def fixture_geometry():
-            if port_pairs:
-                try:
-                    return assemble_stack3d(d, plan, stack)[2], ""
-                except ValueError as exc:
-                    return None, str(exc)
-            return None, ""
+            try:
+                return assemble_stack3d(d, plan, stack)[2], ""
+            except ValueError as exc:
+                return None, str(exc)
 
         @lru_cache(maxsize=32)
-        def field_matrix(f_hz, temp, solver):
+        def field_matrix(f_hz, temp, solver, mesh):
             try:
-                return ac_resistance_matrix(d, plan, stack, f_hz, temp, core=core, solver=solver,
+                return ac_resistance_matrix(d, plan, stack, f_hz, temp, core=core, solver=solver, mesh=mesh,
                                             include_top_feed=fixture_geometry()[0] is not None, **where)
             except ModuleNotFoundError as exc:
                 if (exc.name or "").split(".")[0] == "scipy":
@@ -2877,16 +2893,24 @@ class CoilApp(tk.Tk):
                                       "Studio Python environment or select 1D foil network.") from exc
                 raise
 
+        @lru_cache(maxsize=4)
+        def terminal_matrices(freq, temp, solver, mesh):
+            return build_terminals(field_matrix(freq, temp, solver, mesh), d, plan, stack,
+                                   core, **geometry)
+
         def background(p):
             if p["solver"] == "1D layers":
                 return None
             drive = currents(p)
             freq, temp = p["f"] * 1e3, p["t"]
             solver = choices[p["solver"]]
+            mesh = "standard" if solver == "layers" else p.get("mesh", "Standard").lower()
             pair = port_pairs.get(p.get("ports"))
 
             def solve(stopped):
-                matrix = field_matrix(freq, temp, solver)
+                matrix = field_matrix(freq, temp, solver, mesh)
+                if stopped.is_set():
+                    return
                 res = acr_field_result(d, plan, stack, freq, temp, core=core,
                                        winding_currents=drive, matrix=matrix,
                                        **where)
@@ -2921,7 +2945,7 @@ class CoilApp(tk.Tk):
                     for f in freqs:
                         if stopped.is_set():
                             return
-                        point_matrix = matrix if f == freq else field_matrix(f, temp, solver)
+                        point_matrix = matrix if f == freq else field_matrix(f, temp, solver, mesh)
                         point = res if f == freq else acr_field_result(
                             d, plan, stack, f, temp, core=core, winding_currents=drive,
                             matrix=point_matrix, **where)
@@ -2944,7 +2968,9 @@ class CoilApp(tk.Tk):
                         res["short_sweep"] = list(zip(freqs, shorts))
                         if fixture_curve:
                             res["fixture_R_sweep"] = fixture_curve
-                return res
+                if stopped.is_set():
+                    return
+                return attach_comparison(res, p, terminal_matrices(freq, temp, solver, mesh))
             return solve
 
         def present(fig, result, p, _report, view="losses"):

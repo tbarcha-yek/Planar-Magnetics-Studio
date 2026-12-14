@@ -1,12 +1,32 @@
-# Planar Magnetics Studio 7.22.0
+# Planar Magnetics Studio 7.23.0
 
-Select **? Help** in a design stage, analysis or export, or press **F1** in a field. The 28 offline topics cover winding setup, solver choice, waveforms, matrix interpretation and export conditions. At smaller sizes use the **Inputs** tab and the **Show** list. See the [audit, corrections and validation limits](AUDIT_7_22.md).
+Select **? Help** in a design stage, analysis or export, or press **F1** in a field. The 29 offline topics cover winding setup, solver choice, waveforms, matrix interpretation and export conditions. At smaller sizes use the **Inputs** tab and the **Show** list. See the [audit, corrections and validation limits](AUDIT_7_22.md).
 
-**Coupled foil** solves the AC resistance and inductance matrices together at one frequency. In **Design review → AC resistance**, choose **Coupled foil → Recompute → Results**. Read the device and top-fed PCB matrices separately. The top-fed results include the terminal vias and exclude the external test fixture. **2D field** remains the default. The operating-point calculation and circuit exports retain their existing models.
+**Coupled foil** is the default in **Design review → AC resistance**. It solves AC resistance and inductance together at one frequency. Select **Standard** or **Fine** under **Field mesh** and choose **Recompute** after changing inputs. The operating-point calculation, circuit exports and toolkit API retain their existing defaults.
 
 For PM_FWX_01 at 500 kHz and 100 °C, both mesh settings put the reconstructed PCB resistance entries and the boundary-lead R and L entries within 5% of the saved Maxwell values. The largest fine-mesh boundary error is 4.04%. The jumper secondary resistance falls 5.22% low on the fine mesh. Balanced PCB heat, short-circuit inductance and individual winding heat need separate checks. See the [matrix, loss and mesh comparisons](WINDING_FIELD_BENCHMARK.md).
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
+
+## Compare Studio with Maxwell
+
+1. Load [PM_FWX_01_settings.json](PM_FWX_01_Q3D_layers_sample/PM_FWX_01_settings.json) and continue to **Design review → AC resistance → Maxwell comparison**. The sample opens at 350 kHz. Select **Use 500 kHz / 100 °C** to solve at the saved Maxwell operating point.
+2. Choose the same **Terminals** used in Maxwell. The tab starts on **Boundary terminals** for the sample. For other designs, it starts on **Device terminals**.
+3. Select **Primary only**, **Secondary only** or **Balanced** to reproduce a saved excitation. The balanced preset drives P1 at +1 A peak and S1 at −2.5 A peak. The table shows +0.707107 and −1.767767 A RMS. Presets change the comparison only. Select **Use AC inputs** to follow the drive in the main window.
+4. Read the AC resistance (mΩ), inductance (µH) and winding loss (mW) tables. **Copy comparison** puts the active tables, signed currents and setup on the clipboard for a spreadsheet.
+
+| Terminals | Copper included | Saved PM_FWX_01 references |
+|---|---|---|
+| Device terminals | Studio winding ports and inter-turn links | No matching measurement. The closed-ring benchmark has different copper geometry. |
+| Top-fed PCB | Board with terminal vias | R reconstructed from three heat reports and per-winding heat for each drive. No PCB-only L was recorded. |
+| Jumper terminals | Top-fed PCB plus pins and closure arc | R and balanced heat. The displayed L values are diagnostic because Studio omits the jumper field. |
+| Boundary terminals | Top-fed PCB plus straight leads to the boundary | R, L and winding heat including leads for all three drives. Studio estimates the lead field at fixed PCB currents. |
+
+![PM_FWX_01 boundary comparison on the standard mesh](docs/maxwell-comparison.png)
+
+Signed error is 100 × (Studio − Maxwell) / |Maxwell|. Green includes ±5%. A dash indicates an unavailable or unscored value, including a zero reference. Each mutual entry counts once. The total uses the sum of measured winding losses when available. Otherwise a complete Maxwell R matrix gives the total through IᵀRI. That calculation cannot recover the individual winding losses.
+
+For your own design, match winding polarity and units, then choose **Enter Maxwell…**. Leave unavailable readings blank. The tab keeps custom values in this window for the selected terminals, frequency and temperature. Winding heat also requires the same signed RMS drive. **Reset** clears the custom set for those terminals and operating point. The saved cases only appear for matching designs and conditions. Values from Maxwell have no effect on the Studio solution.
 
 ## Compare three Maxwell Eddy Current winding models
 
@@ -60,7 +80,7 @@ Select **Horseshoe sheet** in **AC resistance**, enter the signed RMS currents a
 
 The three foil regions use the winding's terminal direction. **Opposite** covers the half-plane away from the terminals. **Facing** covers the terminal side up to the nominal outer radius measured along that direction. **Tips** covers copper beyond this line. The three values add to the foil loss. Link and terminal barrel losses are reported separately. Two 1 mm² mirror probes sample copper inside the first two regions at local x = 5–6 mm and |y| = 3–4 mm. Their position is fixed in millimetres, so a different size or shape can place a probe partly or completely outside copper.
 
-The horseshoe solve uses the actual slit, pads and barrel positions and solves frequency-dependent current redistribution between and within the sheets. The radial–axial field model supplies the rotationally symmetric core, gap and through-thickness response. The in-plane calculation uses a reduced set of sheet currents in free space. Regional heat is the sum of the two contributions. Local interference between those fields, angular variation of the ferrite response and magnetic coupling from an external jumper are approximations or omissions. The **2D field** model remains the default. For mesh and Maxwell comparisons see the [winding-field benchmark](WINDING_FIELD_BENCHMARK.md).
+The horseshoe solve uses the actual slit, pads and barrel positions and solves frequency-dependent current redistribution between and within the sheets. The radial–axial field model supplies the rotationally symmetric core, gap and through-thickness response. The in-plane calculation uses a reduced set of sheet currents in free space. Regional heat is the sum of the two contributions. Local interference between those fields, angular variation of the ferrite response and magnetic coupling from an external jumper are approximations or omissions. For mesh and Maxwell comparisons see the [winding-field benchmark](WINDING_FIELD_BENCHMARK.md).
 
 ### Comparing the PCB with a Maxwell fixture
 

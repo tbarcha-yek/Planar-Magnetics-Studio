@@ -1021,7 +1021,8 @@ class AnalysisWindow(tk.Toplevel):
         self.badge = tk.Label(heading, font=_face(self, 9, True), foreground="white",
                               background=PAPER, padx=10, pady=4)
         self.badge.grid(row=0, column=1, sticky="e")
-        self.help_button = guide.button(heading, kind, full=True)
+        help_topic = (lambda: "maxwell" if self._comparing() else "acr") if kind == "acr" else kind
+        self.help_button = guide.button(heading, help_topic, full=True)
         self.help_button.grid(row=0, column=2, sticky="e", padx=(10, 0))
         guide.bind_help(self, self._active_topic)
         self._badge_below = False
@@ -1123,8 +1124,17 @@ class AnalysisWindow(tk.Toplevel):
             self.plot_host.pack(side="top", fill="both", expand=True)
         self.data_page = tk.Frame(self.tabs, bg=PAPER)
         self.tabs.add(self.data_page, text="   Results   ")
+        self.maxwell_page = None
+        self._ac_messages = ()
+        if kind == "acr":
+            from planar_magnetics_maxwell import MaxwellPage
+            self.maxwell_page = MaxwellPage(self)
+            self.tabs.add(self.maxwell_page, text="Maxwell comparison")
+            self.tabs.tab(self.plot_page, text="Plots")
+            self.tabs.tab(self.data_page, text="Results")
+            self.tabs.bind("<<NotebookTabChanged>>", self._sync_tab, add="+")
         self.note_page = tk.Frame(self.tabs, bg=PAPER)
-        self.tabs.add(self.note_page, text="   Report text   ")
+        self.tabs.add(self.note_page, text="Report" if kind == "acr" else "   Report text   ")
         result_body = _scroll_body(self.data_page)
         self.compact_metrics = tk.Frame(result_body, bg=PALE, padx=12, pady=6)
         self.data = tk.Frame(result_body, bg=PAPER)
@@ -1158,7 +1168,25 @@ class AnalysisWindow(tk.Toplevel):
                     self.after_cancel(self._poll_id)
         self.bind("<Destroy>", cancel_initial_render, add="+")
 
+    def _comparing(self):
+        return self.maxwell_page is not None and self.tabs.select() == str(self.maxwell_page)
+
+    def _sync_tab(self, _event=None):
+        # Plot tiles describe device inputs, which can differ from the selected
+        # fixture and drive on the comparison page.
+        comparing = self._comparing()
+        self.copy_button.configure(text="Copy comparison" if comparing else "Copy results")
+        if (not self._running and not self._unsolved and not self._rejected
+                and self.result is not None and self.status.get() in self._ac_messages):
+            self.status.set(self._ac_messages[int(comparing)])
+        if comparing:
+            self.metric_bar.pack_forget()
+        elif not self._compact and not self.metric_bar.winfo_manager():
+            self.metric_bar.pack(before=self.tabs, fill="x")
+
     def _active_topic(self):
+        if self._comparing():
+            return "maxwell"
         if self.tabs.select() == str(self.plot_page):
             return self._view_topic()
         if self.kind == "acr" and self.tabs.select() == str(self.data_page):
@@ -1192,7 +1220,7 @@ class AnalysisWindow(tk.Toplevel):
         if compact:
             self.compact_metrics.pack(before=self.data, fill="x")
             if self.fields:
-                self.tabs.add(self.input_page, text="   Inputs   ")
+                self.tabs.add(self.input_page, text="Inputs" if self.kind == "acr" else "   Inputs   ")
         else:
             if self.fields:
                 if self.tabs.select() == str(self.input_page):
@@ -1200,7 +1228,8 @@ class AnalysisWindow(tk.Toplevel):
                 self.tabs.hide(self.input_page)
                 self.controls.pack(before=self.tabs, fill="x")
             self.compact_metrics.pack_forget()
-            self.metric_bar.pack(before=self.tabs, fill="x")
+            if not self._comparing():
+                self.metric_bar.pack(before=self.tabs, fill="x")
 
     def _input_form(self, parent):
         controls = tk.Frame(parent, bg=PAPER, padx=12, pady=7)
@@ -1234,6 +1263,12 @@ class AnalysisWindow(tk.Toplevel):
                 field = ttk.Entry(cell, width=8 if len(self.fields) > 2 else 16,
                                   textvariable=self.entries[key])
                 value_width = round(112*self._scale)
+            if key == "mesh":
+                def mesh_state(*_, picker=field):
+                    layers = self.entries["solver"].get().startswith("1D")
+                    picker.configure(state="disabled" if layers else "readonly")
+                self.entries["solver"].trace_add("write", mesh_state)
+                mesh_state()
             field.pack(fill="x")
             widths.append(max(title_width, value_width))
             cells.append(cell)
@@ -1389,6 +1424,8 @@ class AnalysisWindow(tk.Toplevel):
                         for labels in self.metric_values:
                             labels[metric].configure(foreground=ERROR)
             self.result = result
+            if self.maxwell_page is not None:
+                self.maxwell_page.install(result, values)
             self._refresh_picker()
             self._unsolved = False
             self._rejected = None
@@ -1457,6 +1494,8 @@ class AnalysisWindow(tk.Toplevel):
                 elif result.get("gapped"):
                     said.append("Gapped core: every R matrix entry is a drive with a net MMF, "
                                 "where gap-fringe loss is outside this 1-D model.")
+                comparison = said + ["Signed error uses the magnitude of the Maxwell value. "
+                                     "Green marks errors within ±5%."]
                 if drive["kind"] == "balanced":
                     said.append("Blank current fields: the balanced set. Enter a signed RMS current "
                                 "for every winding for another drive; 0 leaves a winding open.")
@@ -1465,7 +1504,8 @@ class AnalysisWindow(tk.Toplevel):
                 elif drive["open"]:
                     said.append("%s open: its copper still heats, and it has no effective "
                                 "resistance." % ", ".join(drive["open"]))
-                self.status.set(" ".join(said) or "Results updated.")
+                self._ac_messages = (" ".join(said) or "Results updated.", " ".join(comparison))
+                self.status.set(self._ac_messages[int(self._comparing())])
             elif self.kind == "q3d":
                 source, fea = result["source"], result["fea"]
                 assumed = source["unit_from"] in ("assumed", "fitted")
@@ -1604,7 +1644,8 @@ class AnalysisWindow(tk.Toplevel):
         blank = "blank" if self.kind == "acr" else "Unspecified"     # the drive table says what blank gave
         inputs = [f"{cap}\t{blank}" if values[key] is None else
                   f"{cap}\t{values[key]}" if isinstance(values[key], str) else
-                  f"{cap}\t{values[key]:g}" for key, cap, _, _choices in self.fields]
+                  f"{cap}\t{values[key]:g}" for key, cap, _, _choices in self.fields
+                  if key != "mesh" or not values["solver"].startswith("1D")]
         text = [self.title(), self.context, "", *inputs,
                 "", *(f"{label}\t{value}" for label, value in metrics)]
         style = ttk.Style(self.data)
@@ -1652,23 +1693,24 @@ class AnalysisWindow(tk.Toplevel):
 
     def copy(self):
         self.clipboard_clear()
+        report = self.maxwell_page.report_text if self._comparing() else self.report_text
         if self._rejected:
             # v7.10.1: what is shown belongs to earlier inputs. The copy says so, and the
             # warning stays on the status line (it was replaced by "Results copied").
             self.clipboard_append(
                 "PREVIOUS RESULT. The inputs now in the window were not accepted (%s). The values "
                 "below belong to the inputs listed below, the last ones solved.\n\n"
-                % self._rejected + self.report_text)
+                % self._rejected + report)
             self.status_label.configure(foreground=ERROR)
             self.status.set("%s Displaying the previous result; it was copied with that note."
                             % self._rejected)
             return
         if self._unsolved:
             self.clipboard_append("PREVIOUS RESULT. Inputs changed after the last calculation. "
-                                  "The values below use the listed inputs.\n\n" + self.report_text)
+                                  "The values below use the listed inputs.\n\n" + report)
             self.status_label.configure(foreground=TONES["warn"])
             self.status.set("Copied the previous result. Select Recompute to use the edited inputs.")
             return
-        self.clipboard_append(self.report_text)
+        self.clipboard_append(report)
         self.status_label.configure(foreground=MUTED)
         self.status.set("Results copied as tab-separated text.")

@@ -1,46 +1,19 @@
 """PM_FWX_01 Maxwell matrix and copper-loss comparisons at 500 kHz, 100 °C.
 
 Run python benchmark_boundary.py [--mesh fine] [--solver horseshoe].
-The application never imports these reference and baseline measurements.
+Studio shares the saved observations. Only this script uses archived model outputs.
 """
 import argparse
 
 import numpy as np
 
 from benchmark_winding_field import TRANSFORMER, load_design, pm
-from planar_magnetics_barrels import partial_inductance
 from planar_magnetics_fixture import closure_resistances
-from planar_magnetics_eddy_boundary import _lead_routes, comparison_region
+from planar_magnetics_references import (
+    DRIVES, F_HZ, JUMPER, JUMPER_MW, LEADS_MW, NAMES, OMEGA, PCB_MW, RINGS,
+    WALL, _impedance, _symmetric, reconstruct,
+)
 
-
-F_HZ = 500e3
-OMEGA = 2*np.pi*F_HZ
-NAMES = ("P1", "S1")
-DRIVES = np.array([[1., 0.], [0., 1.], [1., -2.5]])  # Studio, peak A
-# Inside PCB and external leads rows from three separate winding_loss.txt
-# reports. Individual winding values are rounded independently to 1e-6 mW.
-PCB_MW = np.array([[12.456986, 12.245772],
-                   [0.978015, 2.680749],
-                   [10.110545, 10.682309]])
-LEADS_MW = np.array([[0.503708, 0.284707],
-                     [0.051149, 0.321843],
-                     [0.334347, 2.291578]])
-
-
-def _symmetric(a, b, c):
-    return np.array([[a, b], [b, c]])
-
-
-def _impedance(r_mohm, l_uh):
-    return _symmetric(*r_mohm)*1e-3 + 1j*OMEGA*_symmetric(*l_uh)*1e-6
-
-
-# Maxwell 3D LastAdaptive "Winding R" and "Winding L" from the three
-# maxwell_tests/eddy_comparison setups. Reverse S1 in BOTH matrices and
-# in the balanced drive. Each impedance includes the fixture of that solve.
-RINGS = _impedance((45.496876, 11.367580, 5.912143), (194.051775, 77.619155, 31.047690))
-WALL = _impedance((52.018228, 11.123760, 8.070100), (194.611325, 77.836412, 31.143274))
-JUMPER = _impedance((51.617405, 10.718278, 7.849493), (194.406929, 77.758030, 31.106036))
 
 # Frozen Studio 7.20.0 standard mesh, ideal annuli without the DC
 # replacement/vias, and top-fed horseshoes including PCB barrels.
@@ -60,13 +33,6 @@ OLD_SHEETS = np.array([
 ])
 
 
-def reconstruct(loss_mw):
-    """Recover real quadratic terms only. Peak amps require the factor 2."""
-    p, s = DRIVES.T
-    a, b, c = np.linalg.solve(np.column_stack((p*p, 2*p*s, s*s)), 2*loss_mw)
-    return _symmetric(a, b, c)
-
-
 def predict(report):
     values = []
     for drive in DRIVES:
@@ -75,95 +41,14 @@ def predict(report):
     return np.asarray(values)
 
 
-def _axial_taps(design, sheet_currents):
-    """Axial currents for the board/lead magnetic cross term.
-
-    Superpose each sheet's IN and OUT paths from the board surface to its
-    taps. Equal and opposite link currents cancel above the first occupied
-    tap. Use uniform sharing among the barrels of a pad for this cross
-    term only. The PCB solver retains its independent barrel currents.
-    """
-    d = design.geometry
-    foils, _, meta = pm.assemble_stack3d(d, design.plan, design.stack)
-    foils.sort(key=lambda f: f.layer)
-    if len(sheet_currents) != len(foils):
-        raise ValueError("Expected one current response per occupied sheet.")
-    angle = pm.via_pitch_deg(d) * (1 if meta["chirality"] == "CW" else -1)
-    top = design.stack.total_thickness_mm()
-    segments, paths = [], []
-    for foil, row in zip(foils, sheet_currents):
-        if foil.z_mm == meta["stack_top_z"]:
-            continue
-        z = top - (meta["stack_top_z"] - foil.z_mm)
-        for sign in (-1., 1.):
-            barrels = pm._site_barrels(d, foil.rot_deg + 90 + sign*angle)
-            for x, y, r in barrels:
-                segments.append((x, y, z, top, r))
-                paths.append(sign*row/len(barrels))
-    return segments, np.asarray(paths)
-
-
-def _wall_kernel(leads, taps, bottom, top, depth):
-    """Mutual L from vertical sources to leads, with parallel wall images.
-
-    AEDT 2024 R2 Help, Eddy Current T-Ω Boundaries. The exported region
-    keeps the default Neumann outer faces, B normal = 0. Current normal
-    to either horizontal plane has a same-direction image. Repeat in
-    both planes. Project to paired leads before using the result, since
-    single-wire partial terms do not converge in isolation.
-    """
-    n = len(leads)
-    kernel = partial_inductance(leads+taps)[:n].copy()
-    for k in range(-depth, depth+1):
-        if not k:
-            continue
-        images = []
-        offset = k*(top-bottom)
-        for x, y, lo, hi, r in leads+taps:
-            if k % 2:
-                lo, hi = top+bottom-hi, top+bottom-lo
-            images.append((x, y, lo+offset, hi+offset, r))
-        kernel += partial_inductance(leads+images)[:n, n:]
-    return kernel
-
-
 def lead_impedance(design, sheet_currents, depth=64):
-    """Series estimate for the four straight leads of the boundary export.
+    """Straight-wall incremental Z for this benchmark's winding order and drive."""
+    from planar_magnetics_terminals import boundary_leads
 
-    Isolated round-wire internal impedance plus partial inductances among
-    leads and between leads and axial PCB paths. Compute the incremental
-    magnetic energy at fixed board currents. Omit side walls, coupling to
-    ferrite, contact spreading and redistribution due to lead fields.
-    Open-lead heat is outside this approximation.
-    """
-    from scipy.special import ive
-
-    d, plan, stack = design.geometry, design.plan, design.stack
-    opts = {"t_adh_um": design.adhesive_um}
-    contacts, radius, side, lift, _ = _lead_routes(d, plan, stack, design.core, opts)
-    if side != 1 or lift or any(y != exit_y for _, _, _, y, exit_y in contacts):
-        raise ValueError("Benchmark requires straight vertical leads to the upper wall.")
-    z_top = stack.total_thickness_mm()
-    region = comparison_region(d, plan, stack, core=design.core, **opts)
-    bottom, wall = region[2], region[5]
-    paths = np.zeros((len(contacts), len(NAMES)))
-    segments = []
-    for i, (winding, end, x, y, _) in enumerate(contacts):
-        paths[i, NAMES.index(winding)] = -1. if end == "in" else 1.
-        segments.append((x, y, z_top, wall, radius))
-
-    # Both Bessel functions have the same exponential scaling in ive.
-    q = (1+1j)*radius/pm.skin_depth_mm(F_HZ, 100.)
-    dc = pm._rho_cu(100.)*(wall-z_top)/(np.pi*radius**2)
-    internal = dc*q*ive(0, q)/(2*ive(1, q))
-    # Lead currents are real unit-port transfers. Only the in-phase
-    # component of the sheet response enters the real energy cross term.
-    taps, currents = _axial_taps(design, np.asarray(sheet_currents).real)
-    kernel = _wall_kernel(segments, taps, bottom, wall, depth)
-    n = len(segments)
-    direct = paths.T @ kernel[:, :n] @ paths
-    mutual = paths.T @ kernel[:, n:] @ currents
-    return internal*(paths.T @ paths) + 1j*OMEGA*(direct + mutual + mutual.T)
+    z, _ = boundary_leads(design.geometry, design.plan, design.stack, design.core,
+                          sheet_currents, F_HZ, 100., names=NAMES, depth=depth,
+                          gap_mm=design.gap_mm, t_adh_um=design.adhesive_um)
+    return z
 
 
 def port_z(report):
@@ -225,7 +110,7 @@ def _jumper(design, pcb, winding_mw, solver):
     fixture_mw = .5e3 * DRIVES[-1]**2 * series
     previous_mw = .5e3 * DRIVES[-1]**2 * old_series
     # LastAdaptive Loss Table 1, both windings driven, including the jumper.
-    for i, measured in enumerate((10.874069, 12.668605)):
+    for i, measured in enumerate(JUMPER_MW):
         _row(f"Balanced {NAMES[i]} (mW)", measured,
              winding_mw[i] + fixture_mw[i], OLD_PCB_MW[-1, i] + previous_mw[i])
 

@@ -90,12 +90,20 @@ TOPICS = {
          ("From a turn to a winding", "Series turns add resistance. Parallel layers share current. Temperature changes the copper resistivity. Use the winding resistance in I²R for the DC component."),
          ("Contact approximation", "The DC map uses a common pad contact. The legacy plated-link estimate includes an entry allowance. Coupled foil resolves the individual contact paths for AC analysis.")),
         "acr"),
+    "maxwell": (
+        "Maxwell comparison",
+        "Match the terminals, winding polarity, frequency and copper temperature. Positive current enters IN. Reverse the mutual entries when reversing a port.",
+        (("Four terminal choices", "Device uses the Studio winding ports. Top-fed PCB adds the terminal vias. Jumper includes the pins and arc. Boundary adds the straight leads to the solution wall. These fixtures give different matrices."),
+         ("Saved PM_FWX_01 cases", "Open the PM_FWX_01 sample and use 500 kHz at 100 °C. The loss presets reproduce peak drives as signed RMS currents. Balanced uses +0.707107 A and −1.767767 A. Use AC inputs follows the main fields."),
+         ("Errors", "The signed difference is divided by the magnitude of the Maxwell value. Within 5% includes exactly 5%. Missing or zero references cannot be scored. PCB-only L has no saved reference. Jumper L omits closure flux. Check the winding heat separately from R."),
+         ("Your measurements", "Enter Maxwell values for this terminal setup and drive. Leave unavailable entries blank. Entries stay in this window for the same frequency, temperature and terminals. Reset removes that set. Copy comparison exports the selected tables.")),
+        "matrix"),
     "acr": (
         "Choosing an AC resistance model",
         "Use the same frequency, temperature and terminal conditions when comparing results.",
-        (("2D field and Coupled foil", "2D field is the default for a radial and axial section including gap fringing. Coupled foil solves current redistribution across the shape and thickness together with the contacts. It uses a 3D return field for matching ungapped halves without a bondline and reports the fallback otherwise."),
+        (("2D field and Coupled foil", "2D field solves a radial and axial section including gap fringing. Coupled foil, the default, solves current redistribution across the shape and thickness together with the contacts. It uses a 3D return field for matching ungapped halves without a bondline and reports the fallback otherwise."),
          ("Faster and earlier models", "1D foil network solves parallel sharing and thickness diffusion with a cylindrical field. 1D layers uses equal sharing. Both omit local gap fringing. Horseshoe sheet separates the in-plane calculation from the annular field."),
-         ("What to read", "Choose a sweep option for a frequency trend. Coupled foil solves one frequency at a time. Results lists the device and, when available, the top-fed PCB matrices separately.")),
+         ("What to read", "Choose a sweep for a frequency trend. Coupled foil solves one frequency at a time. Fine mesh increases runtime. Open Maxwell comparison to compare terminals and winding losses.")),
         "drive"),
     "drive": (
         "Signed RMS winding currents",

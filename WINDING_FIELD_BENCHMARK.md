@@ -1,35 +1,52 @@
 # Winding-field benchmark
 
-## PM_FWX_01 at 500 kHz and 100 °C in 7.21.0
+## PM_FWX_01 at 500 kHz and 100 °C through 7.23.0
 
-**The closed rings, reconstructed PCB resistance and boundary-lead R and L pass the 5% entrywise test on both meshes.** Jumper R22 misses on the fine mesh. Some winding losses and short-circuit quantities miss by considerably more. These are comparisons to the saved [Maxwell cases](maxwell_tests/eddy_comparison/README.md) on one design at one operating point. No new Maxwell solve was run.
+**Every matrix entry that passed in 7.21.0 still passes in 7.22.0 and 7.23.0.** All 18 independent entries with matching references pass on the standard mesh. On the fine mesh, 17 of 18 pass. Jumper R22 is 7.439764 mΩ against Maxwell’s 7.849493 mΩ, or **5.22% low**, in all three versions. Individual winding heat and short-circuit quantities have separate checks below.
+
+### Largest absolute error against Maxwell
+
+Each percentage is the largest absolute relative error among entries 11, 12 and 22. A matrix passes when all three entries are within 5% on both meshes. The 7.20 column uses the archived standard-mesh baseline.
+
+| Matrix | 7.20 std | 7.21 std | 7.21 fine | 7.22/7.23 std | 7.22/7.23 fine | 7.22/7.23 both meshes |
+|---|---:|---:|---:|---:|---:|---|
+| Closed rings · R_AC | 17.22% | 0.88% | 0.82% | 0.88% | 0.82% | Pass |
+| Closed rings · L | 14.61% | 0.60% | 0.50% | 0.60% | 0.50% | Pass |
+| Top-fed PCB · R_AC | 11.35% | 3.91% | 3.90% | 3.91% | 3.90% | Pass |
+| Boundary leads included · R_AC | 8.30% | 3.24% | 4.04% | 3.24% | 4.04% | Pass |
+| Boundary leads included · L | 14.29% | 0.88% | 0.78% | 0.88% | 0.78% | Pass |
+| Jumper and pins included · R_AC | 11.28% | 4.40% | 5.22% | 4.40% | 5.22% | **Fail** |
+
+The [7.21.0](https://github.com/tbarcha-yek/Planar-Magnetics-Studio/commit/ee35893f428e7008217cf59e6c51fa23ea76f6e9), [7.22.0](https://github.com/tbarcha-yek/Planar-Magnetics-Studio/commit/7dde7b801ce5c6c8210e12d67f69746fe6dc4549) and 7.23.0 reruns produced identical reports at the displayed precision on each mesh. The 7.22 and 7.23 columns are combined. The comparison uses the saved [Maxwell cases](maxwell_tests/eddy_comparison/README.md) for one design and operating point. No new Maxwell solve or fitted correction was used. PCB-only L has no matching reference. Jumper L includes closure flux in Maxwell only. Neither is counted.
+
+In **AC resistance → Maxwell comparison**, select **Coupled foil** and **Use 500 kHz / 100 °C** for the [sample design](PM_FWX_01_Q3D_layers_sample/PM_FWX_01_settings.json). Select the matching terminals and loss drive. The closed-ring solve is a separate benchmark and cannot serve as the reference for Device terminals. The tab sums available winding heat for the selected drive. The balanced totals below use the rounded Maxwell R matrix, which accounts for differences of a few millionths of a mW.
 
 Run `python benchmark_boundary.py` and `python benchmark_boundary.py --mesh fine`. Add `--solver horseshoe` for the earlier PCB model. The script reports all entries, short-circuit results and regional losses in winding order P1, S1. It reverses Maxwell's S1 reference to match Studio. Both mutual entries change sign together. The app uses RMS currents. For these comparisons the input amplitudes are peak amperes, so the script includes the factor ½ in the loss.
 
 ### Matrix entries
 
-The tables give the independent entries of symmetric matrices. R is in mΩ and L in µH. Errors are relative to Maxwell. The earlier version column uses the 7.20.0 standard-mesh board with the same boundary extension where applicable.
+The matrices are symmetric. R is in mΩ and L in µH. In the following tables the signed error in parentheses applies to 7.21, 7.22 and 7.23 on the corresponding mesh. **Bold errors** exceed 5%. The 7.20.0 board uses the same analytical boundary extension where applicable.
 
-| Copper and terminals | Entry | Maxwell | 7.20 | 7.21 standard | Error | 7.21 fine | Error |
+| Copper and terminals | Entry | Maxwell | 7.20 std | 7.21 std | 7.22/7.23 std (error) | 7.21 fine | 7.22/7.23 fine (error) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Closed rings | R11 | 45.4969 | 50.2581 | 45.2968 | −0.44% | 45.3524 | −0.32% |
-| | R12 | 11.3676 | 13.3255 | 11.2716 | −0.84% | 11.2863 | −0.72% |
-| | R22 | 5.9121 | 6.7097 | 5.8604 | −0.88% | 5.8635 | −0.82% |
-| | L11 | 194.0518 | 222.4028 | 192.8803 | −0.60% | 193.0747 | −0.50% |
-| | L12 | 77.6192 | 88.9596 | 77.1506 | −0.60% | 77.2283 | −0.50% |
-| | L22 | 31.0477 | 35.5839 | 30.8602 | −0.60% | 30.8914 | −0.50% |
-| Top-fed PCB | R11 | 49.4055 | 53.9765 | 50.6523 | +2.52% | 50.2654 | +1.74% |
-| | R12 | 10.7109 | 11.9271 | 11.1298 | +3.91% | 11.0278 | +2.96% |
-| | R22 | 7.3175 | 8.0276 | 7.0965 | −3.02% | 7.0321 | −3.90% |
-| Boundary leads included | R11 | 52.0182 | 54.6884 | 51.3642 | −1.26% | 50.9773 | −2.00% |
-| | R12 | 11.1238 | 11.9271 | 11.1298 | +0.05% | 11.0278 | −0.86% |
-| | R22 | 8.0701 | 8.7396 | 7.8085 | −3.24% | 7.7440 | −4.04% |
-| | L11 | 194.6113 | 222.4229 | 192.8956 | −0.88% | 193.0913 | −0.78% |
-| | L12 | 77.8364 | 88.9600 | 77.1479 | −0.88% | 77.2262 | −0.78% |
-| | L22 | 31.1433 | 35.5924 | 30.8682 | −0.88% | 30.8995 | −0.78% |
-| Jumper and pins included | R11 | 51.6174 | 54.6939 | 51.6105 | −0.01% | 51.2236 | −0.76% |
-| | R12 | 10.7183 | 11.9271 | 11.1298 | +3.84% | 11.0278 | +2.89% |
-| | R22 | 7.8495 | 8.3574 | 7.5042 | −4.40% | 7.4398 | **−5.22%** |
+| Closed rings | R11 | 45.496876 | 50.258149 | 45.296772 | 45.296772 (−0.44%) | 45.352436 | 45.352436 (−0.32%) |
+|  | R12 | 11.367580 | 13.325546 | 11.271620 | 11.271620 (−0.84%) | 11.286265 | 11.286265 (−0.72%) |
+|  | R22 | 5.912143 | 6.709678 | 5.860361 | 5.860361 (−0.88%) | 5.863494 | 5.863494 (−0.82%) |
+|  | L11 | 194.051775 | 222.402836 | 192.880258 | 192.880258 (−0.60%) | 193.074729 | 193.074729 (−0.50%) |
+|  | L12 | 77.619155 | 88.959621 | 77.150551 | 77.150551 (−0.60%) | 77.228342 | 77.228342 (−0.50%) |
+|  | L22 | 31.047690 | 35.583890 | 30.860246 | 30.860246 (−0.60%) | 30.891360 | 30.891360 (−0.50%) |
+| Top-fed PCB | R11 | 49.405516 | 53.976476 | 50.652275 | 50.652275 (+2.52%) | 50.265370 | 50.265370 (+1.74%) |
+|  | R12 | 10.710872 | 11.927058 | 11.129754 | 11.129754 (+3.91%) | 11.027750 | 11.027750 (+2.96%) |
+|  | R22 | 7.317528 | 8.027595 | 7.096542 | 7.096542 (−3.02%) | 7.032060 | 7.032060 (−3.90%) |
+| Boundary leads included | R11 | 52.018228 | 54.688442 | 51.364241 | 51.364241 (−1.26%) | 50.977336 | 50.977336 (−2.00%) |
+|  | R12 | 11.123760 | 11.927058 | 11.129754 | 11.129754 (+0.05%) | 11.027750 | 11.027750 (−0.86%) |
+|  | R22 | 8.070100 | 8.739561 | 7.808508 | 7.808508 (−3.24%) | 7.744026 | 7.744026 (−4.04%) |
+|  | L11 | 194.611325 | 222.422912 | 192.895578 | 192.895578 (−0.88%) | 193.091338 | 193.091338 (−0.78%) |
+|  | L12 | 77.836412 | 88.960026 | 77.147892 | 77.147892 (−0.88%) | 77.226228 | 77.226228 (−0.78%) |
+|  | L22 | 31.143274 | 35.592444 | 30.868161 | 30.868161 (−0.88%) | 30.899478 | 30.899478 (−0.78%) |
+| Jumper and pins included | R11 | 51.617405 | 54.693882 | 51.610541 | 51.610541 (−0.01%) | 51.223636 | 51.223636 (−0.76%) |
+|  | R12 | 10.718278 | 11.927058 | 11.129754 | 11.129754 (+3.84%) | 11.027750 | 11.027750 (+2.89%) |
+|  | R22 | 7.849493 | 8.357363 | 7.504246 | 7.504246 (−4.40%) | 7.439764 | 7.439764 (**−5.22%**) |
 
 **PCB-only L has no matching saved Maxwell reference.** The standard-mesh top-fed PCB gives L11, L12 and L22 of 192.886440, 77.148114 and 30.861714 µH. Maxwell's jumper values are 194.406929, 77.758030 and 31.106036 µH including the closure. Studio adds jumper copper resistance only. The script prints those L differences as diagnostics and excludes them from the pass count.
 
@@ -37,15 +54,19 @@ The three PCB resistance entries come from the three separately adapted **Inside
 
 ### Where the loss goes
 
-| Peak drive in A | PCB copper | Maxwell mW | 7.21 standard mW | Error | 7.21 fine mW | Error |
+PCB copper loss is in mW. The drive pair gives peak currents in P1 and S1. With only S1 driven, the total passes on both meshes even though the loss in each winding falls outside 5%.
+
+| Peak drive in A | PCB copper | Maxwell | 7.21 std | 7.22/7.23 std (error) | 7.21 fine | 7.22/7.23 fine (error) |
 |---|---|---:|---:|---:|---:|---:|
-| (1, 0) | P1 | 12.456986 | 13.441406 | +7.90% | 13.253386 | +6.39% |
-| | S1 | 12.245772 | 11.884732 | −2.95% | 11.879299 | −2.99% |
-| (0, 1) | P1 | 0.978015 | 0.519104 | **−46.92%** | 0.501183 | **−48.76%** |
-| | S1 | 2.680749 | 3.029167 | +13.00% | 3.014847 | +12.46% |
-| (1, −2.5) | P1 | 10.110545 | 9.639336 | −4.66% | 9.594867 | −5.10% |
-| | S1 | 10.682309 | 10.039112 | −6.02% | 9.943631 | −6.91% |
-| | Total | 20.792854 | 19.678448 | **−5.36%** | 19.538498 | **−6.03%** |
+| (1, 0) | P1 | 12.456986 | 13.441406 | 13.441406 (**+7.90%**) | 13.253386 | 13.253386 (**+6.39%**) |
+|  | S1 | 12.245772 | 11.884732 | 11.884732 (−2.95%) | 11.879299 | 11.879299 (−2.99%) |
+|  | Total | 24.702758 | 25.326138 | 25.326138 (+2.52%) | 25.132685 | 25.132685 (+1.74%) |
+| (0, 1) | P1 | 0.978015 | 0.519104 | 0.519104 (**−46.92%**) | 0.501183 | 0.501183 (**−48.76%**) |
+|  | S1 | 2.680749 | 3.029167 | 3.029167 (**+13.00%**) | 3.014847 | 3.014847 (**+12.46%**) |
+|  | Total | 3.658764 | 3.548271 | 3.548271 (−3.02%) | 3.516030 | 3.516030 (−3.90%) |
+| (1, −2.5) | P1 | 10.110545 | 9.639336 | 9.639336 (−4.66%) | 9.594867 | 9.594867 (**−5.10%**) |
+|  | S1 | 10.682309 | 10.039112 | 10.039112 (**−6.02%**) | 9.943631 | 9.943631 (**−6.91%**) |
+|  | Total | 20.792854 | 19.678448 | 19.678448 (**−5.36%**) | 19.538498 | 19.538498 (**−6.03%**) |
 
 For these balanced peak currents, PCB power in mW is **0.5 R11 − 2.5 R12 + 3.125 R22** with resistance in mΩ. The three standard-mesh errors contribute +0.623, −1.047 and −0.691 mW. Their sum is −1.114 mW. The mutual term has the largest effect. With only S1 driven, P1 heat is down from 0.661 mW in 7.20.0 to 0.519 mW. The open-primary estimate has regressed despite a better R22. Total R constrains the sum over all copper and cannot establish how much each winding dissipates.
 
@@ -53,13 +74,18 @@ For these balanced peak currents, PCB power in mW is **0.5 R11 − 2.5 R12 + 3.1
 
 The shorted-secondary case uses the complex input impedance Z11 − Z12 Z21 / Z22. The balanced case applies a fixed opposing 5:2 current ratio. Both emphasize small differences between large terms.
 
-| Quantity | Maxwell | Standard | Error | Fine | Error |
+| Quantity | Maxwell | 7.21 std | 7.22/7.23 std (error) | 7.21 fine | 7.22/7.23 fine (error) |
 |---|---:|---:|---:|---:|---:|
-| Ring Lsc, nH | 4.0625 | 4.0421 | −0.50% | 4.0207 | −1.03% |
-| Boundary Lsc, nH | 74.7125 | 82.1081 | +9.90% | 81.9199 | +9.65% |
-| Boundary Rsc, mΩ | 46.8249 | 44.5064 | −4.95% | 44.2266 | −5.55% |
-| Boundary balanced, mW | 23.4188 | 22.2593 | −4.95% | 22.1194 | −5.55% |
-| Jumper balanced, mW | 23.5427 | 21.4317 | −8.97% | 21.2917 | −9.56% |
+| Ring Lsc, nH | 4.062538 | 4.042072 | 4.042072 (−0.50%) | 4.020704 | 4.020704 (−1.03%) |
+| Ring Rsc, mΩ | 25.609854 | 25.565913 | 25.565913 (−0.17%) | 25.567936 | 25.567936 (−0.16%) |
+| Ring balanced, mW | 12.804935 | 12.782964 | 12.782964 (−0.17%) | 12.783974 | 12.783974 (−0.16%) |
+| Boundary Lsc, nH | 74.712544 | 82.108148 | 82.108148 (**+9.90%**) | 81.919867 | 81.919867 (**+9.65%**) |
+| Boundary Rsc, mΩ | 46.824901 | 44.506417 | 44.506417 (−4.95%) | 44.226637 | 44.226637 (**−5.55%**) |
+| Boundary balanced, mW | 23.418776 | 22.259326 | 22.259326 (−4.95%) | 22.119375 | 22.119375 (**−5.55%**) |
+| Jumper Rsc, mΩ | 47.081304 | 42.860256 | 42.860256 (**−8.97%**) | 42.580403 | 42.580403 (**−9.56%**) |
+| Jumper balanced, mW | 23.542673 | 21.431654 | 21.431654 (**−8.97%**) | 21.291703 | 21.291703 (**−9.56%**) |
+| Jumper balanced P1, mW | 10.874069 | 10.118469 | 10.118469 (**−6.95%**) | 10.074000 | 10.074000 (**−7.36%**) |
+| Jumper balanced S1, mW | 12.668605 | 11.313185 | 11.313185 (**−10.70%**) | 11.217704 | 11.217704 (**−11.45%**) |
 
 The boundary benchmark adds isolated round-lead impedance, axial mutual inductance and images in the top and bottom planes with fixed board currents. Side boundaries, ferrite coupling to the leads and redistribution caused by those leads are omitted. The jumper calculation includes pin skin effect and current crowding across a curved rectangular arc. It omits the bend, pin spreading, proximity to the board and the closure's magnetic contribution to terminal L. These omissions are plausible sources of residual error. The saved data do not isolate them. A matched pad-port impedance and regional heat export from the same discretization would separate fixture error from board error.
 

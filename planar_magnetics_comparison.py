@@ -1,0 +1,114 @@
+"""Compare a solved winding network with matching Maxwell data, without solving again."""
+from dataclasses import dataclass
+import math
+from typing import Optional
+
+import numpy as np
+
+from planar_magnetics_toolkit import matrix_copper_loss
+
+
+@dataclass(frozen=True)
+class Cell:
+    """Values in mΩ, µH or mW. Error is in percent. None means unavailable."""
+    studio: Optional[float]
+    maxwell: Optional[float]
+    error: Optional[float]
+    passed: Optional[bool]
+
+
+def _cell(studio, maxwell, comparable=True):
+    if studio is not None:
+        studio = float(studio)
+    if maxwell is not None:
+        maxwell = float(maxwell)
+    if any(v is not None and not math.isfinite(v) for v in (studio, maxwell)):
+        raise ValueError("Comparison values must be finite.")
+    if not comparable or studio is None or maxwell is None or maxwell == 0:
+        return Cell(studio, maxwell, None, None)
+    # Use the reference magnitude so a higher signed mutual term reads positive.
+    error = (studio - maxwell) / abs(maxwell) * 100
+    if not math.isfinite(error):
+        raise ValueError("The comparison error is outside the numerical range.")
+    at_limit = math.isclose(abs(error), 5., rel_tol=0., abs_tol=1e-12)
+    return Cell(studio, maxwell, error, abs(error) <= 5 or at_limit)
+
+
+def _currents(values):
+    amps = np.asarray(values)
+    if amps.ndim != 1 or not amps.size or amps.dtype.kind not in "fiu" or not np.isfinite(amps).all():
+        raise ValueError("Use finite, signed RMS currents in winding order.")
+    return tuple(float(i) for i in amps)
+
+
+def matching_heat(reference, currents):
+    """Only compare measured region losses at the same signed RMS drive.
+
+    Allow the six-decimal inputs shown in Studio. A different current ratio
+    can move heat between windings, including into an open winding.
+    """
+    amps = _currents(currents)
+    for measured, heat in (reference or {}).get("drives", ()):
+        measured = _currents(measured)
+        if len(measured) != len(amps) or len(heat) != len(amps):
+            raise ValueError("Each Maxwell drive needs one current and loss per winding.")
+        if all(abs(i - j) <= 5.1e-7 for i, j in zip(amps, measured)):
+            if any(p is not None and (not math.isfinite(p) or p < 0) for p in heat):
+                raise ValueError("Winding losses must be nonnegative and finite.")
+            return tuple(heat)
+    return None
+
+
+def _matrix(n, studio, maxwell, scale, comparable=True):
+    for matrix in (studio, maxwell):
+        if matrix is not None and np.shape(matrix) != (n, n):
+            raise ValueError(f"Expected a {n} by {n} winding matrix.")
+    return [[_cell(None if studio is None else studio[i][j] * scale,
+                   None if maxwell is None else maxwell[i][j], comparable)
+             for j in range(n)] for i in range(n)]
+
+
+def _maxwell_total(heat, resistance, amps):
+    # The loss integral and the winding matrix may be from separate meshes.
+    # Prefer all measured losses, never a mixture of calculated and measured.
+    if all(value is not None for value in heat):
+        return sum(heat), "Sum of winding losses"
+    if all(c.maxwell is not None for row in resistance for c in row):
+        # A² × mΩ = mW. R gives the total only, never the regional split.
+        r = np.array([[c.maxwell for c in row] for row in resistance])
+        total = float(amps @ r @ amps)
+        if total >= 0:
+            return total, "From Maxwell R"
+    return None, ""
+
+
+def compare(report, mode, currents, reference=None):
+    """Compare one terminal report in its original winding order at signed RMS A.
+
+    The caller selects reference data for this geometry, frequency, temperature
+    and terminal choice. Blank measurements and zero references never score.
+    """
+    if mode not in ("device", "pcb", "jumper", "boundary"):
+        raise ValueError("Unknown winding terminal option.")
+    if "unavailable" in report:
+        raise ValueError(report["unavailable"])
+    names = report["names"]
+    n = len(names)
+    amps = _currents(currents)
+    if len(amps) != n:
+        raise ValueError("Enter one RMS current per winding.")
+    reference = reference or {}
+    resistance = _matrix(n, report["R_ohm"], reference.get("R_mohm"), 1e3)
+    # Jumper L uses PCB flux alone. A Maxwell closure includes its own field.
+    inductance = _matrix(n, report.get("L_field_H"), reference.get("L_uH"), 1e6,
+                         comparable=mode != "jumper")
+    heat = matching_heat(reference, amps) or (None,) * n
+    total, source = _maxwell_total(heat, resistance, amps)
+    power = matrix_copper_loss(report, dict(zip(names, amps)))
+    loss = [_cell(power["windings"][name]["P_W"] * 1e3, value)
+            for name, value in zip(names, heat)]
+    # Fixture heat is already included in each winding's region matrix.
+    fixture_r = report.get("fixture_R_ohm", {})
+    return {"R": resistance, "L": inductance, "loss": loss,
+            "total": _cell(power["P_W"] * 1e3, total), "total_source": source,
+            "fixture_mw": [i*i*fixture_r.get(name, 0.)*1e3 for name, i in zip(names, amps)]}

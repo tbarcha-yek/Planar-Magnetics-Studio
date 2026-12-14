@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Planar Magnetics Studio 7.22.0 | jumper-free pad-port comparison
+# Planar Magnetics Studio 7.23.0 | jumper-free pad-port comparison
 # AEDT Tools > Run Script. Requires Maxwell 3D and HFSS 3D Layout, 2025 R2 or newer.
 # The AC Magnetic A-Phi layout feature is beta in 2025 R2.
 # Each run creates a new project and output folder. Copper is the only dissipative material.

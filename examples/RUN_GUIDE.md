@@ -44,7 +44,7 @@ The **Layer-by-layer via check** opens with an amber badge on all three. A via l
 
 ## AC resistance and the winding matrix
 
-Open **Design review → AC resistance** with the default **Winding-loss model** set to **2D field**. The three examples open at 350 kHz and 25 °C. Blank current fields use 1 A RMS into P1 and a secondary current that balances the primary ampere-turns. The single-winding inductor uses 1 A RMS as its reference. This flyback reference is a sinusoidal matrix test. The switching-waveform demonstration is in **Operating point**.
+Open **Design review → AC resistance**. To reproduce this table, change **Winding-loss model** from **Coupled foil** to **2D field**, leave the mesh on **Standard** and select **Recompute**. The three examples open at 350 kHz and 25 °C. Blank current fields use 1 A RMS into P1 and a secondary current that balances the primary ampere-turns. The single-winding inductor uses 1 A RMS as its reference. This flyback reference is a sinusoidal matrix test. The switching-waveform demonstration is in **Operating point**.
 
 | Quantity | Forward | Flyback | Inductor |
 |---|---:|---:|---:|

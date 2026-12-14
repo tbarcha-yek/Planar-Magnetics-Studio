@@ -1012,7 +1012,7 @@ class WindowTests(unittest.TestCase):
     def setUp(self):
         self.win = self.app.show_acr()
         self.addCleanup(self.win.destroy)
-        self.assertEqual(self.win.entries["solver"].get(), "2D field")
+        self.assertEqual(self.win.entries["solver"].get(), "Coupled foil")
         self.win.entries["solver"].set("1D layers")
         self.app.update()                                         # the first solve runs when idle
         self.assertIsNotNone(self.win._shown, self.win.status.get())
@@ -1042,7 +1042,7 @@ class WindowTests(unittest.TestCase):
 
     def test_fields_views_and_tiles(self):
         win = self.win
-        self.assertEqual([(key, caption, default) for key, caption, default, _ in win.fields if key not in ("solver", "ports")],
+        self.assertEqual([(key, caption, default) for key, caption, default, _ in win.fields if key not in ("solver", "ports", "mesh")],
                          [("f", "Frequency (kHz)", "350"), ("t", "Copper temp (°C)", "25"),
                           ("I P1", "P1 current (A)", None), ("I S1", "S1 current (A)", None)])
         self.assertEqual(win.views, (("losses", "Winding losses"), ("matrix", "R matrix"),
