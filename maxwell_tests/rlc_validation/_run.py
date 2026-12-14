@@ -21,7 +21,7 @@ def run(desktop, action, **kwargs):
     def note(message):
         with io.open(logfile, "a", encoding="utf-8") as f:
             f.write(u"%s\n" % message)
-        if action == "preflight":
+        if action == "preflight" or message.startswith("READY."):
             desktop.AddMessage("", "", 0, message)
         elif message.startswith(("CHECK", "INCOMPLETE")):
             desktop.AddMessage("", "", 1, message)
@@ -47,8 +47,6 @@ def run(desktop, action, **kwargs):
                 m["export"](desktop, directory, note)
             else:
                 m["build"](desktop, directory, action, note, **kwargs)
-                desktop.AddMessage("", "", 0, "Built only. Check displacement flags, Analyze All, "
-                                   "save and run 02_export_Maxwell.py. "+directory)
     except Exception:
         note(traceback.format_exc())
         desktop.AddMessage("", "", 2, "Incomplete "+action+". See "+logfile)

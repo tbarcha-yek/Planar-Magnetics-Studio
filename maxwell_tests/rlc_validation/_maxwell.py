@@ -217,8 +217,13 @@ def _excite(design, label, newer, note):
                         "Displacement Current:=", metal or (name == "PCB" and on)])
         b.SetEddyEffect(["NAME:Eddy Effect Setting",vec])
         return
-    # On an internal sheet the source is the potential jump between its two sides.
-    model = "Double Potentials" if newer else 1
+    # OFF needs a potential datum on the driven path. Reference the return
+    # side of the existing internal cut. With displacement ON, preserve the
+    # floating differential source used by Studio's charge-neutral RLC model.
+    model_name = "Double Potentials" if on else "Double Potentials with Ground"
+    model = model_name if newer else (1 if on else 2)
+    note("%s requested pri on ISECT_P1, 1 A peak, 0 deg, %s (API %s). S1 open." %
+         (label, model_name, model))
     def current(assignment):
         b.AssignCurrent(["NAME:pri"] + assignment + ["Current:=", "1A",
                          "Phase:=", "0deg", "CurrentExcitationModel:=", model,
@@ -260,6 +265,43 @@ def _setup(d, formulation, mode, sweep):
     d.GetModule("AnalysisSetup").InsertSetup(formulation, args)
 
 
+def _validate_setups(desktop, project, labels, note):
+    """Validate each saved design even if a sibling fails native path checks."""
+    passed = []
+    for label in labels:
+        d = project.SetActiveDesign(label)
+        try:
+            check_design(d, label)
+            _status(d.GetModule("BoundarySetup"), label, note)
+            if int(d.ValidateDesign()) != 1:
+                raise RuntimeError("See Message Manager for the native validation error.")
+        except Exception as exc:
+            note("INCOMPLETE "+label+" failed validation. "+str(exc))
+            try:
+                for message in desktop.GetMessages(project.GetName(), label, 2) or []:
+                    note(u"%s AEDT error %s" % (label, message))
+            except Exception as log_error:
+                note("Could not copy Message Manager errors. "+str(log_error))
+            if "_TW_" not in label:
+                expected = ("displacement OFF and pri = Double Potentials with Ground"
+                            if label.endswith("OFF") else "displacement ON and pri = Double Potentials")
+                note("CHECK "+label+" for "+expected+". For a path error, highlight the reported "
+                     "path under Excitations > Conduction Paths > Show Conduction Paths. Keep S1 open.")
+            continue
+        passed.append(label)
+        note(label+" passed design validation.")
+    if not passed:
+        raise RuntimeError("No setup passed validation. See Message Manager. No solve was started.")
+    project.SetActiveDesign(passed[0])
+    project.Save()
+    if len(passed) < len(labels):
+        note("INCOMPLETE pair. Only "+passed[0]+" passed. Verify its settings and analyze only its "
+             "Setup1. Save and run 02_export_Maxwell.py for partial results.")
+    else:
+        note("READY. Validation passed for "+", ".join(passed)+". Verify displacement and sources, "
+             "analyze Setup1 in each listed design, save and run 02_export_Maxwell.py.")
+
+
 def build(desktop, directory, mode, note, sweep=None, radius=80.):
     """Only build. User can inspect displacement flags before either solve."""
     if float(radius) < 40:
@@ -276,7 +318,9 @@ def build(desktop, directory, mode, note, sweep=None, radius=80.):
     project = _new_project(desktop, NAMES[mode], base, formulation, note)
     path = os.path.join(directory, "PM_FWX_01_" + mode + "_" + uuid.uuid4().hex[:8] + ".aedt")
     note("New project " + path)
-    for i, label in enumerate(NAMES[mode]):
+    # Populate the floating case first. Keep the export order OFF, ON.
+    labels = NAMES[mode][::-1] if mode in ("pair", "fine") else NAMES[mode]
+    for i, label in enumerate(labels):
         d = project.SetActiveDesign(label)
         if ap and not _is_aphi(d):
             raise ValueError("The A-Phi solver was not preserved for " + label)
@@ -294,15 +338,9 @@ def build(desktop, directory, mode, note, sweep=None, radius=80.):
         note(u"Creating Setup1 using %s." % setup_type)
         _setup(d, setup_type, mode, sweep)
         project.Save()
-        check_design(d, label)
-        _status(d.GetModule("BoundarySetup"), label, note)
-        if int(d.ValidateDesign()) != 1:
-            raise RuntimeError("Validation failed in "+label+". See Message Manager. No solve was started.")
         note(label + " built. Half width %.1f mm. Verify displacement %s before solving." %
              (radius, "OFF" if label.endswith("OFF") else "ON"))
-    project.SetActiveDesign(NAMES[mode][0])
-    project.Save()
-    note("Inspect settings, then Analyze All, save, and run 02_export_Maxwell.py.")
+    _validate_setups(desktop, project, labels, note)
 
 
 def series(report, expr, kind="Fields", ctx=None, solution=SOLN):
@@ -661,6 +699,10 @@ def export(desktop,directory,note):
                 d = p.SetActiveDesign(label)
                 if str(d.GetName()).split(";")[-1] != label:
                     raise ValueError("Missing "+label)
+                # A partial build leaves both designs available for inspection.
+                # Do not run field integrations on the failed sibling.
+                if len(labels) == 2 and int(d.ValidateDesign()) != 1:
+                    raise ValueError("Validation failed. Skipping field extraction for this case.")
                 results.append((label,_extract(d,label,directory,note)))
             except Exception as exc:
                 note("INCOMPLETE "+label+". "+str(exc))

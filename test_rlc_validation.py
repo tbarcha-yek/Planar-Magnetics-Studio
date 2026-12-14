@@ -69,7 +69,79 @@ class OpenSecondarySetupTests(unittest.TestCase):
             self.assertEqual(module.SetEddyEffect.call_args.args[0][1][-1], on)
             self.assertEqual(module.InsertSetup.call_args.args[0], AP)
             self.assertEqual(module.AssignCurrent.call_count, 1)
+            args = module.AssignCurrent.call_args.args[0]
+            self.assertEqual(args[:3], ["NAME:pri", "Objects:=", ["ISECT_P1"]])
+            self.assertEqual(args[args.index("Current:=")+1], "1A")
+            self.assertEqual(args[args.index("CurrentExcitationModel:=")+1], 1 if on else 2)
+            module.AssignVoltage.assert_not_called()
+            module.AssignVoltageAPhi.assert_not_called()
+            module.AssignWindingGroup.assert_not_called()
             d.Analyze.assert_not_called()
+        self.assertTrue(any(s.startswith("READY.") for s in self.log))
+
+    def test_aphi_models_on_face_assignment_and_later_releases(self):
+        for label in M["NAMES"]["fine"] + M["NAMES"]["sweep"]:
+            for strings in (False, True):
+                d = blank(label)
+                b = d.GetModule.return_value
+                b.AssignCurrent.side_effect = [ValueError("Use face ID"), None]
+                d.SetActiveEditor.return_value.GetFaceIDs.return_value = ["61"]
+                M["_excite"](d, label, strings, self.log.append)
+                is_off = label.endswith("OFF")
+                expected = ("Double Potentials with Ground" if is_off else "Double Potentials")
+                args = b.AssignCurrent.call_args.args[0]
+                self.assertEqual(args[:3], ["NAME:pri", "Faces:=", [61]])
+                self.assertEqual(args[args.index("CurrentExcitationModel:=")+1],
+                                 expected if strings else (2 if is_off else 1))
+                self.assertEqual(b.SetEddyEffect.call_args.args[0][1][-1], not is_off)
+
+    def test_bad_off_path_does_not_block_on_or_advertise_a_complete_pair(self):
+        def paste_with_path_error():
+            self.paste()
+            if len(self.pasted) == 1:
+                self.pasted[0].ValidateDesign.return_value = 0
+
+        self.dst.Paste.side_effect = paste_with_path_error
+        self.desktop.GetMessages.return_value = ["Verify conduction path 'Path2'"]
+        with patch.dict(M["build"].__globals__, check_design=MagicMock(), _status=MagicMock()):
+            M["build"](self.desktop, self.folder, "pair", self.log.append)
+        for design in self.pasted:
+            design.ValidateDesign.assert_called_once()
+            design.GetModule.return_value.InsertSetup.assert_called_once()
+            design.Analyze.assert_not_called()
+        self.assertEqual(self.dst.SetActiveDesign.call_args.args, ("PM_AP_ON",))
+        self.assertTrue(any("Path2" in msg for msg in self.log))
+        self.assertTrue(any("Only PM_AP_ON passed" in msg for msg in self.log))
+        self.assertFalse(any("Analyze All" in msg or msg.startswith("READY.") for msg in self.log))
+
+    def test_exception_in_on_still_validates_off_and_rejects_two_failures(self):
+        labels = M["NAMES"]["fine"][::-1]
+        on, off = (blank(label) for label in labels)
+        self.designs.update(zip(labels, (on, off)))
+        on.ValidateDesign.side_effect = RuntimeError("Invalid path")
+        with patch.dict(M["_validate_setups"].__globals__, check_design=MagicMock(), _status=MagicMock()):
+            M["_validate_setups"](self.desktop, self.dst, labels, self.log.append)
+            self.assertTrue(any("Only PM_FINE_OFF passed" in msg for msg in self.log))
+            off.ValidateDesign.return_value = 0
+            with self.assertRaisesRegex(RuntimeError, "No setup passed"):
+                M["_validate_setups"](self.desktop, self.dst, labels, self.log.append)
+        self.assertEqual(off.ValidateDesign.call_count, 2)
+        self.assertFalse(any(msg.startswith("READY.") for msg in self.log))
+
+    def test_partial_export_omits_pair_difference(self):
+        labels = M["NAMES"]["pair"]
+        self.designs.update({label: blank(label) for label in labels})
+        self.src.SetActiveDesign.side_effect = self.designs.__getitem__
+        self.src.GetActiveDesign.return_value = self.designs["PM_AP_ON"]
+        self.designs["PM_AP_OFF"].ValidateDesign.return_value = 0
+        reader = MagicMock(return_value={"Cu_board_mW": 31.0})
+        with patch.dict(M["export"].__globals__, _extract=reader):
+            M["export"](self.desktop, self.folder, self.log.append)
+        reader.assert_called_once_with(self.designs["PM_AP_ON"], "PM_AP_ON", self.folder, self.log.append)
+        data = (Path(self.folder) / "comparison.csv").read_text()
+        self.assertIn("PM_AP_ON,Top_ON,Cu_board_mW", data)
+        self.assertNotIn("ON_minus_OFF", data)
+        self.assertTrue(any(msg.startswith("INCOMPLETE PM_AP_OFF") for msg in self.log))
 
     def test_preflight_without_geometry_or_project_creation(self):
         driver = runpy.run_path(str(KIT / "_run.py"))["run"]

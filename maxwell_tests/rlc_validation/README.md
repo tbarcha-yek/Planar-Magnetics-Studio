@@ -4,14 +4,25 @@
 
 ## First experiment · 500 kHz
 
-1. Extract the entire ZIP into a fresh writable local folder. For example, use `C:\PMtest`. If you previously saw `EddyCurrentAPhiFormulation is NOT a valid solution type`, replace the entire script folder so the updated helpers load.
-2. Activate a **blank Maxwell 3D design**. You can reuse the empty `PM_AP_OFF` left by the failed build. Open **Maxwell 3D → Solution Type**, select **Eddy Current**, check **A-Phi Formulation** under Eddy Current and click **OK**. Leave the design empty, without geometry, sources or analysis setups. The transient A-Phi solver is a different formulation.
+1. Extract the entire ZIP into a fresh writable local folder such as `C:\PMtest`. The source settings are in `_maxwell.py`, so replace the helpers along with the numbered scripts.
+2. Activate the **original blank Maxwell 3D design**. If needed, open **Maxwell 3D → Solution Type**, select **Eddy Current**, check **A-Phi Formulation** under Eddy Current and click **OK**. Leave the template empty, without geometry, sources or analysis setups. If a previous build failed during validation, leave that populated project alone.
 3. Run **00_check_Maxwell.py**. It reports the installed version and the solver returned by the active design without creating a project or starting a solve. Look for **READY** in Message Manager. If it is missing, send the lines in `runs/preflight_…/run_log.txt` and a screenshot of Solution Type.
 4. Leave the blank design active and run **01_build_Maxwell_pair.py**. It copies the blank design into a separate project under `runs/pair_…` and checks both copies before building geometry. This route avoids the rejected `SetSolutionType` command. Your template is left intact. The script creates and validates the setups without launching any solves.
-5. In **each design**, right-click **Excitations → Set Eddy Effects**. Confirm the global **Displacement Current** checkbox is **cleared for PM_AP_OFF** and **checked for PM_AP_ON**. Set it manually if needed. The 2024 R2 beta can lack a reliable per-object readback for the global setting. If you see a table of separate objects, stop and check the solution type. Verify that **pri** uses **Double Potentials**, 1 A peak at 0°, on the P1 bridge. S1 has no source, jumper, lead, ground, load or port.
-6. Save the new project and **Analyze All**, or analyze **Setup1** in each of its two designs. Check adaptive convergence and save again. Retain the matching `.aedtresults` folder.
+5. Check **Excitations → Set Eddy Effects** and double-click **pri** in each design. Use the table below. The 2024 R2 beta can lack a reliable per-object readback for the global switch. If needed, correct it manually and repeat validation. If you see a table of separate objects, check the solution type.
+6. Save the new project. Analyze **Setup1** in each design that passed validation and has the expected settings. Check adaptive convergence and save again. Retain the matching `.aedtresults` folder.
 7. With either solved design active, run **02_export_Maxwell.py**. It reads both saved solutions. Leave the design in Global coordinates and millimetres. The script creates temporary non-model integration boxes and calculator expressions and removes them afterward. It never starts a solve.
 8. Send the new **runs/export_….zip** named in Message Manager. It contains the comparison, raw fields, current samples, convergence exports when supported and the log. If a convergence file is missing, include the Setup1 convergence screenshot. No project or field database is needed initially.
+
+### Source settings and conduction path errors
+
+| Design | Global displacement current | P1 current model on ISECT_P1 | 2024 R2 model ID |
+|---|---|---|---|
+| PM_AP_OFF | Off | Double Potentials with Ground | 2 |
+| PM_AP_ON | On | Double Potentials | 1 |
+
+Both designs drive the same internal P1 bridge at **1 A peak, 0°**. With displacement off, one side of the source supplies a 0 V reference on the driven conduction path. With displacement on, both potentials float so the source matches Studio's differential drive. **Leave S1 open in both designs.** Do not add a ground, terminal, jumper or load to S1. The finer pair follows the same convention.
+
+If Maxwell reports **Verify conduction path** again, select **Maxwell → Excitations → Conduction Paths → Show Conduction Paths** and click the reported path. Its number alone does not identify a winding. Send a screenshot of the highlighted geometry, the **pri** dialog and the new `runs/pair_…/run_log.txt`. Both designs are saved before validation. If only one passes, solve just its **Setup1** and run **02**. A partial export can report an individual case. The paired copper difference requires both results.
 
 **Only if A-Phi is unavailable in the 2024 R2 selector**, enable **Maxwell Eddy Current A-Phi Solution** under **Tools → Options → General Options → Desktop Configuration → Beta Options** and restart AEDT. If you can already select it, skip this step.
 
@@ -54,6 +65,7 @@ Studio predicts a first open-S1 impedance peak near **1.544 MHz**. Compare the s
 
 ## Ansys references
 
+- [2024 R2 current model IDs, AssignCurrent on page 1186](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/PDFs/MaxwellScriptingGuide.pdf#page=1186), [Eddy Current A-Phi internal sources](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v251/en/Subsystems/Maxwell/Content/Maxwell/EddyCurrent_APhi_AssigningCurrentExcitation.htm) and [showing conduction paths](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/Maxwell/Content/ShowingandVerifyingConductionPaths.htm)
 - [2024 R2 frequency-domain A-Phi solver and beta options](https://ansyshelp.ansys.com/public/views/secured/electronics/v242/en/subsystems/maxwell/content/FrequencyDomain%28EddyCurrent%29APhiSolver.htm)
 - [Displacement current switching](https://ansyshelp.ansys.com/public/views/secured/electronics/v242/en/subsystems/maxwell/content/SettingEddyEffectsandDisplacementCurrent.htm) and [2024 R2 A-Phi permittivity limitation](https://ansyshelp.ansys.com/public/views/secured/electronics/v242/en/subsystems/maxwell/content/3DEddyCurrent_APhi_ParameterExtraction.htm)
 - [Maxwell scripting guide for 2024 R2](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/PDFs/MaxwellScriptingGuide.pdf) and [global displacement scripting form in the later guide](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v252/en/Subsystems/Maxwell/Subsystems/Maxwell%20Scripting/Content/SetEddyEffect.htm)

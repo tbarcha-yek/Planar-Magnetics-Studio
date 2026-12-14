@@ -4,7 +4,7 @@
 
 [Download the PM_FWX_01 test package](rlc_validation/PM_FWX_01_AEDT_RLC_Validation.zip) and extract it to a writable folder. Follow the [500 kHz comparison guide](rlc_validation/README.md). **Maxwell 3D is sufficient for scripts 01–05.** Scripts 11–13 provide an optional HFSS cross-check.
 
-In AEDT 2024 R2, select Eddy Current with A-Phi in a blank Maxwell 3D design. Run `00_check_Maxwell.py`. When Message Manager shows **READY**, run `01_build_Maxwell_pair.py`, verify the displacement settings, solve both designs and save. Run `02_export_Maxwell.py` to collect the winding losses, secondary current samples and comparison tables in a results ZIP.
+In AEDT 2024 R2, select Eddy Current with A-Phi in a blank Maxwell 3D design. Run `00_check_Maxwell.py`. When Message Manager shows **READY**, run `01_build_Maxwell_pair.py`. Check P1 for **Double Potentials with Ground** when displacement is OFF and **Double Potentials** when ON. Keep S1 open. Analyze **Setup1** in each validated design and save. Run `02_export_Maxwell.py` to collect winding losses, secondary current samples and comparison tables in a results ZIP.
 
 ## Other Maxwell comparisons
 
