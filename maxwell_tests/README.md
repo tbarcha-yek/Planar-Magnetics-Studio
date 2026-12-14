@@ -1,5 +1,13 @@
 # Maxwell transformer tests
 
+## Open-secondary RLC validation
+
+[Download the PM_FWX_01 test package](rlc_validation/PM_FWX_01_AEDT_RLC_Validation.zip) and extract it to a writable folder. Follow the [500 kHz comparison guide](rlc_validation/README.md). **Maxwell 3D is sufficient for scripts 01–05.** Scripts 11–13 provide an optional HFSS cross-check.
+
+Run `01_build_Maxwell_pair.py`, verify the displacement settings, solve both designs and save. Run `02_export_Maxwell.py` to collect the winding losses, secondary current samples and comparison tables in a results ZIP.
+
+## Other Maxwell comparisons
+
 For the three conventional Eddy Current comparison builds in AEDT 2024 R2, use the [PM_FWX_01 Eddy Current comparison](eddy_comparison/README.md). Each script builds one fixture at 500 kHz and 100 °C.
 
 The PM_FWX_01 tests use the included five-turn primary and two-turn secondary with three parallel foils per secondary turn. The standalone scripts below measure at the PCB pads. The original fixture scripts reproduce the reference measurement with copper jumpers. [Original fixture scripts (ZIP)](PM_FWX_01_Maxwell_Short_Test.zip)

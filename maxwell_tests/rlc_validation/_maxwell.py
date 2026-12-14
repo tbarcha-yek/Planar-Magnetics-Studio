@@ -1,0 +1,560 @@
+# -*- coding: utf-8 -*-
+"""PM_FWX_01 paired open-secondary tests. Native AEDT IronPython 2.7."""
+from __future__ import print_function
+import io
+import math
+import os
+import re
+import runpy
+import uuid
+from contextlib import contextmanager
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GEOM = runpy.run_path(os.path.join(HERE, "_geometry.py"))
+CUTS = runpy.run_path(os.path.join(HERE, "_cuts.py"))
+SOLN = "Setup1 : LastAdaptive"
+NAMES = {"pair": ("PM_AP_OFF", "PM_AP_ON"), "fine": ("PM_FINE_OFF", "PM_FINE_ON"),
+         "diagnostic": ("PM_TW_OFF", "PM_TW_PCB"), "sweep": ("PM_AP_SWEEP",)}
+EPS = 8.8541878128e-12
+SIGMA = 44130128.1
+WANTED = ("P1", "S1", "PCB", "CORE_BOT", "CORE_TOP", "Region")
+
+
+def _bool(v):
+    if str(v).lower() in ("true", "1", "-1"):
+        return True
+    if str(v).lower() in ("false", "0"):
+        return False
+    raise ValueError("No Boolean readback from Maxwell")
+
+
+def check_design(d, label):
+    actual = str(d.GetSolutionType()).lower().replace("-", "").replace(" ", "")
+    if d.GetDesignType() != "Maxwell 3D" or not actual.startswith(("eddycurrent","acmagnetic")):
+        raise ValueError("Expected a Maxwell 3D AC design.")
+    if ("aphi" in actual) != ("_TW_" not in label):
+        raise ValueError("Wrong formulation for " + label + " (" + actual + "). Check Beta Options.")
+    ed = d.SetActiveEditor("3D Modeler")
+    if str(ed.GetModelUnits()).lower() != "mm" or ed.GetActiveCoordinateSystem() != "Global":
+        raise ValueError("Restore Global coordinates and mm before extraction.")
+    if set(ed.GetObjectsInGroup("Solids")) != set(WANTED):
+        raise ValueError("Unexpected solids. Use the original PM open-S1 model.")
+    if set(ed.GetObjectsInGroup("Sheets")) != set(["ISECT_P1"]):
+        raise ValueError("Expected only the primary source sheet.")
+    exc = list(d.GetModule("BoundarySetup").GetExcitations())
+    if "pri" not in exc[::2] or set(exc[::2]) - set(["pri", "priT"]):
+        raise ValueError("Expected one P1 source and no S1 excitation. Found " + str(exc))
+    return ed
+
+
+def _status(boundary, label, note):
+    """The legacy APhi API may not expose the domain flag through per-object getters."""
+    want = not label.endswith("OFF")
+    tw = "_TW_" in label
+    state = {}
+    for body in WANTED:
+        try:
+            state[body] = _bool(boundary.GetDisplacementCurrent(body))
+        except Exception as exc:
+            note("Cannot read " + body + " displacement setting. " + str(exc))
+            state[body] = None
+    note(label + " displacement readback " + str(sorted(state.items())))
+    if tw:
+        for body in ("P1", "S1"):
+            if not _bool(boundary.GetEddyEffect(body)):
+                raise ValueError("Eddy effect is required on " + body)
+        for body in WANTED:
+            expected = body in ("P1", "S1") or (body == "PCB" and want)
+            if state[body] != expected:
+                raise ValueError("Unexpected displacement setting for " + body + ". Check Set Eddy Effects.")
+    elif any(state[k] != want for k in WANTED):
+        note("CHECK MANUALLY. Global APhi displacement should be " + str(want) +
+             ". The per-object getters did not confirm the switch.")
+        return False
+    return True
+
+
+def _region(editor, radius):
+    # Identical finite, nonradiating domain for the two tests. No external leads.
+    args = ["NAME:RegionParameters"]
+    for axis, center in (("X", 0.), ("Y", 0.), ("Z", 1.02)):
+        for sign in ("+", "-"):
+            key = sign + axis + "Padding"
+            x = center + (radius if sign == "+" else -radius)
+            args += [key+"Type:=", "Absolute Position", key+":=", "%.6fmm" % x]
+    editor.CreateRegion(args, ["NAME:Attributes", "Name:=", "Region", "Flags:=", "Wireframe#",
+        "Color:=", "(200 200 200)", "Transparency:=", 1, "PartCoordinateSystem:=", "Global",
+        "MaterialValue:=", '"vacuum"', "SolveInside:=", True])
+
+
+def _excite(design, label, newer, note):
+    b = design.GetModule("BoundarySetup")
+    on = not label.endswith("OFF")
+    if "_TW_" in label:
+        b.AssignWindingGroup(["NAME:pri", "Type:=", "Current", "IsSolid:=", True,
+            "Current:=", "1A", "Phase:=", "0deg", "Resistance:=", "0ohm", "Inductance:=", "0nH",
+            "Voltage:=", "0V", "ParallelBranchesNum:=", "1"])
+        b.AssignCoilTerminal(["NAME:priT","Objects:=",["ISECT_P1"],"Conductor number:=","1",
+                              "Point out of terminal:=",False])
+        b.AddWindingTerminals("pri", ["priT"])
+        vec = ["NAME:EddyEffectVector"]
+        for name in WANTED:
+            metal = name in ("P1","S1")
+            vec.append(["NAME:Data", "Object Name:=", name, "Eddy Effect:=", metal,
+                        "Displacement Current:=", metal or (name == "PCB" and on)])
+        b.SetEddyEffect(["NAME:Eddy Effect Setting",vec])
+        return
+    # On an internal sheet the source is the potential jump between its two sides.
+    model = "Double Potentials" if newer else 1
+    def current(assignment):
+        b.AssignCurrent(["NAME:pri"] + assignment + ["Current:=", "1A",
+                         "Phase:=", "0deg", "CurrentExcitationModel:=", model,
+                         "Point out of terminal:=", False])
+    try:
+        current(["Objects:=", ["ISECT_P1"]])
+    except Exception as exc:
+        # Some desktop versions record a face ID rather than a sheet name.
+        if "pri" in list(b.GetExcitations())[::2]:
+            raise
+        note("Trying the face form of the internal P1 terminal. "+str(exc))
+        faces = list(design.SetActiveEditor("3D Modeler").GetFaceIDs("ISECT_P1"))
+        if len(faces) != 1:
+            raise ValueError("Expected one internal primary terminal face.")
+        current(["Faces:=", [int(faces[0])]])
+    try:
+        b.SetEddyEffect(["NAME:Eddy Effect Setting",
+                         ["NAME:EddyEffectVector","Displacement Current:=",on]])
+    except Exception as exc:
+        note("CHECK MANUALLY. Global displacement setter unavailable in this build. Set " +
+             label + " to " + str(on) + " under Excitations > Set Eddy Effects. " + str(exc))
+
+
+def _setup(d, formulation, mode, sweep):
+    fine = mode == "fine"
+    f = 1800000 if mode == "sweep" else 500000
+    args = ["NAME:Setup1", "Enabled:=", True, ["NAME:MeshLink","ImportMesh:=",False],
+            "MaximumPasses:=", 24 if fine else 16, "MinimumPasses:=", 9 if fine else 5,
+            "MinimumConvergedPasses:=", 3 if fine else 2, "PercentRefinement:=", 30,
+            "SolveFieldOnly:=", False, "PercentError:=", .1 if fine else .35,
+            "Frequency:=", "%dHz" % f, "HasSweepSetup:=", mode == "sweep"]
+    if mode == "sweep":
+        lo, hi, step = sweep
+        if lo <= 0 or hi <= lo or step <= 0 or not 4 <= (hi-lo)/float(step) <= 100:
+            raise ValueError("Choose 5 to 101 positive frequency samples.")
+        args += [["NAME:SweepRanges", ["NAME:Subrange", "RangeType:=", "LinearStep",
+                  "RangeStart:=", "%dHz"%lo, "RangeEnd:=", "%dHz"%hi, "RangeStep:=", "%dHz"%step]]]
+    args += ["SaveAllFields:=", True]
+    d.GetModule("AnalysisSetup").InsertSetup(formulation, args)
+
+
+def build(desktop, directory, mode, note, sweep=None, radius=80.):
+    """Only build. User can inspect displacement flags before either solve."""
+    if float(radius) < 40:
+        raise ValueError("Use at least 40 mm half width.")
+    tag = str(desktop.GetVersion())
+    year = re.search(r"(20\d\d)\.(\d+)", tag)
+    newer = bool(year and (int(year.group(1)),int(year.group(2))) >= (2025,2))
+    base = "AC Magnetic" if newer else "EddyCurrent"
+    ap = mode != "diagnostic"
+    formulation = ("AC Magnetic APhi" if newer else "EddyCurrentAPhiFormulation") if ap else base
+    project = desktop.NewProject()
+    path = os.path.join(directory, "PM_FWX_01_" + mode + ".aedt")
+    note("New project " + path)
+    for i, label in enumerate(NAMES[mode]):
+        project.InsertDesign("Maxwell 3D", label, base, "")
+        d = project.SetActiveDesign(label)
+        if ap:
+            try:
+                d.SetSolutionType(formulation)
+                if "aphi" not in re.sub("[^a-z]", "", str(d.GetSolutionType()).lower()):
+                    raise ValueError(str(d.GetSolutionType()))
+            except Exception as exc:
+                raise ValueError("Enable Maxwell Eddy Current A-Phi Solution under Desktop Configuration > "
+                    "Beta Options in AEDT 2024 R2. No T-Omega substitution was made. " + str(exc))
+        if i == 0:
+            project.SaveAs(path, False)
+            GEOM["materials"](project, lossless=ap)
+        editor = d.SetActiveEditor("3D Modeler")
+        editor.SetModelUnits(["NAME:Units Parameter", "Units:=", "mm", "Rescale:=", False])
+        GEOM["board"](editor)
+        GEOM["bridge"](editor)
+        _region(editor, float(radius))
+        _excite(d, label, newer, note)
+        _setup(d, formulation, mode, sweep)
+        project.Save()
+        check_design(d, label)
+        _status(d.GetModule("BoundarySetup"), label, note)
+        if int(d.ValidateDesign()) != 1:
+            raise RuntimeError("Validation failed in "+label+". See Message Manager. No solve was started.")
+        note(label + " built. Half width %.1f mm. Verify displacement %s before solving." %
+             (radius, "OFF" if label.endswith("OFF") else "ON"))
+    project.SetActiveDesign(NAMES[mode][0])
+    project.Save()
+    note("Inspect settings, then Analyze All, save, and run 02_export_Maxwell.py.")
+
+
+def series(report, expr, kind="Fields", ctx=None, solution=SOLN):
+    families = ["Freq:=", ["All"]]
+    if kind == "Fields":
+        families += ["Phase:=", ["0deg"]]
+    data = list(report.GetSolutionDataPerVariation(kind, solution, ctx or [], families, [expr]))
+    if len(data) != 1:
+        raise ValueError("Expected one nominal solution for "+expr)
+    result = data[0]
+    freq = list(result.GetSweepValues("Freq", True))
+    real = list(result.GetRealDataValues(expr, True))
+    imag = list(result.GetImagDataValues(expr, True)) if result.IsDataComplex(expr) else [0.]*len(real)
+    if not freq or len(freq) != len(real) or len(imag) != len(real):
+        raise ValueError("Inconsistent nominal samples for "+expr)
+    out = {}
+    for f, x, y in zip(freq,real,imag):
+        f, z = float(f), complex(float(x),float(y))
+        if any(math.isnan(a) or math.isinf(a) for a in (f,z.real,z.imag)) or f <= 0:
+            raise ValueError("Nonfinite data for "+expr)
+        key = round(f,3)
+        if key in out:
+            raise ValueError("Duplicate frequency for "+expr)
+        out[key] = z
+    return out
+
+
+def _single(values):
+    if len(values) != 1 or 500000. not in values:
+        raise ValueError("Expected exactly one 500 kHz saved point.")
+    return values[500000.]
+
+
+def integral(d, kind, volume, mask=None):
+    """Series of real integrals in SI. B, H, E and J here are peak phasors."""
+    calc, rep = d.GetModule("FieldsReporter"), d.GetModule("ReportSetup")
+    calc.CalcStack("clear")
+    if kind == "OhmicLoss":
+        calc.EnterQty(kind)
+    else:
+        a,b = {"Wm":("B","H"), "E2":("E","E"), "J2":("J","J")}[kind]
+        calc.EnterQty(a)
+        calc.EnterQty(b)
+        calc.CalcOp("Conj")
+        calc.CalcOp("Dot")
+        calc.CalcOp("Real")
+    calc.EnterVol(volume)
+    if mask:
+        calc.CalcOp("Domain")
+        calc.EnterVol(mask)
+    calc.CalcOp("Integrate")
+    name = "PMvh_" + uuid.uuid4().hex[:12]
+    calc.AddNamedExpression(name, "Fields")
+    try:
+        values = series(rep,name)
+        if any(z.imag or z.real < 0 for z in values.values()):
+            raise ValueError("Invalid " + kind + " integral in " + volume)
+        scale = {"Wm":.25, "J2":.5/SIGMA, "E2":1., "OhmicLoss":1.}[kind]
+        return dict((f,z.real*scale) for f,z in values.items())
+    finally:
+        calc.DeleteNamedExpr(name)
+
+
+@contextmanager
+def _box(editor, bottom, top):
+    name = "PMslab_"+uuid.uuid4().hex[:12]
+    editor.CreateBox(["NAME:BoxParameters","XPosition:=","-14mm","YPosition:=","-14mm",
+        "ZPosition:=","%.6fmm"%bottom,"XSize:=","28mm","YSize:=","28mm",
+        "ZSize:=","%.6fmm"%(top-bottom)], ["NAME:Attributes","Name:=",name,"Flags:=","NonModel#",
+        "Color:=","(120 100 200)","Transparency:=",.95,"PartCoordinateSystem:=","Global",
+        "MaterialValue:=",'"vacuum"',"SolveInside:=",False])
+    try:
+        if name not in list(editor.GetObjectsInGroup("Non Model")):
+            raise RuntimeError("Expected non-model sampling slab.")
+        yield name
+    finally:
+        editor.Delete(["NAME:Selections","Selections:=",name])
+
+
+def _terminal_series(d, note):
+    """Only a terminal voltage is usable. Exclude induced EMF and flux linkage."""
+    report = d.GetModule("ReportSetup")
+    observed = {}
+    for category in report.GetAvailableReportTypes():
+        if str(category).lower() == "fields":
+            continue
+        for context in (["Domain:=", "Sweep"], []):
+            try:
+                groups = report.GetAllCategories(category, "Data Table", SOLN, context)
+                for group in groups:
+                    if not any(k in str(group).lower() for k in ("current","voltage","terminal","winding")):
+                        continue
+                    names = list(report.GetAllQuantities(category,"Data Table",SOLN,context,group))
+                    note("Available in "+str(group)+" "+str(names))
+                    for expr in names:
+                        key = str(expr).lower()
+                        if key in ("terminalvoltage(pri)","inputvoltage(pri)","terminalcurrent(pri)",
+                                   "inputcurrent(pri)","current(pri)") and key not in observed:
+                            observed[key] = series(report,expr,category,context)
+            except Exception as exc:
+                note("Optional terminal reports unavailable. " + str(exc))
+    return observed
+
+
+def _read_fields(d, label, note):
+    # Only this function depends on named field quantities. Recover each series
+    # independently. Do not use total input watts as a proxy for copper heat.
+    values = {}
+    def get(name, kind, body, mask=None):
+        try:
+            rows = integral(d, kind, body, mask)
+            if not label.endswith("SWEEP"):
+                _single(rows)
+            values[name] = rows
+        except Exception as exc:
+            note(label + " missing " + name + " (" + kind + "). " + str(exc))
+    get("mag_J","Wm","AllObjects")
+    for body in ("P1","S1"):
+        get(body,"J2",body)
+        if body not in values or not max(values[body].values()):
+            get(body,"OhmicLoss",body)
+    on = not label.endswith("OFF")
+    if on:
+        get("pcb_E2","E2","PCB")
+    if "_TW_" not in label:
+        if on:
+            get("all_E2","E2","AllObjects")
+        for body in ("CORE_TOP","CORE_BOT"):
+            get(body,"E2",body)
+    if not label.endswith("SWEEP"):
+        editor = d.SetActiveEditor("3D Modeler")
+        for name,lo,hi in (("board",0.,2.04),("bridge",2.04,3.45)):
+            try:
+                with _box(editor,lo,hi) as slab:
+                    get(name,"J2","P1",slab)
+                    if name not in values or not max(values[name].values()):
+                        get(name,"OhmicLoss","P1",slab)
+            except Exception as exc:
+                note("Incomplete P1 partition "+name+". "+str(exc))
+    try:
+        values.update(_terminal_series(d,note))
+    except Exception as exc:
+        note("No terminal report available. "+str(exc))
+    return values
+
+
+def _point(values, f, ap, on):
+    """Return SI scalars. Reconstruct impedance by complex power in the closed box."""
+    r = dict((k,arr[f]) for k,arr in values.items() if f in arr)
+    omega = 2*math.pi*f
+    if not on:
+        r["electric_J"] = r["board_J"] = r["die_W"] = 0.
+    elif "pcb_E2" in r:
+        r["board_J"] = .25*EPS*3.4*r["pcb_E2"]
+        if ap:
+            if "all_E2" in r and r["all_E2"] >= .999*r["pcb_E2"]:
+                # All other regions have epsilon_r = 1.
+                r["electric_J"] = .25*EPS*(r["all_E2"] + 2.4*r["pcb_E2"])
+            r["die_W"] = 0.
+        else:
+            r["electric_J"] = r["board_J"]
+            r["die_W"] = 2.*omega*.002*r["board_J"]
+    if not ap:
+        r["core_W"] = 0.
+    elif "CORE_TOP" in r and "CORE_BOT" in r:
+        r["core_W"] = .5*.2*(r["CORE_TOP"]+r["CORE_BOT"])
+    if all(k in r for k in ("mag_J","electric_J","P1","S1","core_W","die_W")):
+        p = r["P1"]+r["S1"]+r["core_W"]+r["die_W"]
+        # Peak 1 A. Q = 2 omega (Wm - We) with time-average energies.
+        r["energy_Z"] = complex(2*p,4*omega*(r["mag_J"]-r["electric_J"]))
+    for key in ("terminalcurrent(pri)","inputcurrent(pri)","current(pri)"):
+        if key in r:
+            r["reported_Apk"] = r[key]
+            break
+    for key in ("terminalvoltage(pri)","inputvoltage(pri)"):
+        if key in r and abs(r[key]) > 0. and abs(r.get("reported_Apk",1.)) > 0.:
+            r["terminal_Z"] = r[key]/r.get("reported_Apk",1.)
+            break
+    return r
+
+
+def _num(x):
+    if x is None:
+        return ""
+    return "%.12g" % x
+
+
+def _csv(path, headings, rows):
+    with io.open(path,"w",encoding="utf-8") as out:
+        out.write(u",".join(headings)+u"\n")
+        for row in rows:
+            cells = [x if isinstance(x, str) else _num(x) for x in row]
+            out.write(u",".join(cells)+u"\n")
+
+
+def _response(directory, label, points, note):
+    headers = ["Hz","P1_with_fixture_W","S1_W","P1_board_W","bridge_W","mag_J","electric_J",
+               "PCB_electric_J","PCB_dielectric_W","ferrite_conduction_W","reported_Ipk_A",
+               "field_Zre_ohm","field_Zim_ohm","field_Zabs_ohm",
+               "terminal_Zre_ohm","terminal_Zim_ohm","terminal_Zabs_ohm"]
+    rows = []
+    for f,p in sorted(points.items()):
+        row = [f]+[p.get(k) for k in ("P1","S1","board","bridge","mag_J","electric_J",
+                                          "board_J","die_W","core_W")]
+        row += [abs(p["reported_Apk"]) if "reported_Apk" in p else None]
+        for k in ("energy_Z","terminal_Z"):
+            v = p.get(k)
+            row += [v.real,v.imag,abs(v)] if v is not None else [None]*3
+        rows.append(row)
+    _csv(os.path.join(directory,label+"_fields.csv"),headers,rows)
+    if label.endswith("SWEEP"):
+        for key in ("terminal_Z","energy_Z"):
+            zs = [(f,p[key]) for f,p in sorted(points.items()) if p.get(key)]
+            if len(zs) < 5:
+                note("No usable sweep for " + key)
+                continue
+            fmax,zmax = max(zs,key=lambda x:abs(x[1]))
+            note("%s highest sampled |Z| %.7g ohm at %.9g Hz across %d samples." %
+                 (key,abs(zmax),fmax,len(zs)))
+            hits = []
+            for (f,z),(g,q) in zip(zs,zs[1:]):
+                a,b = (1./z).imag,(1./q).imag
+                if a < 0 <= b:
+                    hits.append((f,g,f-a*(g-f)/(b-a)))
+            if hits:
+                note("%s first negative-to-positive Im(Y) bracket %.9g to %.9g Hz, interpolated %.9g Hz." %
+                     ((key,)+hits[0]))
+            else:
+                note("No bracket for "+key+". Do not assign a resonance.")
+
+
+def _extract(design, label, directory, note):
+    check_design(design,label)
+    ok = _status(design.GetModule("BoundarySetup"),label,note)
+    try:
+        design.ExportConvergence("Setup1","",os.path.join(directory,label+".conv"))
+    except Exception as exc:
+        note("Please include the convergence screenshot. "+str(exc))
+    v = _read_fields(design,label,note)
+    fs = sorted(set(f for series_ in v.values() for f in series_))
+    ap = "_TW_" not in label
+    on = not label.endswith("OFF")
+    points = dict((f,_point(v,f,ap,on)) for f in fs)
+    if not points:
+        raise ValueError("No saved fields. Analyze Setup1, save, and check the .aedtresults folder.")
+    _response(directory,label,points,note)
+    if label.endswith("SWEEP"):
+        if len(fs) < 5 or not any(p.get("board_J",0)>0. for p in points.values()):
+            raise ValueError("Incomplete sweep or no electric field inside the PCB. Check Save Fields and displacement.")
+        if not any(sum(1 for p in points.values() if p.get(key)) >= 5
+                   for key in ("terminal_Z","energy_Z")):
+            raise ValueError("No usable impedance series. Inspect the saved fields or use the HFSS check.")
+        return None
+    p = _single(points)
+    if not ok:
+        note("CHECK MANUALLY. Confirm the global switch in " + label + " before comparing.")
+    if not on and ok is False:
+        note("CHECK. Unconfirmed OFF control. Verify the global displacement checkbox before using the results.")
+    if "reported_Apk" in p and abs(abs(p["reported_Apk"])-1)>.001:
+        raise ValueError("Unexpected terminal current. Use 1 A peak.")
+    if on and p.get("board_J",0.) <= 0.:
+        note("CHECK. No positive PCB electric energy confirmed. Do not treat this as a displacement test.")
+    if "energy_Z" in p and "terminal_Z" in p:
+        zt,ze = p["terminal_Z"],p["energy_Z"]
+        note("Terminal/energy |Z| difference %.4g%%."%(100*(abs(zt)/abs(ze)-1.)) if ze else "Zero field Z.")
+        if not ze or abs(abs(zt)-abs(ze)) > .02*abs(zt):
+            note("CHECK. Terminal and energy impedance magnitudes disagree by more than 2%.")
+    metrics = {}
+    if all(k in p for k in ("P1","S1","board","bridge")) and p["P1"] > 0:
+        split = (p["board"]+p["bridge"])/p["P1"]-1.
+        note("%s P1 partition residual %+.6g percent. Bridge %.7g mW." %
+             (label,100*split,p["bridge"]*1e3))
+        if abs(split) <= .02 and min(p["board"],p["bridge"],p["S1"]) > 0:
+            metrics["P1_board_mW"] = 1e3*p["board"]
+            metrics["Cu_board_mW"] = 1e3*(p["board"]+p["S1"])
+        else:
+            note("CHECK. Split invalid or outside 2%. Board total withheld.")
+    if "S1" in p and p["S1"] > 0:
+        metrics["S1_mW"] = 1e3*p["S1"]
+    if not ap and "die_W" in p:
+        metrics["Pdie_mW"] = 1e3*p["die_W"]
+    if "terminal_Z" in p or "energy_Z" in p:
+        metrics["Zin_abs_ohm"] = abs(p.get("terminal_Z",p.get("energy_Z")))
+    rep = design.GetModule("ReportSetup")
+    def read(expr):
+        return _single(series(rep,expr))
+    cuts = os.path.join(directory,label+"_cuts.csv")
+    current = CUTS["measure"](design, read, cuts)
+    if current is not None:
+        metrics["S1_mean_mA"] = abs(current)*1.e3
+        with io.open(cuts,encoding="utf-8") as f:
+            data = [line.strip().split(",") for line in f.readlines()[1:]]
+        control = float(data[0][10])
+        residual = max(float(row[10]) for row in data if row[0]=="turn_sum")
+        note("%s P1 control %.7g A RMS. S1 signed four-cut mean %.8g %+.8gj mA RMS." %
+             (label,control,current.real*1000,current.imag*1000))
+        if not on:
+            note("OFF largest S1 turn-sum residual %.5g mA RMS."%(1000.*residual))
+            if abs(control*math.sqrt(2)-1.)>.02 or residual>.0015:
+                note("CHECK. OFF residual or P1 control too large for a 5% current comparison. Refine the mesh.")
+    else:
+        note("CHECK. Incomplete section probes. Inspect "+label+"_cuts.csv.")
+    if "Cu_board_mW" not in metrics:
+        note("CHECK. Incomplete copper partition. See fields CSV and log.")
+    if on and p.get("board_J",0.) <= 0.:
+        return None
+    return metrics
+
+
+def _compare(directory, results, note):
+    with io.open(os.path.join(HERE,"reference","studio.csv"),encoding="utf-8") as f:
+        columns = f.readline().strip().split(",")
+        refs = {}
+        for line in f:
+            row = line.strip().split(",")
+            refs[str(row[0])] = dict(zip(map(str,columns[1:]),map(float,row[1:])))
+    rows, previous = [], None
+    for label,observed in results:
+        ref = "Top_OFF" if label.endswith("OFF") else ("Top_PCB" if "_TW_" in label else "Top_ON")
+        if observed is None:
+            continue
+        for key in sorted(observed):
+            value = observed[key]
+            calc = refs[ref][key]
+            delta = calc-value
+            pct = 100*delta/value if abs(value)>1e-9 and abs(calc)>1e-9 else None
+            rows.append((label,ref,key,value,calc,delta,pct))
+            note("%s %s Maxwell %.8g, Studio %.8g."%(label,key,value,calc))
+        if label.endswith("OFF"):
+            previous = observed
+        elif previous and "Cu_board_mW" in observed and "Cu_board_mW" in previous:
+            gain = observed["Cu_board_mW"]-previous["Cu_board_mW"]
+            predicted = refs[ref]["Cu_board_mW"]-refs["Top_OFF"]["Cu_board_mW"]
+            rows.append(("ON_minus_OFF",ref,"Cu_board_mW",gain,predicted,predicted-gain,
+                         100*(predicted-gain)/gain if abs(gain)>1.e-9 else None))
+            note("Change in board copper %.8g mW measured, %.8g mW predicted."%(gain,predicted))
+    _csv(os.path.join(directory,"comparison.csv"),
+        ["case","studio_model","metric","AEDT","Studio","Studio_minus_AEDT","signed_percent_of_AEDT"],rows)
+
+
+def export(desktop,directory,note):
+    p = desktop.GetActiveProject()
+    active = p.GetActiveDesign() if p else None
+    if active is None:
+        raise ValueError("Open the solved Maxwell test project.")
+    initial = str(active.GetName()).split(";")[-1]
+    modes = [key for key, names in NAMES.items() if initial in names]
+    if len(modes) != 1:
+        raise ValueError("Activate one of the new open-S1 designs. Old boundary experiments cannot be reused.")
+    labels = NAMES[modes[0]]
+    note("Project "+str(p.GetName())+". "+SOLN+". Inspect adaptive convergence before comparing.")
+    results = []
+    try:
+        for label in labels:
+            try:
+                d = p.SetActiveDesign(label)
+                if str(d.GetName()).split(";")[-1] != label:
+                    raise ValueError("Missing "+label)
+                results.append((label,_extract(d,label,directory,note)))
+            except Exception as exc:
+                note("INCOMPLETE "+label+". "+str(exc))
+    finally:
+        p.SetActiveDesign(initial)
+    if len(labels)==2:
+        _compare(directory,results,note)
+    if not results:
+        raise RuntimeError("No usable solve. See run_log.txt.")
