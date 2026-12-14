@@ -12,7 +12,7 @@ from contextlib import contextmanager
 
 SOLUTION = "Setup1 : LastAdaptive"
 FREQ_HZ = 500000.
-# Global mm, from pm_fwx_01_eddy_boundary.py. Both S1 leads leave the top face.
+# Global mm, from pm_fwx_01_eddy_boundary.py. The P1 and S1 lead pairs leave the top face.
 PCB_TOP = 2.040
 WALL_TOP = 11.820
 HALF_WIDTH = 14.0  # encloses the 27.403450 mm square board and both leads
@@ -53,19 +53,23 @@ def bounds(editor, name):
     return tuple(min(a) for a in axes) + tuple(max(a) for a in axes)
 
 
-def boundary_editor(design):
+def boundary_editor(design, bodies=("S1",)):
     if design.GetDesignType() != "Maxwell 3D" or str(design.GetSolutionType()).lower().replace(" ", "") not in (
             "eddycurrent", "acmagnetic"):
         raise ValueError("Activate the solved Maxwell 3D Eddy Current boundary design.")
     editor = design.SetActiveEditor("3D Modeler")
     if str(editor.GetModelUnits()).lower() != "mm" or editor.GetActiveCoordinateSystem() != "Global":
         raise ValueError("Use the boundary export's millimetre units and Global coordinate system.")
-    if not set(["PCB", "S1"]).issubset(editor.GetObjectsInGroup("Solids")):
-        raise ValueError("Activate the boundary design with the united S1 winding solid.")
-    pcb, sec = bounds(editor, "PCB"), bounds(editor, "S1")
-    if (max(abs(pcb[2]), abs(pcb[5] - PCB_TOP), abs(sec[2]), abs(sec[5] - WALL_TOP)) > 0.002
-            or max(abs(sec[i]) for i in (0, 1, 3, 4)) >= HALF_WIDTH):
-        raise ValueError("PCB or S1 dimensions differ from the bundled PM_FWX_01 boundary export.")
+    if not set(("PCB",) + bodies).issubset(editor.GetObjectsInGroup("Solids")):
+        raise ValueError("Activate the boundary design with the united winding solids.")
+    pcb = bounds(editor, "PCB")
+    if max(abs(pcb[2]), abs(pcb[5] - PCB_TOP)) > 0.002:
+        raise ValueError("PCB dimensions differ from the bundled PM_FWX_01 boundary export.")
+    for name in bodies:
+        box = bounds(editor, name)
+        if (max(abs(box[2]), abs(box[5] - WALL_TOP)) > 0.002
+                or max(abs(box[i]) for i in (0, 1, 3, 4)) >= HALF_WIDTH):
+            raise ValueError(name + " dimensions differ from the bundled PM_FWX_01 boundary export.")
     return editor
 
 
@@ -87,15 +91,15 @@ def sampling_slab(editor, low, high):
         editor.Delete(["NAME:Selections", "Selections:=", name])
 
 
-def secondary_watts(fields, report, slab=None):
+def winding_watts(fields, report, body, slab=None):
     fields.CalcStack("clear")
     fields.EnterQty("OhmicLoss")  # Maxwell already supplies cycle-average loss density
-    fields.EnterVol("S1")
+    fields.EnterVol(body)
     if slab is not None:
         fields.CalcOp("Domain")   # restrict to copper before integrating over the slab
         fields.EnterVol(slab)
     fields.CalcOp("Integrate")
-    expr = "PM_S1_heat_" + uuid.uuid4().hex[:12]
+    expr = "PM_%s_heat_%s" % (body, uuid.uuid4().hex[:12])
     fields.AddNamedExpression(expr, "Fields")
     try:
         return read_watts(report, "Fields", [], expr)
@@ -103,48 +107,75 @@ def secondary_watts(fields, report, slab=None):
         fields.DeleteNamedExpr(expr)
 
 
-def run(desktop):
+def relative_error_pct(measured, reference):
+    if reference == 0.:
+        return 0. if measured == 0. else float("inf")
+    return 100. * (measured - reference) / reference
+
+
+def run(desktop, both_windings=False):
     project = desktop.GetActiveProject()
     design = project.GetActiveDesign() if project else None
     if design is None:
         raise ValueError("Open the saved PM_FWX_01 boundary project and activate its solved design.")
-    editor = boundary_editor(design)
+    bodies = ("P1", "S1") if both_windings else ("S1",)
+    editor = boundary_editor(design, bodies)
     project_path = project.GetPath()
     if not project_path or not os.path.isdir(project_path):
         raise ValueError("Open the saved boundary project alongside its .aedtresults folder.")
-    directory = tempfile.mkdtemp(prefix="PM_Boundary_S1_", dir=project_path)
-    path = os.path.join(directory, "secondary_loss.txt")
-    desktop.AddMessage("", "", 0, "Boundary secondary loss output: " + path)
-    lines = [u"PM_FWX_01 boundary secondary copper | 500 kHz | cycle-average mW",
+    prefix = "PM_Boundary_Windings_" if both_windings else "PM_Boundary_S1_"
+    directory = tempfile.mkdtemp(prefix=prefix, dir=project_path)
+    filename = "winding_loss.txt" if both_windings else "secondary_loss.txt"
+    path = os.path.join(directory, filename)
+    subject = "winding" if both_windings else "secondary"
+    desktop.AddMessage("", "", 0, "Boundary %s loss output: %s" % (subject, path))
+    lines = [u"PM_FWX_01 boundary %s copper | 500 kHz | cycle-average mW" % subject,
              u"%s / %s | %s | nominal saved excitation" % (project.GetName(), design.GetName(), SOLUTION)]
     try:
         report = design.GetModule("ReportSetup")
         fields = design.GetModule("FieldsReporter")
-        winding = read_watts(report, "EddyCurrent", ["Context:=", "Matrix1", "Domain:=", "Sweep"],
-                             "PerWindingSolidLoss(sec)")
+        ctx = ["Context:=", "Matrix1", "Domain:=", "Sweep"]
+        report_expr = {"P1": "PerWindingSolidLoss(pri)", "S1": "PerWindingSolidLoss(sec)"}
+        winding = dict((body, read_watts(report, "EddyCurrent", ctx, report_expr[body])) for body in bodies)
         try:
-            whole = secondary_watts(fields, report)  # preflight before creating any sampling boxes
+            whole = dict((body, winding_watts(fields, report, body)) for body in bodies)
         except Exception as error:
-            raise RuntimeError("Cannot read the saved S1 field. Check that the matching .aedtresults "
+            raise RuntimeError("Cannot read the saved winding field. Check that the matching .aedtresults "
                                "folder is beside the project. AEDT reported: %s" % error)
-        if min(whole, winding) <= 0:
-            raise ValueError("Expected positive whole-secondary loss for the driven boundary case.")
+        if min(sum(whole.values()), sum(winding.values())) <= 0.:
+            raise ValueError("Expected positive winding loss for the driven boundary case.")
+
+        # Domain restriction keeps each winding's induced heat even at zero terminal current.
         with sampling_slab(editor, 0., PCB_TOP) as slab:
-            board = secondary_watts(fields, report, slab)
+            board = dict((body, winding_watts(fields, report, body, slab)) for body in bodies)
         with sampling_slab(editor, PCB_TOP, WALL_TOP) as slab:
-            leads = secondary_watts(fields, report, slab)
-        after = secondary_watts(fields, report)
-        if abs(after - whole) > max(1e-12, 1e-6 * whole):
-            raise RuntimeError("Saved whole-secondary field integral changed during sampling.")
-        for label, value in (("Inside PCB (foils, pads and via copper)", board),
-                             ("External IN and OUT leads together", leads), ("Sum of both regions", board + leads),
-                             ("Whole S1 field integral", whole), ("PerWindingSolidLoss(sec)", winding)):
-            lines.append(u"%-40s %12.6f mW" % (label, 1000 * value))
-        split_err = 100 * ((board + leads) / whole - 1)
-        total_err = 100 * (whole / winding - 1)
-        lines.append(u"Split vs whole S1: %+.4f%% | Whole S1 vs winding report: %+.4f%%" % (split_err, total_err))
-        if max(abs(split_err), abs(total_err)) > 2.:
-            raise ValueError("Loss totals differ by more than 2%; review the split before using it.")
+            leads = dict((body, winding_watts(fields, report, body, slab)) for body in bodies)
+        split = dict((body, board[body] + leads[body]) for body in bodies)
+        for body in bodies:
+            after = winding_watts(fields, report, body)
+            if abs(after - whole[body]) > max(1e-12, 1e-6 * whole[body]):
+                raise RuntimeError("Saved %s field integral changed during sampling." % body)
+
+        if both_windings:
+            lines.append(u"%-33s %12s %12s %12s" % ("Copper region", "P1 mW", "S1 mW", "Total mW"))
+            for label, values in (("Inside PCB (foils, pads, vias)", board), ("External leads", leads),
+                                  ("Sum of both regions", split), ("Whole field integral", whole),
+                                  ("Winding loss report", winding)):
+                lines.append(u"%-33s %12.6f %12.6f %12.6f" %
+                             (label, 1000 * values["P1"], 1000 * values["S1"], 1000 * sum(values.values())))
+        else:
+            for label, values in (("Inside PCB (foils, pads and via copper)", board),
+                                  ("External IN and OUT leads together", leads), ("Sum of both regions", split),
+                                  ("Whole S1 field integral", whole), (report_expr["S1"], winding)):
+                lines.append(u"%-40s %12.6f mW" % (label, 1000 * values["S1"]))
+
+        for body in bodies:
+            split_err = relative_error_pct(split[body], whole[body])
+            total_err = relative_error_pct(whole[body], winding[body])
+            lines.append(u"Split vs whole %s: %+.4f%% | Whole %s vs winding report: %+.4f%%" %
+                         (body, split_err, body, total_err))
+            if max(abs(split_err), abs(total_err)) > 2.:
+                raise ValueError("%s loss totals differ by more than 2%%; review the split before using it." % body)
         lines.append(u"Both totals agree within 2%.")
     except Exception as error:
         lines.append(u"INCOMPLETE: %s" % error)
@@ -153,8 +184,8 @@ def run(desktop):
     finally:
         with io.open(path, "w", encoding="utf-8") as out:
             out.write(u"\n".join(lines) + u"\n")
-    desktop.AddMessage("", "", 0, "Secondary PCB %.6f mW; external leads %.6f mW. %s" %
-                       (1000 * board, 1000 * leads, path))
+    desktop.AddMessage("", "", 0, "%s PCB %.6f mW; external leads %.6f mW. %s" %
+                       (subject.capitalize(), 1000 * sum(board.values()), 1000 * sum(leads.values()), path))
     return path
 
 

@@ -64,23 +64,27 @@ class BoundarySecondaryLossTests(unittest.TestCase):
 
         def watts(report, category, context, expr):
             if category == "EddyCurrent":
+                if expr == "PerWindingSolidLoss(pri)" and mode == "both":
+                    return .003
                 self.assertEqual(expr, "PerWindingSolidLoss(sec)")
                 return .0125
+            body = stack[1]
+            self.assertIn(body, ("P1", "S1") if mode == "both" else ("S1",))
             if len(stack) == 3:
-                self.assertEqual(stack, ["OhmicLoss", "S1", "Integrate"])
-                return .0125
-            self.assertEqual(stack[:3], ["OhmicLoss", "S1", "Domain"])
+                self.assertEqual(stack, ["OhmicLoss", body, "Integrate"])
+                return .003 if body == "P1" else .0125
+            self.assertEqual(stack[:3], ["OhmicLoss", body, "Domain"])
             self.assertEqual(stack[4:], ["Integrate"])
             region = active[stack[3]]
-            traces.append(region)
+            traces.append((region, body))
             if region == (0., 2.04):
-                return .0100
+                return .0028 if body == "P1" else .0100
             self.assertEqual(region, (2.04, 11.82))
             if mode == "missing fields":
                 raise RuntimeError("No saved field for region")
-            return .0002 if mode == "bad split" else .0025
+            return .0002 if body == "P1" or mode == "bad split" else .0025
 
-        for mode in ("ok", "missing fields", "bad split"):
+        for mode in ("ok", "missing fields", "bad split", "both"):
             with self.subTest(mode=mode), TemporaryDirectory() as folder, \
                     patch.object(split, "boundary_editor", return_value=editor), \
                     patch.object(split, "read_watts", side_effect=watts):
@@ -90,12 +94,19 @@ class BoundarySecondaryLossTests(unittest.TestCase):
                     summary = Path(split.run(desktop)).read_text()
                     self.assertIn("10.000000 mW", summary)
                     self.assertIn("2.500000 mW", summary)
+                elif mode == "both":
+                    summary = Path(split.run(desktop, both_windings=True)).read_text()
+                    self.assertIn("2.800000    10.000000    12.800000", summary)
+                    self.assertIn("0.200000     2.500000     2.700000", summary)
+                    self.assertIn("Whole P1 vs winding report: +0.0000%", summary)
+                    self.assertIn("Whole S1 vs winding report: +0.0000%", summary)
                 else:
                     with self.assertRaisesRegex((RuntimeError, ValueError), "No saved field|more than 2%"):
                         split.run(desktop)
                     path, = Path(folder).glob("*/secondary_loss.txt")
                     self.assertIn("INCOMPLETE", path.read_text())
-                self.assertEqual(traces, [(0., 2.04), (2.04, 11.82)])
+                bodies = ("P1", "S1") if mode == "both" else ("S1",)
+                self.assertEqual(traces, [(region, b) for region in ((0., 2.04), (2.04, 11.82)) for b in bodies])
                 self.assertFalse(active)
                 added = [args.args[0] for args in fields.AddNamedExpression.call_args_list]
                 deleted = [args.args[0] for args in fields.DeleteNamedExpr.call_args_list]
