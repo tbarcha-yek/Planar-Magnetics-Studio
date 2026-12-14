@@ -34,13 +34,14 @@ def _winding_network(plan, placements, top_tap_z):
             equal_split[group, col] = 1.0 / len(group)
             loop_vectors.extend(unit[i] - unit[group[-1]] for i in group[:-1])
 
-        # The current in each vertical barrel segment equals the current
-        # already injected into that link by the foil taps encountered so far.
-        # Interdigitated parallel groups may both inject and withdraw partway
-        # along a barrel.
+        # Accumulate current up from the lowest tap. Without displacement
+        # currents, KCL makes either traversal equivalent. With a shunt at
+        # the turn junction, this references that node to the uppermost
+        # tap of each link, matching barrel_network in the sheet solvers.
         loss = np.zeros((count, count))
         for upstream, downstream in zip(groups, groups[1:]):
-            taps = sorted([(i, 1) for i in upstream] + [(i, -1) for i in downstream])
+            taps = sorted([(i, 1) for i in upstream] + [(i, -1) for i in downstream],
+                          reverse=True)
             carrying = np.zeros(count)
             for (i, sign), (next_i, _) in zip(taps, taps[1:]):
                 carrying[i] += sign
@@ -96,6 +97,13 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     and local 3D crowding. Horseshoe and coupled include axial partial inductance.
     Rings use annulus DC resistance with ideal interconnects and no taps.
     include_top_feed attaches a second reduction under maxwell_top_board.
+
+    The in-memory branch result retains the coupled foil impedance before
+    series/parallel reduction, in physical layer order. Each (winding, turn)
+    pair runs from junction turn-1 to junction turn. Parallel foils share
+    junctions. Z_ohm, dc_ohm and the Hermitian matrices in regions_ohm
+    already include the selected feed and link terms. For complex RMS foil
+    currents i, the heat in winding w is iᴴ regions_ohm[w] i.
     """
     if not np.isfinite(f_hz) or f_hz <= 0:
         raise ValueError("frequency must be finite and positive")
@@ -258,25 +266,37 @@ def _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split, loops,
     dc_currents = _port_currents(dc_z, equal_split, loops)
     dc = np.diag(equal_split.T @ dc_z @ dc_currents)
 
-    # Retain the imaginary skew terms for region heat under arbitrary phase
-    # differences. They cancel in the sum over the whole reciprocal device.
-    foil_grams = currents.conj().T @ field.region_resistance @ currents
-    foil_grams += (currents.conj()[:, :, None] * currents[:, None, :]
-                   * shape_delta[:, None, None])
+    # Apply the contacted-turn DC correction in the foil basis so a shunt
+    # changing the current from one turn to the next also changes its heat.
+    foil_regions = field.region_resistance.copy()
+    indices = np.arange(len(foils))
+    foil_regions[indices, indices, indices] += shape_delta
+    foil_grams = currents.conj().T @ foil_regions @ currents
     foil_owner = np.array([foil.winding for foil in foils])
     names = tuple(w.name for w in plan.windings)
     link_grams = {name: currents.conj().T @ matrix @ currents for name, matrix in link.items()}
     terminal_grams = {name: currents.conj().T @ matrix @ currents for name, matrix in terminal.items()} if top_fed else {}
     via_grams = {name: link_grams[name] + terminal_grams.get(name, 0.) for name in names}
-    regions = {}
+    # Retain the imaginary skew terms for region heat under arbitrary phase
+    # differences. They cancel in the sum over the whole reciprocal device.
+    branch_regions, regions = {}, {}
     for name in names:
-        heat = foil_grams[foil_owner == name].sum(axis=0) + via_grams[name]
+        branch_heat = foil_regions[foil_owner == name].sum(axis=0) + link[name]
+        if top_fed:
+            branch_heat += terminal[name]
+        branch_regions[name] = (branch_heat + branch_heat.conj().T) * 0.5
+        heat = currents.conj().T @ branch_regions[name] @ currents
         regions[name] = (heat + heat.conj().T) * 0.5
     total_r = sum(regions.values()).real
     # L is a field-model diagnostic. Studio's main inductance model is separate.
     inductance = (port_z.imag + port_z.imag.T) / (4 * np.pi * f_hz)
     spacer_grams = currents.conj().T @ field.spacer_inductance_H @ currents
     report = {
+        "branch": {
+            "Z_ohm": branch_z, "dc_ohm": dc_z, "regions_ohm": branch_regions,
+            "turns": tuple((foil.winding, foil.turn) for foil in foils),
+            "layer_indices": tuple(foil.layer for foil in foils),
+        },
         "terminal_feed": terminal_feed,
         "barrel_ohm_per_mm": barrel_rate,
         "L_field_H": inductance.tolist(),

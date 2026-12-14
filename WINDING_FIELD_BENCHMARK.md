@@ -1,14 +1,16 @@
 # Winding-field benchmark
 
-## PM_FWX_01 at 500 kHz and 100 °C through 7.23.0
+## PM_FWX_01 at 500 kHz and 100 °C through 7.24.0
 
-**Every matrix entry that passed in 7.21.0 still passes in 7.22.0 and 7.23.0.** All 18 independent entries with matching references pass on the standard mesh. On the fine mesh, 17 of 18 pass. Jumper R22 is 7.439764 mΩ against Maxwell’s 7.849493 mΩ, or **5.22% low**, in all three versions. Individual winding heat and short-circuit quantities have separate checks below.
+**Every matrix entry that passed in 7.21.0 still passes through 7.24.0.** All 18 independent entries with matching references pass on the standard mesh. On the fine mesh, 17 of 18 pass. Jumper R22 is 7.439764 mΩ against Maxwell’s 7.849493 mΩ, or **5.22% low**, in all four versions. Individual winding heat and short-circuit quantities have separate checks below.
+
+The 7.24.0 regression uses the original magnetic field problem. The saved scripts turn off dielectric displacement current. The benchmarks below therefore exclude the new capacitor network. For internal current, loss and resonance checks see [Harmonics & RLC](HARMONICS_RLC.md).
 
 ### Largest absolute error against Maxwell
 
 Each percentage is the largest absolute relative error among entries 11, 12 and 22. A matrix passes when all three entries are within 5% on both meshes. The 7.20 column uses the archived standard-mesh baseline.
 
-| Matrix | 7.20 std | 7.21 std | 7.21 fine | 7.22/7.23 std | 7.22/7.23 fine | 7.22/7.23 both meshes |
+| Matrix | 7.20 std | 7.21 std | 7.21 fine | 7.22–7.24 std | 7.22–7.24 fine | 7.22–7.24 both meshes |
 |---|---:|---:|---:|---:|---:|---|
 | Closed rings · R_AC | 17.22% | 0.88% | 0.82% | 0.88% | 0.82% | Pass |
 | Closed rings · L | 14.61% | 0.60% | 0.50% | 0.60% | 0.50% | Pass |
@@ -17,7 +19,7 @@ Each percentage is the largest absolute relative error among entries 11, 12 and 
 | Boundary leads included · L | 14.29% | 0.88% | 0.78% | 0.88% | 0.78% | Pass |
 | Jumper and pins included · R_AC | 11.28% | 4.40% | 5.22% | 4.40% | 5.22% | **Fail** |
 
-The [7.21.0](https://github.com/tbarcha-yek/Planar-Magnetics-Studio/commit/ee35893f428e7008217cf59e6c51fa23ea76f6e9), [7.22.0](https://github.com/tbarcha-yek/Planar-Magnetics-Studio/commit/7dde7b801ce5c6c8210e12d67f69746fe6dc4549) and 7.23.0 reruns produced identical reports at the displayed precision on each mesh. The 7.22 and 7.23 columns are combined. The comparison uses the saved [Maxwell cases](maxwell_tests/eddy_comparison/README.md) for one design and operating point. No new Maxwell solve or fitted correction was used. PCB-only L has no matching reference. Jumper L includes closure flux in Maxwell only. Neither is counted.
+The [7.21.0](https://github.com/tbarcha-yek/Planar-Magnetics-Studio/commit/ee35893f428e7008217cf59e6c51fa23ea76f6e9), [7.22.0](https://github.com/tbarcha-yek/Planar-Magnetics-Studio/commit/7dde7b801ce5c6c8210e12d67f69746fe6dc4549), 7.23.0 and 7.24.0 reruns produced identical reports at the displayed precision on each mesh. The 7.22–7.24 columns are combined. The comparison uses the saved [Maxwell cases](maxwell_tests/eddy_comparison/README.md) for one design and operating point. No new Maxwell solve or fitted correction was used. PCB-only L has no matching reference. Jumper L includes closure flux in Maxwell only. Neither is counted.
 
 In **AC resistance → Maxwell comparison**, select **Coupled foil** and **Use 500 kHz / 100 °C** for the [sample design](PM_FWX_01_Q3D_layers_sample/PM_FWX_01_settings.json). Select the matching terminals and loss drive. The closed-ring solve is a separate benchmark and cannot serve as the reference for Device terminals. The tab sums available winding heat for the selected drive. The balanced totals below use the rounded Maxwell R matrix, which accounts for differences of a few millionths of a mW.
 
@@ -25,9 +27,9 @@ Run `python benchmark_boundary.py` and `python benchmark_boundary.py --mesh fine
 
 ### Matrix entries
 
-The matrices are symmetric. R is in mΩ and L in µH. In the following tables the signed error in parentheses applies to 7.21, 7.22 and 7.23 on the corresponding mesh. **Bold errors** exceed 5%. The 7.20.0 board uses the same analytical boundary extension where applicable.
+The matrices are symmetric. R is in mΩ and L in µH. In the following tables the signed error in parentheses applies to 7.21 through 7.24 on the corresponding mesh. **Bold errors** exceed 5%. The 7.20.0 board uses the same analytical boundary extension where applicable.
 
-| Copper and terminals | Entry | Maxwell | 7.20 std | 7.21 std | 7.22/7.23 std (error) | 7.21 fine | 7.22/7.23 fine (error) |
+| Copper and terminals | Entry | Maxwell | 7.20 std | 7.21 std | 7.22–7.24 std (error) | 7.21 fine | 7.22–7.24 fine (error) |
 |---|---|---:|---:|---:|---:|---:|---:|
 | Closed rings | R11 | 45.496876 | 50.258149 | 45.296772 | 45.296772 (−0.44%) | 45.352436 | 45.352436 (−0.32%) |
 |  | R12 | 11.367580 | 13.325546 | 11.271620 | 11.271620 (−0.84%) | 11.286265 | 11.286265 (−0.72%) |
@@ -56,7 +58,7 @@ The three PCB resistance entries come from the three separately adapted **Inside
 
 PCB copper loss is in mW. The drive pair gives peak currents in P1 and S1. With only S1 driven, the total passes on both meshes even though the loss in each winding falls outside 5%.
 
-| Peak drive in A | PCB copper | Maxwell | 7.21 std | 7.22/7.23 std (error) | 7.21 fine | 7.22/7.23 fine (error) |
+| Peak drive in A | PCB copper | Maxwell | 7.21 std | 7.22–7.24 std (error) | 7.21 fine | 7.22–7.24 fine (error) |
 |---|---|---:|---:|---:|---:|---:|
 | (1, 0) | P1 | 12.456986 | 13.441406 | 13.441406 (**+7.90%**) | 13.253386 | 13.253386 (**+6.39%**) |
 |  | S1 | 12.245772 | 11.884732 | 11.884732 (−2.95%) | 11.879299 | 11.879299 (−2.99%) |
@@ -74,7 +76,7 @@ For these balanced peak currents, PCB power in mW is **0.5 R11 − 2.5 R12 + 3.1
 
 The shorted-secondary case uses the complex input impedance Z11 − Z12 Z21 / Z22. The balanced case applies a fixed opposing 5:2 current ratio. Both emphasize small differences between large terms.
 
-| Quantity | Maxwell | 7.21 std | 7.22/7.23 std (error) | 7.21 fine | 7.22/7.23 fine (error) |
+| Quantity | Maxwell | 7.21 std | 7.22–7.24 std (error) | 7.21 fine | 7.22–7.24 fine (error) |
 |---|---:|---:|---:|---:|---:|
 | Ring Lsc, nH | 4.062538 | 4.042072 | 4.042072 (−0.50%) | 4.020704 | 4.020704 (−1.03%) |
 | Ring Rsc, mΩ | 25.609854 | 25.565913 | 25.565913 (−0.17%) | 25.567936 | 25.567936 (−0.16%) |

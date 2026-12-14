@@ -1069,6 +1069,8 @@ class AnalysisWindow(tk.Toplevel):
         def fit_status(event):
             # room for the button at any display scaling, so a long status line wraps before it
             reserve = max(160, self.copy_button.winfo_reqwidth() + 36)
+            if hasattr(self, "harmonics_button"):
+                reserve += self.harmonics_button.winfo_reqwidth() + 10
             self.status_label.configure(wraplength=max(120, event.width - reserve))
         footer.bind("<Configure>", fit_status)
         self.tabs = ttk.Notebook(self)

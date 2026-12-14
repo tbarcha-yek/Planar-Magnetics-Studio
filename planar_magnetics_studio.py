@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.24.0 Harmonic field loss, waveform import and distributed RLC studies.
   v7.23.0 Default to Coupled foil. Compare four terminal choices with Maxwell.
   v7.22.0 Context help, adaptive analysis and export forms, stale result warnings.
   v7.21.0 AC resistance adds Coupled foil and shows winding inductance matrices in Results.
@@ -2324,7 +2325,8 @@ class CoilApp(tk.Tk):
                          ("DC resistance", self.show_dcr),
                          ("AC resistance", self.show_acr), ("Capacitances", self.show_caps),
                          ("Coupling / inductance matrix", self.show_coupling),
-                         ("Operating point", self.show_op)):
+                         ("Operating point", self.show_op),
+                         ("Harmonics & RLC", self.show_frequency)):
             ttk.Button(analysis, text=txt, command=cmd).pack(fill="x", pady=2)
         ttk.Separator(analysis).pack(fill="x", pady=10)
         via_header = ttk.Frame(analysis)
@@ -3033,6 +3035,18 @@ class CoilApp(tk.Tk):
             "coupling", "Inductance and coupling", [], render, present,
             lambda result, _p: visuals.summarize_coupling(result, plan, colors))
 
+    def show_frequency(self):
+        from planar_magnetics_frequency import FrequencyStudy
+        from planar_magnetics_frequency_ui import FrequencyWindow
+        core, _, d, _ = self.coil_state
+        study = FrequencyStudy(d, self.winding_plan, self.stackup, core, self._current_mat(),
+                               gap_mm=self.gap_mm, t_adh_um=self.t_adh_um,
+                               pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
+        turns = " / ".join(f"{w.name} {w.turns}T × {w.parallel}p" for w in study.plan.windings)
+        context = (f"{core.name}   ·   {self.core_material}   ·   {self.stackup.cu_weight}"
+                   f"   ·   {turns}   ·   gap {self.gap_mm:g} mm")
+        return FrequencyWindow(self, study, context, study.defaults(self.default_f_khz, self.default_temp_C))
+
     def show_op(self):
         core, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
@@ -3072,10 +3086,30 @@ class CoilApp(tk.Tk):
                                  acr_3d_factor=p["factor"], t_adh_um=bond, B_start_mT=p["b_start"],
                                  waveform=shapes[p["shape"]], pcb_bottom_clearance_mm=bottom)
 
-        return self._analysis_window(
+        win = self._analysis_window(
             "op", "Operating point", fields, render,
             lambda fig, result, p, _report: visuals.figure_op(fig, result, plan, colors),
             lambda result, p: visuals.summarize_op(result, plan, colors))
+
+        def harmonics():
+            from planar_magnetics_frequency import FrequencyStudy, SHAPES
+            from planar_magnetics_frequency_ui import FrequencyWindow
+            # This analysis may still be open after edits in the design wizard.
+            # Preserve the original geometry and use the currents in this form.
+            study = FrequencyStudy(d, plan, stack, core, mat, gap_mm=gap, t_adh_um=bond,
+                                   pcb_bottom_clearance_mm=bottom)
+            values = study.defaults(350., 25.)
+            for key in ("v", "on", "f", "t"):
+                values[key] = win.entries[key].get()
+            for name in study.names:
+                values["amp_"+name] = win.entries[name].get()
+            shape = shapes[win.entries["shape"].get()]
+            values["shape"] = next((s for s, k in SHAPES.items() if k == shape), study.default_shape)
+            return FrequencyWindow(win, study, win.context + f"   ·   gap {gap:g} mm", values)
+
+        win.harmonics_button = ttk.Button(win.copy_button.master, text="Harmonics & RLC…", command=harmonics)
+        win.harmonics_button.pack(side="right", before=win.status_label, padx=5)
+        return win
 
     def show_q3d_layers(self):
         """v7.9: a Q3D one-net-per-layer capacitance matrix, reduced to the

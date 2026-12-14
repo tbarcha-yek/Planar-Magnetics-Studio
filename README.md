@@ -1,6 +1,10 @@
-# Planar Magnetics Studio 7.23.0
+# Planar Magnetics Studio 7.24.0
 
-Select **? Help** in a design stage, analysis or export, or press **F1** in a field. The 29 offline topics cover winding setup, solver choice, waveforms, matrix interpretation and export conditions. At smaller sizes use the **Inputs** tab and the **Show** list. See the [audit, corrections and validation limits](AUDIT_7_22.md).
+**Design review → Harmonics & RLC** calculates winding losses at each harmonic of a switching waveform and models current redistribution through the layer capacitances. Open it from **Operating point** to carry over the current inputs. The original 1D operating-point result stays available for comparison.
+
+To try it, load [the gapped flyback](examples/02_flyback_gapped.json), select **Harmonic loss → Current file**, then open [05_flyback_currents.csv](examples/05_flyback_currents.csv). Set **Highest harmonic** to 21 and select **Calculate**. For a sine, set S1 to zero to investigate open-winding heat. See the [walkthrough, equations and validation limits](HARMONICS_RLC.md).
+
+Select **? Help** in a design stage, analysis or export, or press **F1** in a field. The 31 offline topics cover winding setup, solver choice, waveforms, matrix interpretation and export conditions. At smaller sizes use the **Inputs** tab and the **Show** list. See the [audit, corrections and validation limits](AUDIT_7_22.md).
 
 **Coupled foil** is the default in **Design review → AC resistance**. It solves AC resistance and inductance together at one frequency. Select **Standard** or **Fine** under **Field mesh** and choose **Recompute** after changing inputs. The operating-point calculation, circuit exports and toolkit API retain their existing defaults.
 

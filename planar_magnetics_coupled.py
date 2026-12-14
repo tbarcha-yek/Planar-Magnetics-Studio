@@ -308,6 +308,10 @@ def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh):
     planar = linalg.block_diag(*(np.kron(np.eye(order),rate*forms[:3].sum(axis=0))
                                for rate,forms in zip(rates,grams)))
     transform,paths,lengths,owners,axial_l = barrel_network(d,foils,meta,slices,top)
+    # This basis change is a permutation except for a few eliminated rim
+    # currents. Keep every coefficient, but skip the zeros when transforming
+    # the two dense field operators at each harmonic.
+    transform = sparse.csr_matrix(transform)
     area = np.pi*meta["via_cyl_r"]**2
     if d.via_drill_mm is not None:
         wall = d.via_plating_um/1000

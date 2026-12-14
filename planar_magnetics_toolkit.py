@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.23.0  (__version__ below)
+TOOLKIT VERSION v7.24.0  (__version__ below)
+  v7.24.0 Per-harmonic field losses and distributed foil RLC networks.
   v7.23.0 Studio terminal comparisons use the winding port and regional loss matrices.
   v7.22.0 Resolve narrow foil slits, correct air-core returns, loss reporting and Q3D references.
   v7.21.0 Cylindrical layers, 3D return potential and coupled foil currents.
@@ -985,7 +986,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.23.0"
+__version__ = "7.24.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
