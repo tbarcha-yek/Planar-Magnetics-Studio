@@ -91,7 +91,7 @@ def _contact_currents(mask, electrode, n_sites, pitch_m):
     return dx @ (volts / pitch_m), dy @ (volts / pitch_m)
 
 
-def _loop_streams(d, sx, sy, cells, pitch_mm, enriched):
+def _loop_streams(d, sx, sy, cells, pitch_mm, enriched, coupled=False):
     """Finite radial/angular body modes and localized modes at each root and pad.
 
     A scalar stream function lives on each complete elementary loop (plaquette).
@@ -118,6 +118,14 @@ def _loop_streams(d, sx, sy, cells, pitch_mm, enriched):
             streams.extend((radial * np.cos(2 * angle), radial * np.sin(2 * angle)))
         if order <= (2 if enriched else 1):
             streams.extend((radial * np.cos(3 * angle), radial * np.sin(3 * angle)))
+    if coupled:
+        # Resolve current return near the two radial edges and its angular
+        # modulation by the two legs. Stream functions vanish on the slit.
+        for edge in (r-d.r_in_win, d.r_out_win-r):
+            for scale in (pitch_mm, max(2*pitch_mm, width/8)):
+                wall = np.maximum(0.,edge)
+                envelope = np.exp(-wall/scale)*np.minimum(wall, distance)/scale
+                streams.extend([envelope, envelope*np.cos(2*angle), envelope*np.sin(2*angle)])
     for sign in (-1, 1):
         # Centers in the two broad pad transitions and in the narrower ends.
         # The scales are set by actual foil and pad dimensions.
@@ -163,7 +171,7 @@ def _rim_streams(mask, electrode, count, cells, pitch_mm, radius):
 
 
 @lru_cache(maxsize=2)
-def _basis(geometry, rot_deg, pitch_mm, chi, enriched):
+def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False):
     d = pm.Derived(*geometry)
     n = int(np.ceil(_outer_radius(d) / pitch_mm)) + 2
     if 2 * n + 1 > 337:
@@ -194,7 +202,7 @@ def _basis(geometry, rot_deg, pitch_mm, chi, enriched):
     a = np.deg2rad(rot_deg)
     sx = np.cos(a) * x + np.sin(a) * y
     sy = -np.sin(a) * x + np.cos(a) * y
-    streams = _loop_streams(d, sx, sy, cells, pitch_mm, enriched)
+    streams = _loop_streams(d, sx, sy, cells, pitch_mm, enriched, coupled)
     if d.via_drill_mm is not None:
         streams.extend(_rim_streams(mask, electrode, len(holes) // 2, cells, pitch_mm, d.r_cap))
     k_transport = tx.shape[-1]
@@ -220,7 +228,7 @@ def _basis(geometry, rot_deg, pitch_mm, chi, enriched):
     return coords, jx[..., :retained], jy[..., :retained]
 
 
-def sheet_basis(d, foil, pitch_mm, *, chirality=1, enriched=None):
+def sheet_basis(d, foil, pitch_mm, *, chirality=1, enriched=None, coupled=False):
     """Return coords_mm and Jx/Jy[ny,nx,mode] in A/m per unit coefficient.
 
     Jx is located half a pitch right of its indexed grid node, Jy half a pitch
@@ -234,4 +242,4 @@ def sheet_basis(d, foil, pitch_mm, *, chirality=1, enriched=None):
     geom = tuple(getattr(d, f.name) for f in fields(d))
     if enriched is None:
         enriched = pitch_mm < sheet_pitch_mm(d, "standard") * (1 - 1e-8)
-    return _basis(geom, float(foil.rot_deg) % 360, float(pitch_mm), chirality, enriched)
+    return _basis(geom, float(foil.rot_deg) % 360, float(pitch_mm), chirality, enriched, coupled)

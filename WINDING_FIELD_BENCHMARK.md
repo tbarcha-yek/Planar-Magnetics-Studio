@@ -1,8 +1,79 @@
 # Winding-field benchmark
 
+## PM_FWX_01 at 500 kHz and 100 °C in 7.21.0
+
+**The closed rings, reconstructed PCB resistance and boundary-lead R and L pass the 5% entrywise test on both meshes.** Jumper R22 misses on the fine mesh. Some winding losses and short-circuit quantities miss by considerably more. These are comparisons to the saved [Maxwell cases](maxwell_tests/eddy_comparison/README.md) on one design at one operating point. No new Maxwell solve was run.
+
+Run `python benchmark_boundary.py` and `python benchmark_boundary.py --mesh fine`. Add `--solver horseshoe` for the earlier PCB model. The script reports all entries, short-circuit results and regional losses in winding order P1, S1. It reverses Maxwell's S1 reference to match Studio. Both mutual entries change sign together. The app uses RMS currents. For these comparisons the input amplitudes are peak amperes, so the script includes the factor ½ in the loss.
+
+### Matrix entries
+
+The tables give the independent entries of symmetric matrices. R is in mΩ and L in µH. Errors are relative to Maxwell. The earlier version column uses the 7.20.0 standard-mesh board with the same boundary extension where applicable.
+
+| Copper and terminals | Entry | Maxwell | 7.20 | 7.21 standard | Error | 7.21 fine | Error |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Closed rings | R11 | 45.4969 | 50.2581 | 45.2968 | −0.44% | 45.3524 | −0.32% |
+| | R12 | 11.3676 | 13.3255 | 11.2716 | −0.84% | 11.2863 | −0.72% |
+| | R22 | 5.9121 | 6.7097 | 5.8604 | −0.88% | 5.8635 | −0.82% |
+| | L11 | 194.0518 | 222.4028 | 192.8803 | −0.60% | 193.0747 | −0.50% |
+| | L12 | 77.6192 | 88.9596 | 77.1506 | −0.60% | 77.2283 | −0.50% |
+| | L22 | 31.0477 | 35.5839 | 30.8602 | −0.60% | 30.8914 | −0.50% |
+| Top-fed PCB | R11 | 49.4055 | 53.9765 | 50.6523 | +2.52% | 50.2654 | +1.74% |
+| | R12 | 10.7109 | 11.9271 | 11.1298 | +3.91% | 11.0278 | +2.96% |
+| | R22 | 7.3175 | 8.0276 | 7.0965 | −3.02% | 7.0321 | −3.90% |
+| Boundary leads included | R11 | 52.0182 | 54.6884 | 51.3642 | −1.26% | 50.9773 | −2.00% |
+| | R12 | 11.1238 | 11.9271 | 11.1298 | +0.05% | 11.0278 | −0.86% |
+| | R22 | 8.0701 | 8.7396 | 7.8085 | −3.24% | 7.7440 | −4.04% |
+| | L11 | 194.6113 | 222.4229 | 192.8956 | −0.88% | 193.0913 | −0.78% |
+| | L12 | 77.8364 | 88.9600 | 77.1479 | −0.88% | 77.2262 | −0.78% |
+| | L22 | 31.1433 | 35.5924 | 30.8682 | −0.88% | 30.8995 | −0.78% |
+| Jumper and pins included | R11 | 51.6174 | 54.6939 | 51.6105 | −0.01% | 51.2236 | −0.76% |
+| | R12 | 10.7183 | 11.9271 | 11.1298 | +3.84% | 11.0278 | +2.89% |
+| | R22 | 7.8495 | 8.3574 | 7.5042 | −4.40% | 7.4398 | **−5.22%** |
+
+**PCB-only L has no matching saved Maxwell reference.** The standard-mesh top-fed PCB gives L11, L12 and L22 of 192.886440, 77.148114 and 30.861714 µH. Maxwell's jumper values are 194.406929, 77.758030 and 31.106036 µH including the closure. Studio adds jumper copper resistance only. The script prints those L differences as diagnostics and excludes them from the pass count.
+
+The three PCB resistance entries come from the three separately adapted **Inside PCB** heat reports. The lead heat is removed, while the leads still influence the Maxwell fields. Repeating that reconstruction with the lead heat included differs from Maxwell's direct boundary R matrix by up to 1.99%. This is a consistency check on the references, with no adjustment to either prediction or threshold.
+
+### Where the loss goes
+
+| Peak drive in A | PCB copper | Maxwell mW | 7.21 standard mW | Error | 7.21 fine mW | Error |
+|---|---|---:|---:|---:|---:|---:|
+| (1, 0) | P1 | 12.456986 | 13.441406 | +7.90% | 13.253386 | +6.39% |
+| | S1 | 12.245772 | 11.884732 | −2.95% | 11.879299 | −2.99% |
+| (0, 1) | P1 | 0.978015 | 0.519104 | **−46.92%** | 0.501183 | **−48.76%** |
+| | S1 | 2.680749 | 3.029167 | +13.00% | 3.014847 | +12.46% |
+| (1, −2.5) | P1 | 10.110545 | 9.639336 | −4.66% | 9.594867 | −5.10% |
+| | S1 | 10.682309 | 10.039112 | −6.02% | 9.943631 | −6.91% |
+| | Total | 20.792854 | 19.678448 | **−5.36%** | 19.538498 | **−6.03%** |
+
+For these balanced peak currents, PCB power in mW is **0.5 R11 − 2.5 R12 + 3.125 R22** with resistance in mΩ. The three standard-mesh errors contribute +0.623, −1.047 and −0.691 mW. Their sum is −1.114 mW. The mutual term has the largest effect. With only S1 driven, P1 heat is down from 0.661 mW in 7.20.0 to 0.519 mW. The open-primary estimate has regressed despite a better R22. Total R constrains the sum over all copper and cannot establish how much each winding dissipates.
+
+### Leakage and fixture checks
+
+The shorted-secondary case uses the complex input impedance Z11 − Z12 Z21 / Z22. The balanced case applies a fixed opposing 5:2 current ratio. Both emphasize small differences between large terms.
+
+| Quantity | Maxwell | Standard | Error | Fine | Error |
+|---|---:|---:|---:|---:|---:|
+| Ring Lsc, nH | 4.0625 | 4.0421 | −0.50% | 4.0207 | −1.03% |
+| Boundary Lsc, nH | 74.7125 | 82.1081 | +9.90% | 81.9199 | +9.65% |
+| Boundary Rsc, mΩ | 46.8249 | 44.5064 | −4.95% | 44.2266 | −5.55% |
+| Boundary balanced, mW | 23.4188 | 22.2593 | −4.95% | 22.1194 | −5.55% |
+| Jumper balanced, mW | 23.5427 | 21.4317 | −8.97% | 21.2917 | −9.56% |
+
+The boundary benchmark adds isolated round-lead impedance, axial mutual inductance and images in the top and bottom planes with fixed board currents. Side boundaries, ferrite coupling to the leads and redistribution caused by those leads are omitted. The jumper calculation includes pin skin effect and current crowding across a curved rectangular arc. It omits the bend, pin spreading, proximity to the board and the closure's magnetic contribution to terminal L. These omissions are plausible sources of residual error. The saved data do not isolate them. A matched pad-port impedance and regional heat export from the same discretization would separate fixture error from board error.
+
+### What is solved
+
+- **1D foil network** uses the cylindrical factor 2π / ln(ro/ri) in the foil diffusion and spacer equations, together with geometric via resistance. The layer tests check the phasor formulation of [Wei et al.](https://doi.org/10.19595/j.cnki.1000-6753.tces.250998) and the analytical network of [Pniak et al.](https://doi.org/10.1109/TPEL.2022.3203515). The PCB comparison above uses the more detailed Coupled foil model.
+- **Closed annuli** use the annular eddy-current solution with ideal links. **Coupled foil** expands each transport, contact transfer and local circulating current through the copper depth. All modes share one impedance solve with the physical barrels. The radial–axial field handles the angular mean. A spatial Fourier integral handles the remaining planar components. The yoke image approximation applies only to closed local loops. An interrupted path needs the field of its complete return.
+- **Magnetic return** uses a 3D unit ampere-turn potential in the high-permeability ferrite and surrounding air for matching ungapped halves. The same boundary distribution drives and measures the window field. Slit and leg orientation enter the angular contribution. Gapped, bonded or asymmetric cores fall back to an axisymmetric magnetic return. This hybrid analytical and numerical model assumes linear permeability.
+- **Resolution** changes from three to four depth modes, 40 to 64 radial foil divisions and 64 to 96 cells along the longer core half-axis. The contacted mesh refines the base pitch by 1.4 and 1.8 respectively. A preliminary coarser board grid with fewer edge and angular modes gave about +7.9% in R12. The two reported meshes move PCB R22 by about 0.9% and open-primary heat by 3.5%. This does not establish convergence of local loss.
+- **Calibration** uses no Maxwell-derived multiplier, via entry factor, adjusted permeability or fitted loss split in the new coupled or ring solvers. The measurements live in benchmark and test code. Earlier models remain separately selectable. The legacy ideal-feed 2D calculation still uses its original via entry factor.
+
 ## PM_FWX_01 PCB copper in 7.20.0
 
-Run `python benchmark_boundary.py` and `python benchmark_boundary.py --mesh fine`. Both use **Horseshoe sheet** with top-fed PCB terminals at 500 kHz and 100 °C. The default **2D field** and the operating-point harmonic model remain separate. The script compares against the **Inside PCB** rows from the [three boundary-lead tests](maxwell_tests/eddy_comparison/README.md). The lead losses are excluded. The external leads can still influence current distribution in Maxwell. Studio does not model their field.
+Run `python benchmark_boundary.py --solver horseshoe` and `python benchmark_boundary.py --solver horseshoe --mesh fine`. Both use **Horseshoe sheet** with top-fed PCB terminals at 500 kHz and 100 °C. The default **2D field** and the operating-point harmonic model remain separate. The script compares against the **Inside PCB** rows from the [three boundary-lead tests](maxwell_tests/eddy_comparison/README.md). The lead losses are excluded. The external leads can still influence current distribution in Maxwell. Studio does not model their field.
 
 ### Resistance matrix
 

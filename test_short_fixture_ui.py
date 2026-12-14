@@ -1,4 +1,5 @@
 """Exercise the short-circuit window's worker, chart, and copied engineering tables."""
+import importlib.util
 import unittest
 from threading import Event
 from types import SimpleNamespace
@@ -14,18 +15,23 @@ import planar_magnetics_visuals as visuals
 
 
 class ShortFixtureViewTests(unittest.TestCase):
+    @staticmethod
+    def app_for(design):
+        return SimpleNamespace(
+            coil_state=(design.core, None, design.geometry, None),
+            winding_plan=design.plan, stackup=design.stack, default_f_khz=500,
+            default_temp_C=100, gap_mm=design.gap_mm, t_adh_um=design.adhesive_um,
+            pcb_c_bot_mm=None, _current_mat=lambda: design.material,
+            _analysis_window=lambda *args, **kwargs: (args[2], kwargs["background"]))
+
     @classmethod
     def setUpClass(cls):
         design = bench.load_design(bench.TRANSFORMER)
         cls.plan, cls.stack = design.plan, design.stack
         # Exercise the same worker as the Tk window while selecting a drive
         # unrelated to the short, which is always normalized to 1 A RMS.
-        app = SimpleNamespace(coil_state=(design.core, None, design.geometry, None),
-                              winding_plan=cls.plan, stackup=cls.stack, default_f_khz=500,
-                              default_temp_C=100, gap_mm=design.gap_mm, t_adh_um=design.adhesive_um,
-                              pcb_c_bot_mm=None, _current_mat=lambda: design.material,
-                              _analysis_window=lambda *args, **kwargs: kwargs["background"])
-        worker = studio.CoilApp.show_acr(app)
+        cls.app = cls.app_for(design)
+        _, worker = studio.CoilApp.show_acr(cls.app)
         cls.result = worker({"solver": "1D foil network + sweep", "ports": "S1 → P1",
                              "f": 500, "t": 100, "I P1": 0, "I S1": 3})(Event())
 
@@ -64,6 +70,47 @@ class ShortFixtureViewTests(unittest.TestCase):
         visuals.figure_acr(fig, single, None, self.plan, self.stack, colors, view="short")
         headings = {art.get_text() for art in fig.axes[0].texts}
         self.assertTrue({"Foils", "Link vias", "Feed vias", "Closure", "Total"}.issubset(headings))
+
+    @unittest.skipUnless(importlib.util.find_spec("scipy"), "Coupled foil requires SciPy")
+    def test_coupled_foil_model_reports_both_port_references_and_draws_all_views(self):
+        fields, worker = studio.CoilApp.show_acr(self.app)
+        self.assertIn("Coupled foil", fields[0][3])
+        self.assertNotIn("Coupled foil + sweep", fields[0][3])
+        report = worker({"solver": "Coupled foil", "ports": "P1 → S1", "f": 500, "t": 100,
+                         "I P1": 1, "I S1": 0})(Event())
+        matrix = report["matrix"]
+        self.assertEqual(matrix["solver"], "coupled")
+        metrics, tables = dialogs._report_data("acr", report)
+        self.assertEqual(dict(metrics)["Winding-loss model"], "Coupled foil")
+        rows = {title: data for title, _, data in tables}
+        self.assertIn("Axisymmetric", dict(rows["Drive and model"])["Spacer energy"])
+        self.assertIn("3D core", dict(rows["Drive and model"])["Magnetic return"])
+        self.assertTrue(any(title.startswith("Foil-region loss") for title in rows))
+        pcb = matrix["maxwell_top_board"]
+        for title, source, scale, tolerance in (
+            ("Copper resistance matrix (mΩ)", matrix["R_ohm"], 1e3, 5.1e-7),
+            ("Device inductance matrix (µH)", matrix["L_field_H"], 1e6, 5.1e-10),
+            ("Top-fed PCB resistance matrix, excluding fixture (mΩ)", pcb["R_ohm"], 1e3, 5.1e-7),
+            ("Top-fed PCB inductance matrix, excluding fixture (µH)", pcb["L_field_H"], 1e6, 5.1e-10),
+        ):
+            printed = np.asarray([row[1:] for row in rows[title]], float)
+            np.testing.assert_allclose(printed, np.asarray(source) * scale, atol=tolerance, rtol=0)
+
+        colors = pm.winding_colors(self.plan)
+        summary = visuals.summarize_acr(report, self.plan, colors, self.stack.cu_weight)
+        for view in ("losses", "matrix", "stack", "regions", "short"):
+            self.assertIn(view, summary["views"])
+            visuals.figure_acr(Figure(figsize=(11, 6)), report, None, self.plan, self.stack, colors, view=view)
+
+    @unittest.skipUnless(importlib.util.find_spec("scipy"), "Coupled foil requires SciPy")
+    def test_coupled_foil_fallback_report_for_gapped_inductor(self):
+        app = self.app_for(bench.load_design(bench.INDUCTOR))
+        _, worker = studio.CoilApp.show_acr(app)
+        report = worker({"solver": "Coupled foil", "f": 500, "t": 100, "I P1": 1})(Event())
+        rows = {title: data for title, _, data in dialogs._report_data("acr", report)[1]}
+        self.assertIn("Axisymmetric fallback", dict(rows["Drive and model"])["Magnetic return"])
+        self.assertIn("Device inductance matrix (µH)", rows)
+        self.assertFalse(any("Top-fed" in title for title in rows))
 
 
 if __name__ == "__main__":

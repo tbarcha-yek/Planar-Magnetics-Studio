@@ -1,6 +1,8 @@
-# Planar Magnetics Studio 7.20.0
+# Planar Magnetics Studio 7.21.0
 
-**Horseshoe sheet** now solves current sharing through individual pad contacts and via barrels together with the foil currents. For PM_FWX_01 at 500 kHz and 100 °C, balanced PCB loss is 22.26 mW against 20.79 mW in Maxwell. With only the secondary driven, open-primary heat is still 32% low. Run `python benchmark_boundary.py` for the [PCB resistance matrix and per-winding comparison](WINDING_FIELD_BENCHMARK.md).
+**Coupled foil** solves the AC resistance and inductance matrices together at one frequency. In **Design review → AC resistance**, choose **Coupled foil → Recompute → Results**. Read the device and top-fed PCB matrices separately. The top-fed results include the terminal vias and exclude the external test fixture. **2D field** remains the default. The operating-point calculation and circuit exports retain their existing models.
+
+For PM_FWX_01 at 500 kHz and 100 °C, both mesh settings put the reconstructed PCB resistance entries and the boundary-lead R and L entries within 5% of the saved Maxwell values. The largest fine-mesh boundary error is 4.04%. The jumper secondary resistance falls 5.22% low on the fine mesh. Balanced PCB heat, short-circuit inductance and individual winding heat need separate checks. See the [matrix, loss and mesh comparisons](WINDING_FIELD_BENCHMARK.md).
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
@@ -39,10 +41,16 @@ Open **Design review → AC resistance**. Set copper temperature, frequency and 
 | **R matrix** | The winding-port copper resistance matrix in mΩ. A diagonal includes the heat in every winding when that port is excited with every other port open. Opposing currents can reduce the total loss through the mutual terms. |
 | **Winding losses** | Copper heat in each winding for the currents entered. Set primary current to 1 A RMS and secondary current to 0 A to see heating in the open secondary. |
 | **Stackup** | The net current magnitude and phase and the watts in each foil, in physical board order. Link-via loss contributes to the total copper loss. The magnetic energy stored in each interlayer space is reported in joules. A space with substantial stored energy is a candidate for a spacing or winding-order comparison. |
-| **Foil regions** | Select **Horseshoe sheet** to see how much copper loss occurs on either side of the winding and in its projecting tips for the entered winding currents. |
+| **Foil regions** | Select **Coupled foil** or **Horseshoe sheet** to see how much copper loss occurs on either side of the winding and in its projecting tips for the entered winding currents. |
 | **Short circuit** | Choose a driven and shorted winding. The driven port carries 1 A RMS, the shorted winding has zero terminal voltage and every other port is open. Read the input resistance, apparent input inductance and complex current ratio. Select a sweep solver to see how the short-circuit resistance and inductance vary with frequency. |
 
 Each spacer extends from one occupied foil face to the next over their common winding width. A blank layer between these foils contributes to the same dielectric span. Its energy is the cycle average for the entered RMS currents. The total displayed spacer energy covers these regions only. The core, copper and the space outside the winding footprint can store additional energy, especially with an open winding.
+
+### Coupled foil
+
+The same set of currents describes redistribution in the plane, through the copper thickness and between parallel foils. The calculation includes the slit, individual contact rims, via barrel paths and their partial inductances. Matching ungapped halves with no adhesive use a 3D ferrite and air potential to calculate the field from net ampere-turns. For a gap, bondline or asymmetric pair the report flags the axisymmetric fallback. Spacer energy uses the axisymmetric part of the field. The coupled model needs SciPy and runs at one frequency per solve.
+
+For the Maxwell comparison, use the same core, material, layer stack, position, frequency and temperature. The UI accepts **RMS** currents. Divide Maxwell peak currents by √2 for comparable watts. For PM_FWX_01 the balanced case uses +0.707107 A and −1.767767 A RMS.
 
 ### Comparing horseshoe and terminal designs
 
@@ -54,13 +62,13 @@ The horseshoe solve uses the actual slit, pads and barrel positions and solves f
 
 ### Comparing the PCB with a Maxwell fixture
 
-In **Short circuit**, the device result uses Studio's winding ports. The fixture comparison feeds both terminals of each winding from the top face of the PCB, as the exported Maxwell jumper does. Studio solves current division again with the resistance of each barrel segment between foil taps. Horseshoe sheet also includes the partial inductance of the axial paths. It then adds the series copper resistance of the external pins and closure arc and solves for the shorted winding current. The comparison reuses the axisymmetric solution for both terminal connections.
+In **Short circuit**, the device result uses Studio's winding ports. The fixture comparison feeds both terminals of each winding from the top face of the PCB, as the exported Maxwell jumper does. Studio solves current division again with the resistance of each barrel segment between foil taps. Horseshoe sheet and Coupled foil also include the partial inductance of the axial paths. Coupled foil resolves skin and edge currents across the jumper arc. It then adds the series copper resistance of the external pins and closure arc and solves for the shorted winding current. The comparison reuses the axisymmetric solution for both terminal connections.
 
 Read the winding loss breakdown to see how much heat falls in foils, inter-turn links, terminal barrels and the above-board fixture. All displayed powers use 1 A RMS at the driven port. For a Maxwell test with 1 A peak, divide those powers by two. The closure model estimates copper resistance only. The apparent inductance at the device ports excludes the magnetic field of the external pins and arc.
 
 **2D field** resolves copper current across foil width and thickness, includes physical gap and bondline fringing, and solves the complex currents in parallel foils. The nominal angular extent of the ER/EQ yokes and return legs enters an axisymmetric model. Slits, tabs, terminal fixture loss, angular field variation and AC redistribution within via barrels limit comparison with a 3D model.
 
-**1D foil network** is a faster comparison for stack order and parallel sharing. It accounts for through-thickness diffusion and field energy between layers, then solves the series/parallel connections for complex foil currents. Its wide-foil approximation assumes a uniform field across the foil width and omits local gap fringing. Use **2D field + sweep** or **1D foil network + sweep** for a frequency sweep. **1D layers** retains the earlier equal-share Dowell analysis. **Operating point** continues to use its own 1D harmonic copper-loss calculation.
+**1D foil network** is a faster comparison for stack order and parallel sharing. It accounts for through-thickness diffusion and field energy between layers, then solves the series/parallel connections for complex foil currents. It uses a cylindrical 1/r field across the annulus, geometric barrel resistance and no local gap fringing. Use **2D field + sweep** or **1D foil network + sweep** for a frequency sweep. **1D layers** retains the earlier equal-share Dowell analysis. **Operating point** continues to use its own 1D harmonic copper-loss calculation.
 
 At 500 kHz and 100 °C, the 5:2 PM_FWX_01 transformer's 2D matrix gives 30.58 mΩ at the primary with the secondary shorted. Reducing the Maxwell matrix for the same terminal condition gives 47.32 mΩ. With 1 A peak primary current, those values correspond to 15.29 and 23.66 mW. The separately solved balanced Maxwell excitation produced 23.62 mW. Reported open-circuit self inductance and the apparent inductance seen with a short are distinct terminal conditions.
 
@@ -484,6 +492,7 @@ py -m unittest discover -v
 For scripts that import the toolkit:
 
 - `ac_resistance_matrix(..., solver="2d", mesh="standard")` returns the default 2D matrix. Supply the design’s core, material, gap, adhesive and PCB position. Calls that omit a material use the bundled 3F36 nominal permeability and mark that assumption in the result. Use `mesh="fine"` for a mesh comparison. `solver="1d"` uses the earlier layer model. Explicit legacy face-return or MMF-share arguments select that model when the solver is omitted.
+- Use `solver="coupled"` with `terminal_feed="maxwell_top"` for a top-fed board or `include_top_feed=True` for both reference planes. The keys `R_ohm` and `L_field_H` give matrices in winding order. The second result is under `maxwell_top_board`. Use `solver="rings"` with ideal connections to compare closed annuli.
 - Use `solver="horseshoe"` for the contacted sheet model. Pass the result and signed or complex RMS currents to `stackup_field_profile(matrix, currents)`. Every active foil has a `zone_loss_W` entry with the three main regions and the two overlapping probes. The field solver derives the DC resistance of each sheet from its own solved contacts. Choose `mesh="fine"` to refine the spatial grid and add more sheet-current modes.
 - Pass signed or complex RMS currents to `matrix_copper_loss(matrix, currents)` for total and regional heating. A 2D region's Hermitian loss matrix is encoded in `regions_ohm` and `regions_imag_ohm`. The full device matrix is real and symmetric. Sheet-current transfer matrices and zero-based active layer indices are returned for independent checks.
 

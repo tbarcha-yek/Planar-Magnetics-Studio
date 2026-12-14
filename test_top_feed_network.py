@@ -53,13 +53,11 @@ class TopFeedBenchTests(TestCase):
         self.assertNotIn("maxwell_top_board", top)
         np.testing.assert_allclose(single["R_ohm"], top["R_ohm"])
         np.testing.assert_allclose(single["L_field_H"], top["L_field_H"])
-        # The old factor also lumps terminal effects. Matched-board axial
-        # barrel heat uses actual plating area on the links and terminals.
+        # Both cylindrical feed options use the actual plated cross-section.
         g = self.design.geometry
         self.assertAlmostEqual(top["barrel_ohm_per_mm"], pm._rho_cu(100.) /
                                (g.vias_per_site * np.pi * (g.via_drill_mm - .035)*.035))
-        self.assertAlmostEqual(orig["barrel_ohm_per_mm"] / top["barrel_ohm_per_mm"],
-                               pm.VIA_ENTRY_FACTOR)
+        self.assertAlmostEqual(orig["barrel_ohm_per_mm"], top["barrel_ohm_per_mm"])
         self.assertGreater(np.max(abs(np.array(top["sheet_current_real"]) -
                                       np.array(orig["sheet_current_real"]))), .001)
         with self.assertRaisesRegex(ValueError, "terminal_feed"):

@@ -303,6 +303,13 @@ def _number(value, digits=3, scale=1):
     return f"{value * scale:.{digits}f}"
 
 
+def _coupled_core_description(model):
+    """Use the actual field solve rather than guessing from the entered gap."""
+    if model["core_3d"]:
+        return "3D core and air return"
+    return "Axisymmetric fallback. The 3D solve requires matching ungapped halves without a bondline"
+
+
 def _report_data(kind, result):
     """Produce unit-labelled tables from the same solve used for the plots."""
     r = result
@@ -412,28 +419,45 @@ def _report_data(kind, result):
                  ("Model", model["kind"]),
                  ("Model, net MMF", model["net_mmf"]),
                  ("Model, gap fringing", model["gap_fringing"])]
-        if solver in ("2d", "horseshoe"):
-            mesh_label = "Sheet grid (x × y nodes)" if solver == "horseshoe" else "Field mesh (radial × axial cells)"
+        sheet_solver = solver in ("horseshoe", "coupled")
+        if solver == "2d" or sheet_solver:
+            mesh_label = "Sheet grid (x × y nodes)" if sheet_solver else "Field mesh (radial × axial cells)"
             facts.extend([(mesh_label, " × ".join(map(str, matrix["mesh_shape"]))),
                           ("Core model", "Lossless linear ferrite, µr = %g" % model["mu_r"]),
                           ("Core mating", model["mating"])])
         if coupled:
-            facts.append(("Parallel foils", "Coupled foil currents with resistive via taps"))
-            if solver == "horseshoe":
-                facts.extend([("Slits and landing pads", "Finite sheet paths with individual barrel contacts"),
-                              ("Vertical current paths", "Lumped barrel resistance"),
-                              ("Axisymmetric excess foil heat", "Half assigned to each annular half"),
+            facts.append(("Parallel foils", "Solved with individual via paths" if sheet_solver
+                          else "Coupled foil currents with resistive via taps"))
+            if sheet_solver:
+                facts.extend([("Slits and landing pads", model["contacts"]),
+                              ("Vertical current paths", model["barrels"]),
                               ("Foil region coordinates", "Local +y points toward the winding terminals"),
                               ("Opposite / facing / tips", "y < 0 / 0 to outer ring radius / beyond that radius")])
+                if solver == "coupled":
+                    facts.extend([("Magnetic return", _coupled_core_description(model)),
+                                  ("Foil currents", "In-plane and thickness modes solved together"),
+                                  ("Spacer energy", "Axisymmetric reference field")])
+                else:
+                    facts.append(("Axisymmetric excess foil heat", "Half assigned to each annular half"))
             else:
                 facts.append(("Slits and landing pads", "DC path correction only"))
         if back:            # every matrix entry is a drive with a net MMF, so the share belongs to it
             facts.append(("Net MMF returned at the joint (%)", f"{100 * back['joint_share']:.0f}"))
         table("Drive and model", ("Quantity", "Value"), facts)
         names = matrix["names"]
-        table("Copper resistance matrix (mΩ)", ("Winding", *names),
-              ((name, *(_number(round(x * 1e3, 6) + 0.0, 6) for x in row))
-               for name, row in zip(names, matrix["R_ohm"])))
+        def port_table(title, array, scale, decimals):
+            table(title, ("Winding", *names),
+                  ((name, *(_number(round(x * scale, decimals) + 0.0, decimals) for x in row))
+                   for name, row in zip(names, array)))
+
+        port_table("Copper resistance matrix (mΩ)", matrix["R_ohm"], 1e3, 6)
+        if "L_field_H" in matrix:
+            # Preserve enough digits to reconstruct small short-circuit leakage.
+            port_table("Device inductance matrix (µH)", matrix["L_field_H"], 1e6, 9)
+            if "maxwell_top_board" in matrix:
+                pcb = matrix["maxwell_top_board"]
+                port_table("Top-fed PCB resistance matrix, excluding fixture (mΩ)", pcb["R_ohm"], 1e3, 6)
+                port_table("Top-fed PCB inductance matrix, excluding fixture (µH)", pcb["L_field_H"], 1e6, 9)
         table("This drive from the matrix", ("Term", "mW"),
               [(f"{who[0]} diagonal" if len(who) == 1 else f"{who[0]} × {who[1]} pair",
                 _number(round(watts * 1e3, 4) + 0.0, 4)) for who, watts in drive["terms"]]
@@ -1194,8 +1218,9 @@ class AnalysisWindow(tk.Toplevel):
                                   "Fixture current and heat use the resulting short-circuit solution and the "
                                   f"same {result['matrix']['model_parts']['mating']} core-mating assumption as the device. "
                                   "The model omits the fixture's magnetic fields and associated proximity losses. "
-                                  "The inductance shown applies only to the device. Losses are quoted at 1 A RMS; "
-                                  "for a 1 A peak sinusoidal drive, divide the reported watts by two.")
+                                  "The short-circuit inductance applies to the device. The top-fed matrix includes "
+                                  "terminal vias and excludes the external fixture. Short-circuit losses use 1 A RMS. "
+                                  "For a 1 A peak sinusoidal drive, divide the reported watts by two.")
                     elif result.get("fixture_unavailable"):
                         notes += "\nFixture layout unavailable: " + result["fixture_unavailable"]
                 for view, available in (("stack", "stack_profile" in result), ("short", "short" in result),
@@ -1272,6 +1297,11 @@ class AnalysisWindow(tk.Toplevel):
                     said.append("Axisymmetric field solution at %g kHz." % (result["f_hz"] / 1e3))
                 elif result["matrix"].get("solver") == "horseshoe":
                     said.append("Horseshoe sheet estimate. Open Foil regions for the loss distribution.")
+                elif result["matrix"].get("solver") == "coupled":
+                    model = result["matrix"]["model_parts"]
+                    said.append(_coupled_core_description(model) + ". See Results for R and L.")
+                    if not model["core_3d"]:
+                        self.status_label.configure(foreground=TONES["warn"])
                 elif result["matrix"].get("solver") == "layers":
                     said.append("1D foil diffusion with solved parallel currents. Gap-fringing fields are omitted.")
                 elif result.get("gapped") and abs(result.get("net_MMF", 0.0)) > 1e-9:

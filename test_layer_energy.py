@@ -5,8 +5,64 @@ import unittest
 import numpy as np
 
 from benchmark_winding_field import TRANSFORMER, load_design
-from planar_magnetics_layer_energy import solve_layer_foils
+from planar_magnetics_layer_energy import annular_strip_dimensions, solve_layer_foils
 import planar_magnetics_toolkit as pm
+
+
+class AnnularLayerTests(unittest.TestCase):
+    def test_annular_geometry_and_narrow_strip_limit(self):
+        for ri, ro in [(0, .1), (.1, .1), (.2, .1), (.1, np.inf), (np.nan, .1)]:
+            with self.assertRaises(ValueError):
+                annular_strip_dimensions(ri, ro)
+        ri = .01
+        length, width = annular_strip_dimensions(ri, ri + 1e-12)
+        np.testing.assert_allclose(length, 2*np.pi*(ri + width/2), rtol=1e-13)
+
+    def test_wei_phasor_losses_from_cumulative_mmf(self):
+        # Independent evaluation of Wei et al. eqs. 20–24. The term for
+        # a foil with zero transport current can remain nonzero.
+        ri, ro, t, rho = 4.475e-3, 9.525e-3, 70e-6, 2.2660256e-8
+        length, width = annular_strip_dimensions(ri, ro)
+        shape = 2*np.pi/np.log(ro/ri)
+        rng = np.random.default_rng(123)
+        amps = rng.normal(size=(64, 11)) + 1j*rng.normal(size=(64, 11))
+        amps[0, 1:] = 0.
+        v = np.cumsum(amps, axis=1)
+        for f in (250e3, 500e3, 750e3, 1e6):
+            delta = np.sqrt(rho/(np.pi*pm.MU0*f))
+            x = t/delta
+            unit = rho*shape/delta
+            skin = unit*(np.sinh(2*x)+np.sin(2*x))/(np.cosh(2*x)-np.cos(2*x))
+            prox = unit*(np.sinh(x)-np.sin(x))/(np.cosh(x)+np.cos(x))
+            expected = skin*abs(amps)**2 + prox*(abs(v-amps)**2 + abs(v)**2 - abs(amps)**2)
+            field = solve_layer_foils(length, width, t, np.full(10, 127e-6), rho, f, 0.)
+            heat = np.einsum('bi,nij,bj->bn', amps.conj(), field.region_resistance, amps)
+            np.testing.assert_allclose(heat, expected, rtol=1e-11, atol=1e-15)
+            np.testing.assert_allclose(field.dc_resistance_ohm, rho*shape/t, rtol=1e-13)
+
+    def test_network_preserves_contact_dc_and_cylindrical_excess(self):
+        # The DC substitution applies only to the transport current.
+        # In a 1:1 balanced pair each foil sees 1 A-turn on one face
+        # and zero on the other, independent of the MMF return profile.
+        base = load_design(TRANSFORMER)
+        plan = pm.WindingPlan("transformer", [pm.Winding("P1", "primary", 1),
+                                               pm.Winding("S1", "secondary", 1)])
+        stack = replace(base.stack, layer_windings=["P1", "S1"], layer_turns=[1, 1])
+        design = replace(base, plan=plan, stack=stack)
+        d = design.geometry
+        shape = 2*np.pi/np.log(d.r_out_win/d.r_in_win)
+        rho = pm._rho_cu(100.)*1e-3
+        t = pm.CU_WEIGHTS_UM[stack.cu_weight]*1e-6
+        x = t*np.sqrt(np.pi*500e3*pm.MU0/rho)
+        excess = rho*shape/t*(x*(np.sinh(2*x)+np.sin(2*x))/(np.cosh(2*x)-np.cos(2*x))-1)
+        contact = .0035
+        drive = np.array([1., -1.])
+        for freq, extra in ((1e-5, 0.), (500, excess)):
+            report = design.matrix(freq, "layers", R_turn_dc=contact, terminal_feed="maxwell_top")
+            heat = drive @ np.asarray(report["foil_regions_ohm"]) @ drive
+            np.testing.assert_allclose(heat, contact + extra, rtol=1e-12)
+            gap_L = drive @ np.asarray(report["spacer_L_H"]) @ drive
+            np.testing.assert_allclose(gap_L, pm.MU0*shape*stack.dielectric_mm*1e-3, rtol=1e-12)
 
 
 class CoupledLayerPhysicsTests(unittest.TestCase):

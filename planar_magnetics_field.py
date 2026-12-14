@@ -6,7 +6,7 @@ zero net current. An external circuit connects these ports into winding turns.
 The surrounding air and linear ferrite carry magnetic flux but dissipate no
 power in this winding-loss calculation.
 """
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from math import ceil, pi
@@ -142,7 +142,7 @@ def _face_reluctances(r_edges, z_edges, mu):
     return radial_left, radial_right, axial_bottom, axial_top
 
 
-def _field_matrix(r_edges, z_edges, mu_relative, copper_mass, omega):
+def _field_matrix(r_edges, z_edges, mu_relative, copper_mass, omega, *, window=False):
     """FV for u=r*A_phi, with u=0 on the axis and remote exterior boundaries."""
     from scipy.sparse import diags
 
@@ -157,10 +157,11 @@ def _field_matrix(r_edges, z_edges, mu_relative, copper_mass, omega):
     diag[1:] += radial
     diag[:, :-1] += axial
     diag[:, 1:] += axial
-    diag[0] += 2 * dz / (mu[0] * r[0]**2)
-    diag[-1] += 2 * dz / (mu[-1] * (r_edges[-1]**2 - r[-1]**2))
-    diag[:, 0] += 2 * nu[:, 0] * dr / dz[0]
-    diag[:, -1] += 2 * nu[:, -1] * dr / dz[-1]
+    if not window:
+        diag[0] += 2 * dz / (mu[0] * r[0]**2)
+        diag[-1] += 2 * dz / (mu[-1] * (r_edges[-1]**2 - r[-1]**2))
+        diag[:, 0] += 2 * nu[:, 0] * dr / dz[0]
+        diag[:, -1] += 2 * nu[:, -1] * dr / dz[-1]
 
     nr, nz = diag.shape
     # Flattening has z as the fast index. Block inter-row wraparound.
@@ -170,27 +171,31 @@ def _field_matrix(r_edges, z_edges, mu_relative, copper_mass, omega):
                  [-nz, -1, 0, 1, nz], shape=(nr*nz, nr*nz), format="csc")
 
 
-def _voltage_response(matrix, cells, conductances, observed):
-    from scipy.sparse.linalg import splu
-
+@contextmanager
+def _factor_context():
+    """Avoid BLAS oversubscription and serialize process-wide thread changes."""
     try:
         from threadpoolctl import threadpool_limits
     except ImportError:
         threadpool_limits = None
-    fields = np.empty((len(observed), len(cells)), dtype=complex)
-    rhs = np.zeros(matrix.shape[0], dtype=complex)
-    # Sparse elimination's many small BLAS operations can become orders of
-    # magnitude slower with multiple BLAS workers. The setting is scoped but
-    # process-wide; serialize its entry/exit when UI requests overlap.
     with _factor_lock:
         limit = threadpool_limits(limits=1, user_api="blas") if threadpool_limits else nullcontext()
         with limit:
-            factor = splu(matrix, permc_spec="MMD_AT_PLUS_A")
-            # Keep the winding window and one neighboring cell on each side.
-            for k, (idx, g) in enumerate(zip(cells, conductances)):
-                rhs[idx] = g
-                fields[:, k] = factor.solve(rhs)[observed]
-                rhs[idx] = 0.
+            yield
+
+
+def _voltage_response(matrix, cells, conductances, observed):
+    from scipy.sparse.linalg import splu
+
+    fields = np.empty((len(observed), len(cells)), dtype=complex)
+    rhs = np.zeros(matrix.shape[0], dtype=complex)
+    with _factor_context():
+        factor = splu(matrix, permc_spec="MMD_AT_PLUS_A")
+        # Keep the winding window and one neighboring cell on each side.
+        for k, (idx, g) in enumerate(zip(cells, conductances)):
+            rhs[idx] = g
+            fields[:, k] = factor.solve(rhs)[observed]
+            rhs[idx] = 0.
     return fields
 
 
@@ -239,7 +244,7 @@ def _spacer_inductances(r_edges, z_edges, mu, spans_m, field, voltage):
 
 
 @lru_cache(maxsize=8)
-def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mirror=False):
+def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mirror=False, core_mesh=None):
     """Solve for all foil ports. Higher refinement increases interface resolution.
 
     region_resistance[k] is Hermitian and positive semidefinite. Its quadratic
@@ -275,11 +280,14 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mi
         spacers = None
     else:
         r_edges, z_edges = _mesh(geometry, rho, f_hz, refinement)
+        if core_mesh:
+            from planar_magnetics_return import window_edges, return_source, window_response
+            r_edges, z_edges = window_edges(geometry, r_edges, z_edges)
         r = .5 * (r_edges[1:] + r_edges[:-1])
         z = .5 * (z_edges[1:] + z_edges[:-1])
         mesh_shape = (len(r), len(z))
         relative = np.asarray(geometry.permeability(1000*r[:, None], 1000*z[None, :]), dtype=float)
-        mu = np.broadcast_to(relative, mesh_shape)
+        mu = np.ones(mesh_shape) if core_mesh else np.broadcast_to(relative, mesh_shape)
         if not np.all(np.isfinite(mu)) or np.min(mu) <= 0:
             raise ValueError("The winding-loss field requires positive finite permeability.")
 
@@ -298,37 +306,49 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mi
             mass[np.ix_(ir, iz)] = 2*pi*g
 
         omega = 2*pi*f_hz
-        matrix = _field_matrix(r_edges, z_edges, mu, mass, omega)
+        matrix = _field_matrix(r_edges, z_edges, mu, mass, omega, window=bool(core_mesh))
         # The physical winding region is interior to the domain. Retain one
         # halo for flux across its faces and preserve the original foil order.
         active = np.concatenate(cells)
         copper_z = active % len(z)
         r_start, r_stop = ir[0] - 1, ir[-1] + 2
-        z_start, z_stop = copper_z.min() - 1, copper_z.max() + 2
+        # A board flush with a yoke has no exterior axial halo there.
+        z_start = max(0, copper_z.min() - 1)
+        z_stop = min(len(z), copper_z.max() + 2)
         observed = (np.arange(r_start, r_stop)[:, None] * len(z)
                     + np.arange(z_start, z_stop)).ravel()
-        fields = _voltage_response(matrix, cells, conductances, observed)
-        electromotive = -1j * 2*pi*omega * fields[np.searchsorted(observed, active)]
-        offsets = np.r_[0, np.cumsum([len(idx) for idx in cells])]
-        admittance = np.empty((n, n), dtype=complex)
-        for k, g in enumerate(conductances):
-            e = electromotive[offsets[k]:offsets[k+1]]
-            e[:, k] += 1.
-            admittance[k] = np.einsum("i,ij->j", g, e)
-        voltage = np.linalg.solve(admittance, np.eye(n))
+        saved_current = None
+        if core_mesh:
+            source, permeance = return_source(geometry, core_mesh, r_edges, z_edges)
+            with _factor_context():
+                fields, voltage, saved_current = window_response(
+                    matrix, cells, conductances, observed, source, omega)
+            voltage += 1j*omega*permeance
+            offsets = np.r_[0, np.cumsum([len(idx) for idx in cells])]
+        else:
+            fields = _voltage_response(matrix, cells, conductances, observed)
+            electromotive = -1j * 2*pi*omega * fields[np.searchsorted(observed, active)]
+            offsets = np.r_[0, np.cumsum([len(idx) for idx in cells])]
+            admittance = np.empty((n, n), dtype=complex)
+            for k, g in enumerate(conductances):
+                e = electromotive[offsets[k]:offsets[k+1]]
+                e[:, k] += 1.
+                admittance[k] = np.einsum("i,ij->j", g, e)
+            voltage = np.linalg.solve(admittance, np.eye(n))
         spacers = _spacer_inductances(
             r_edges[r_start:r_stop+1], z_edges[z_start:z_stop+1],
             _MU0 * mu[r_start:r_stop, z_start:z_stop], np.asarray(dielectric_spans_mm(bounds))*.001,
-            fields.reshape(r_stop-r_start, z_stop-z_start, n), voltage,
+            fields.reshape(r_stop-r_start, z_stop-z_start, n), np.eye(n) if core_mesh else voltage,
         )
         spacers.setflags(write=False)
         regions = np.empty((n, n, n), dtype=complex)
         if resolve_mirror:
             fractions = _mirror_radial_fractions(1000 * r_edges[ir[0]:ir[-1]+2])
         for k, g in enumerate(conductances):
-            e = electromotive[offsets[k]:offsets[k+1]]
-            # Scale unit-voltage cell EMFs to unit net terminal currents.
-            weighted = np.sqrt(g[:, None]) * np.einsum("ij,jk->ik", e, voltage)
+            segment = slice(offsets[k], offsets[k+1])
+            e = (saved_current[segment] if core_mesh else
+                 np.einsum("ij,jk->ik", electromotive[segment], voltage))
+            weighted = np.sqrt(g[:, None]) * e
             gram = np.einsum("ij,ik->jk", weighted.conj(), weighted)
             regions[k] = .5 * (gram + gram.conj().T)
             if resolve_mirror:

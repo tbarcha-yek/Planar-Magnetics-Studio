@@ -3,6 +3,8 @@
 DOI 10.1109/TPEL.2022.3203515, eqs. 17–23, 36, 48 and 55. Independent
 currents on the active foils are the coordinates of this model; their
 series/parallel connections are imposed by planar_magnetics_field_network.
+For circular turns use the radial field of Wei et al., DOI
+10.19595/j.cnki.1000-6753.tces.250998, eqs. 9–10 and 20–24.
 Currents are RMS phasors. All dimensions and material inputs here are SI.
 """
 from dataclasses import dataclass
@@ -13,11 +15,30 @@ import numpy as np
 _MU0 = 4e-7 * np.pi
 
 
+def annular_strip_dimensions(inner_m, outer_m):
+    """Equivalent (length, width) for an annular turn with radial H.
+
+    For radial MMF F the field is H(r) = F / (r log(ro/ri)). Integrating
+    |H|² over 2πr dr gives |F|² 2π/log(ro/ri). This same shape factor
+    multiplies spacer energy, foil diffusion impedance and the annular DC
+    resistance. Use the physical width and the circumference at the
+    logarithmic mean radius so that length/width equals the shape factor.
+
+    This approximation assumes no angular variation or radial fringing.
+    The winding network replaces just the DC transport resistance with
+    the contacted-turn value. Core permeance is independent of this factor.
+    """
+    if not (np.isfinite(inner_m) and np.isfinite(outer_m) and 0 < inner_m < outer_m):
+        raise ValueError("Annular foil radii must be finite with 0 < inner < outer")
+    width_m = outer_m - inner_m
+    return 2 * np.pi * width_m / np.log1p(width_m / inner_m), width_m
+
+
 @dataclass(frozen=True)
 class LayerFoilSolution:
     impedance: np.ndarray               # complex voltage/current matrix, ohm
     region_resistance: np.ndarray       # loss in each foil, ohm
-    dc_resistance_ohm: np.ndarray       # straight-strip DC resistance per foil
+    dc_resistance_ohm: np.ndarray       # DC resistance of the modeled foil
     spacer_inductance_H: np.ndarray     # L for each internal dielectric span
     foil_inductance_H: np.ndarray       # L from magnetic energy inside each foil
 
@@ -54,8 +75,9 @@ def solve_layer_foils(length_m, width_m, thickness_m, spacer_m, rho_ohm_m,
         raise ValueError("Supply one core-return fraction in [0, 1] per foil")
 
     # Each row maps independent foil currents to the MMF at one foil face.
-    # Multiply by 1/width to get H. The row difference is always the local
-    # sheet current even for a winding with a nonzero net core MMF.
+    # Divide by width (flat) or r log(ro/ri) (annular) to get H.
+    # The row difference is always the local sheet current, even for a
+    # winding with a nonzero net core MMF.
     local = np.eye(n)
     top = np.tril(np.ones((n, n)), -1) - shares[:, None]
     bottom = top + local

@@ -668,7 +668,9 @@ def _amps(value):
     return "0 A" if not value else ("%+.4g A" % value).replace("-", "−")
 
 
-AC_FIELD_MODELS = {"2d": "2D field", "layers": "1D foil network", "horseshoe": "Horseshoe sheet"}
+AC_FIELD_MODELS = {"2d": "2D field", "coupled": "Coupled foil",
+                   "layers": "1D foil network", "horseshoe": "Horseshoe sheet",
+                   "rings": "Closed annuli"}
 SHEET_ZONES = {"opposite": "Opposite half", "facing": "Terminal-facing body", "tips": "Tips"}
 
 
@@ -758,7 +760,8 @@ def summarize_acr(res, plan, colors, cu_weight):
             _kpi("Link-via heat", eng(sum(profile["link_loss_W"].values()), "W", 4),
                  "Included in winding copper loss"),
             _kpi("Interfoil energy", eng(profile["spacer_energy_J"], "J", 4),
-                 "Cycle average in winding overlap")]
+                 "Axisymmetric reference" if matrix.get("solver") == "coupled"
+                 else "Cycle average in winding overlap")]
     if profile and "sheet_zones_ohm" in matrix:
         views["regions"] = [
             _kpi(label, eng(sum(foil["zone_loss_W"][zone] for foil in profile["foils"]), "W", 4),
@@ -1732,7 +1735,7 @@ def _acr_matrix(fig, res, plan, colors, pal):
 
     # ---- the limits of the model, under both
     band = max(end, end_r) + 0.14
-    tone = pal["navy"] if matrix.get("solver") in ("2d", "horseshoe") else pal["warn"]
+    tone = pal["navy"] if matrix.get("solver") in ("2d", "horseshoe", "coupled") else pal["warn"]
     fig.add_artist(Rectangle((0.035, y_of(band + 0.28)), 0.93, 0.28 * u, transform=fig.transFigure,
                              ec="none", fc=_mix(tone, pal["bg"], 0.88)))
     _txt(fig, 0.05, y_of(band + 0.14), matrix["model"], 10, tone, "bold", va="center")
@@ -1781,8 +1784,10 @@ def _acr_stack(fig, res, colors, pal):
             ax.barh(layer_numbers, vals, height=.56, color=foil_colors, zorder=2)
         ax.set_xlim(left=0)
         ax.locator_params(axis="x", nbins=3)
-    _txt(fig, .026, .049, "Magnetic energy is integrated between foils over their radial overlap.",
-         9, pal["muted"])
+    note = ("Spacer energy uses the axisymmetric reference field over the radial overlap."
+            if res["matrix"]["solver"] == "coupled"
+            else "Magnetic energy is integrated between foils over their radial overlap.")
+    _txt(fig, .026, .049, note, 9, pal["muted"])
 
 
 def _acr_regions(fig, res, pal):

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# Planar Magnetics Studio 7.20.0 | jumper-free pad-port comparison
+# Planar Magnetics Studio 7.21.0 | jumper-free pad-port comparison
 # Transient A-Phi. AEDT Tools > Run Script, 2024 R2 or newer.
 # Requires Maxwell 3D and HFSS 3D Layout. Start with an empty session or an open project.
 # Set True to validate and generate the first case's initial mesh without taking time steps.

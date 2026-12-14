@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.21.0 AC resistance adds Coupled foil and shows winding inductance matrices in Results.
   v7.20.0 Couple horseshoe sheet currents to individual pad and via paths.
   v7.19.0 Maxwell Eddy Current exports a matched set with jumpers, boundary leads and closed rings.
   v7.18.5 Transient cases open their saved project before querying Maxwell messages.
@@ -2743,8 +2744,14 @@ class CoilApp(tk.Tk):
         core, _, d, _ = self.coil_state
         plan, stack = self.winding_plan, self.stackup
         colors = winding_colors(plan)
-        models = ("2D field", "2D field + sweep", "Horseshoe sheet", "Horseshoe sheet + sweep",
-                  "1D foil network", "1D foil network + sweep", "1D layers")
+        # The coupled thickness solve is offered at the selected frequency only.
+        choices = {}
+        for key in ("2d", "coupled", "horseshoe", "layers"):
+            label = visuals.AC_FIELD_MODELS[key]
+            choices[label] = key
+            if key != "coupled":
+                choices[label + " + sweep"] = key
+        models = (*choices, "1D layers")
         fields = [("solver", "Winding-loss model", models[0], models),
                   ("f", "Frequency (kHz)", f"{self.default_f_khz:g}"),
                   ("t", "Copper temp (°C)", f"{self.default_temp_C:g}")]
@@ -2807,8 +2814,7 @@ class CoilApp(tk.Tk):
                 return None
             drive = currents(p)
             freq, temp = p["f"] * 1e3, p["t"]
-            solver = {"2D field": "2d", "Horseshoe sheet": "horseshoe",
-                      "1D foil network": "layers"}[p["solver"].removesuffix(" + sweep")]
+            solver = choices[p["solver"]]
             pair = port_pairs.get(p.get("ports"))
 
             def solve(stopped):
@@ -2822,7 +2828,8 @@ class CoilApp(tk.Tk):
                     res["short"] = shorted_winding_impedance(matrix, *pair)
                     meta, problem = fixture_geometry()
                     if meta is not None:
-                        closures = closure_resistances(d, plan, meta, freq, temp)
+                        closures = closure_resistances(d, plan, meta, freq, temp,
+                                                       resolve_edges=solver == "coupled")
                         top = matrix["maxwell_top_board"]
                         comparison = shorted_copper_comparison(top, *pair, closures)
                         res["fixture_short"] = comparison

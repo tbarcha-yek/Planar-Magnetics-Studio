@@ -88,28 +88,31 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     FDM DC resistance of the actual slit horseshoe. The field solution supplies
     the full excess above this minimum, including loss with zero net current.
     Link-barrel drops enter the circuit *before* solving the current division.
-    The ideal reference for annular and 1D solvers retains calibrated link
-    barrels. The finite horseshoe model resolves spreading into the contacts
+    The legacy 2D ideal-feed solver retains calibrated link barrels.
+    The finite horseshoe and coupled models resolve spreading into the contacts
     and uses the geometric barrel resistance for both references. With maxwell_top,
     geometric barrel resistance is used for the internal links and terminals,
     fed at the board's top face. Both exclude external pins, jumpers
-    and local 3D crowding. Only horseshoe includes axial partial inductance.
+    and local 3D crowding. Horseshoe and coupled include axial partial inductance.
+    Rings use annulus DC resistance with ideal interconnects and no taps.
     include_top_feed attaches a second reduction under maxwell_top_board.
     """
     if not np.isfinite(f_hz) or f_hz <= 0:
         raise ValueError("frequency must be finite and positive")
     if mating not in ("catalog", "ideal"):
         raise ValueError("mating must be 'catalog' or 'ideal'")
-    if solver not in ("2d", "layers", "horseshoe"):
-        raise ValueError("Expected 2d, layers or horseshoe winding-loss solver")
+    if solver not in ("2d", "layers", "horseshoe", "rings", "coupled"):
+        raise ValueError("Expected 2d, layers, horseshoe, rings or coupled winding-loss solver")
     if terminal_feed not in ("ideal", "maxwell_top"):
         raise ValueError("terminal_feed must be 'ideal' or 'maxwell_top'")
     if mesh not in ("standard", "fine"):
         raise ValueError("mesh must be 'standard' or 'fine'")
     rho = pm._rho_cu(temp_C)
-    if solver == "horseshoe":
+    if solver == "rings" and (terminal_feed != "ideal" or include_top_feed):
+        raise ValueError("Closed rings use ideal links and have no terminal vias.")
+    if solver in ("horseshoe", "coupled", "rings"):
         if R_turn_dc is not None:
-            raise ValueError("The horseshoe solver derives DC resistance from its sheet and contacts. Omit R_turn_dc.")
+            raise ValueError("The selected solver derives DC resistance from its geometry. Omit R_turn_dc.")
     else:
         if R_turn_dc is None:
             R_turn_dc = pm.turn_dcr_fdm(d, stack.cu_weight, temp_C, grid_mm)
@@ -123,12 +126,31 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     geometry = build_geometry(d, stack, core, mat, gap_mm, t_adh_um, pcb_bottom_clearance_mm)
     bounds = np.asarray(geometry.foil_z_mm)
     spacer_mm = bounds[:-1, 0] - bounds[1:, 1]
-    if solver == "horseshoe":
-        from planar_magnetics_sheet_field import solve_horseshoe_foils
+    core_mesh = None
+    if solver in ("coupled", "rings"):
+        from planar_magnetics_core_flux import supports_core_flux
+        if supports_core_flux(geometry):
+            core_mesh = mesh
+    if solver in ("rings", "horseshoe"):
         rz = solve_foils(geometry, f_hz, rho * 1e-3, refinement=1. if mesh == "standard" else 1.6,
-                         resolve_mirror=True)
-        field = solve_horseshoe_foils(d, foils, meta, geometry, f_hz, rho * 1e-3, mesh=mesh,
-                                      top=terminal_feed == "maxwell_top", rz=rz)
+                         resolve_mirror=solver != "rings", core_mesh=core_mesh)
+    if solver == "rings":
+        field = rz
+        turn_dc = np.asarray(field.dc_resistance_ohm)
+        R_turn_dc = float(np.mean(turn_dc))
+        desc = "Closed annular foils · ideal connections"
+        model_parts = {"kind": desc, "gap_fringing": "axisymmetric",
+                       "net_mmf": "axisymmetric core field", "mating": "physical faces"}
+    elif solver in ("horseshoe", "coupled"):
+        def sheet_solution(top):
+            if solver == "coupled":
+                from planar_magnetics_coupled import solve_coupled
+                return solve_coupled(d, foils, meta, geometry, f_hz, rho*1e-3, mesh,
+                                     top=top, core_mesh=core_mesh)
+            from planar_magnetics_sheet_field import solve_horseshoe_foils
+            return solve_horseshoe_foils(d, foils, meta, geometry, f_hz, rho*1e-3,
+                                          mesh=mesh, top=top, rz=rz)
+        field = sheet_solution(terminal_feed == "maxwell_top")
         desc = "Finite horseshoe sheets · coupled in-plane currents · axisymmetric core and gap"
         model_parts = {"kind": "Finite horseshoe sheet estimate", "gap_fringing": "axisymmetric",
                        "net_mmf": "axisymmetric core field", "mating": "physical faces",
@@ -149,8 +171,9 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         return_path = pm.mmf_return_above(stack, core, gap_mm, t_adh_um, material,
                                           pcb_bottom_clearance_mm, mating)
         core_permeance = pm.resolve_A_L_nH(material, core, gap_mm, t_adh_um, mating) * 1e-9
-        width_m = (geometry.foil_outer_mm - geometry.foil_inner_mm) * 1e-3
-        length_m = np.pi * (geometry.foil_outer_mm + geometry.foil_inner_mm) * 1e-3
+        from planar_magnetics_layer_energy import annular_strip_dimensions
+        length_m, width_m = annular_strip_dimensions(
+            geometry.foil_inner_mm * 1e-3, geometry.foil_outer_mm * 1e-3)
         ceiling = geometry.plate_z_mm[-1][0]
         floor = geometry.plate_z_mm[0][1]
         field = solve_layer_foils(
@@ -159,10 +182,17 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
             return_above=[return_path["above"][foil.layer] for foil in foils],
             exterior_m=(max(0., ceiling - bounds[0, 1]) * 1e-3,
                         max(0., bounds[-1, 0] - floor) * 1e-3))
-        desc = "1D coupled foil diffusion · complex parallel sharing · window-energy estimate"
+        desc = "Cylindrical 1D coupled foil diffusion · complex parallel sharing · window-energy estimate"
         model_parts = {"kind": "1D coupled foil estimate", "gap_fringing": "omitted",
                        "net_mmf": "core reluctance return approximation", "mating": mating}
-    if solver != "horseshoe":
+    if core_mesh:
+        model_parts.update(net_mmf="3D core and air potential · azimuthally averaged window",
+                           gap_fringing="ungapped")
+    if solver == "coupled":
+        desc = "Coupled foil · " + model_parts["net_mmf"]
+        model_parts["kind"] = "Coupled foil"
+        model_parts["core_3d"] = bool(core_mesh)
+    if solver not in ("horseshoe", "coupled", "rings"):
         turn_dc = np.full(len(foils), R_turn_dc)
     common = {
         "solver": solver,
@@ -178,16 +208,17 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         "model": desc, "note": "Positive winding current enters IN. Each diagonal is the other-ports-open condition.",
     }
 
-    if solver == "horseshoe":
+    if solver in ("horseshoe", "coupled"):
         common["foil_dc_ohm"] = turn_dc.tolist()
 
     def reduce(feed):
         rate = pm._link_via_ohm_per_mm(d, meta["via_cyl_r"], temp_C,
-                                      apply_entry_factor=(feed == "ideal" and solver != "horseshoe"))
+                                      apply_entry_factor=(feed == "ideal" and solver == "2d"))
+        if solver == "rings":
+            rate = 0.
         selected = field
-        if solver == "horseshoe" and feed != terminal_feed:
-            selected = solve_horseshoe_foils(d, foils, meta, geometry, f_hz, rho * 1e-3,
-                                             mesh=mesh, top=True, rz=rz)
+        if solver in ("horseshoe", "coupled") and feed != terminal_feed:
+            selected = sheet_solution(True)
         reduced = _reduce_foil_network(selected, foils, plan, turn_dc, f_hz, equal_split,
                                        loops, link_lengths, terminal_lengths, rate, feed)
         return {**common, **reduced}

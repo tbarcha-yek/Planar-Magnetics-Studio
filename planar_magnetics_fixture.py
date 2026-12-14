@@ -2,7 +2,8 @@
 
 The annular sector is evaluated between the terminal pin axes. Its DC
 conductance follows from parallel radial strips; through-thickness skin
-effect uses the symmetric, wide-slab diffusion solution. The actual jumper
+effect uses wide-slab diffusion or, for Coupled foil, a curved strip
+filament solve including current crowding near the side edges. The actual jumper
 overhangs the axes to cover the pins, so the overhang is not an additional
 full-current series length. Each cylindrical top pin contributes from the PCB
 top to the lower face of the jumper. Its skin factor is the isolated round
@@ -10,7 +11,7 @@ wire internal impedance (Schelkunoff), Re[z I0(z)/(2 I1(z))],
 z=(1+j)radius/delta. See https://doi.org/10.1049/iet-smt.2013.0072 .
 
 The pin-to-jumper transfer is represented at the pin axis in the plane of
-the jumper underside. Spreading at this bend, side-edge current crowding,
+the jumper underside. Spreading at this bend,
 dead-end stubs, and proximity loss induced by other parts require 3D fields.
 Bottom pins and the jumper overhang can have local eddy loss even though
 they carry no net series current. Board barrels belong to the board model.
@@ -43,7 +44,46 @@ def _round_skin_factor(radius_per_depth):
     return (1 + z * ratio / 2).real
 
 
-def closure_resistances(d, plan, meta, f_hz, temp_C):
+def _arc_resistance(radius, width, angle, rho, f_hz, nr=48, nz=8):
+    """AC transport resistance of a curved strip with equipotential ends.
+
+    Divide the cross section into parallel circular filaments and solve
+    (R + jwL)i = 1. Integrating the Neumann kernel along the two arcs
+    reduces to one integral over their angular separation. The result
+    includes the strip's own edge and depth redistribution. The jumper
+    and the PCB are still separate field problems. All distances in mm.
+    """
+    t = JUMPER_HEIGHT_MM
+    edges = np.linspace(radius - width/2, radius + width/2, nr+1)
+    dr, dz = width/nr, t/nz
+    r = (edges[:-1] + edges[1:])/2
+    # Exact sector DC conductance in each radial bin.
+    resistance = np.tile(rho*angle/(dz*np.diff(np.log(edges))), nz)
+    # The self integral has a logarithmic singularity. Use the geometric
+    # mean distance of two uniformly sampled points in a dr by dz cell.
+    x, w = np.polynomial.legendre.leggauss(40)
+    x, w = (1+x)/2, w/2
+    log_d = np.log(np.hypot(dr*x[:, None], dz*x[None, :]))
+    pdf = 2*(1-x)*w
+    gmd = np.exp(pdf @ log_d @ pdf)
+    # Reuse each radial interaction for every identical row separation.
+    product = np.outer(r, r)
+    separation_sq = (r[:, None] - r[None, :])**2 + (dz*np.arange(nz)[:, None, None])**2
+    np.fill_diagonal(separation_sq[0], gmd**2)
+    partial = np.zeros_like(separation_sq)
+    # u = angle*x² resolves the rapid variation at small separations.
+    for u, weight in zip(angle*x*x, 2*angle*x*w):
+        distance = np.sqrt(separation_sq + 4*product*np.sin(u/2)**2)
+        partial += weight*(angle-u)*np.cos(u)/distance
+    partial *= 2e-10*product  # mu0/(2 pi), mm to m
+    k = np.arange(nz)
+    inductance = partial[abs(k[:, None]-k)].transpose(0, 2, 1, 3).reshape(nr*nz, -1)
+    impedance = np.diag(resistance) + 2j*np.pi*f_hz*inductance
+    currents = np.linalg.solve(impedance, np.ones(len(resistance)))
+    return float((1/currents.sum()).real)
+
+
+def closure_resistances(d, plan, meta, f_hz, temp_C, *, resolve_edges=False):
     """Series transport resistances in ohms for each exported top closure."""
     if not math.isfinite(f_hz) or f_hz < 0:
         raise ValueError("Fixture frequency must be finite and nonnegative")
@@ -64,7 +104,8 @@ def closure_resistances(d, plan, meta, f_hz, temp_C):
     for winding in plan.windings:
         angle = 2 * winding.turns * pitch
         arc_dc = rho * angle / (JUMPER_HEIGHT_MM * log_radii)
-        arc_ac = arc_dc * arc_skin
+        arc_ac = (_arc_resistance(radius, 2*pin, angle, rho, f_hz)
+                  if resolve_edges and f_hz else arc_dc * arc_skin)
         results[winding.name] = {
             "f_hz": f_hz, "temp_C": temp_C,
             "pin_radius_mm": pin, "pin_length_each_mm": pin_length,
