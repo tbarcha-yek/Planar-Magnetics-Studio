@@ -32,7 +32,12 @@ class CoreFlux:
 
 
 def supports_core_flux(geometry):
-    """The scalar-potential cut requires two matching halves touching at all poles."""
+    """The ferrite cut requires two magnetic halves touching at all poles."""
+    # An air-core reference preserves the nominal part geometry but assigns
+    # mu_r=1 throughout. Cropping that field to the winding window would
+    # impose an artificial high-permeability boundary at the former yokes.
+    if geometry.mu_r <= 1.:
+        return False
     poles, legs, plates = geometry.pole_z_mm, geometry.leg_z_mm, geometry.plate_z_mm
     if len(poles) != 2 or len(legs) != 2 or len(plates) != 2:
         return False
@@ -52,7 +57,7 @@ def core_permeance_H(geometry, mesh="standard"):
 def core_flux(geometry, mesh="standard"):
     """Return the unit-MMF core solution for build_geometry's nominal outlines."""
     if not supports_core_flux(geometry):
-        raise ValueError("3D core flux requires matching ungapped halves without a bondline.")
+        raise ValueError("3D core flux requires matching ungapped ferrite halves without a bondline.")
     if mesh not in ("standard", "fine"):
         raise ValueError("Expected standard or fine core mesh.")
     joint, ceiling = geometry.leg_z_mm[1]

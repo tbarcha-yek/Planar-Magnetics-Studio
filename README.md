@@ -1,4 +1,6 @@
-# Planar Magnetics Studio 7.21.0
+# Planar Magnetics Studio 7.22.0
+
+Select **? Help** in a design stage, analysis or export, or press **F1** in a field. The 28 offline topics cover winding setup, solver choice, waveforms, matrix interpretation and export conditions. At smaller sizes use the **Inputs** tab and the **Show** list. See the [audit, corrections and validation limits](AUDIT_7_22.md).
 
 **Coupled foil** solves the AC resistance and inductance matrices together at one frequency. In **Design review → AC resistance**, choose **Coupled foil → Recompute → Results**. Read the device and top-fed PCB matrices separately. The top-fed results include the terminal vias and exclude the external test fixture. **2D field** remains the default. The operating-point calculation and circuit exports retain their existing models.
 

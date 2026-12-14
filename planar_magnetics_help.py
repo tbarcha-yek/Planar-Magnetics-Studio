@@ -1,0 +1,354 @@
+"""Local, context-sensitive help for the design stages, analyses and exports."""
+import tkinter as tk
+from tkinter import font as tkfont, ttk
+
+
+# Each topic has a menu title, a short introduction, labelled paragraphs and
+# a related topic. Keys are stable even when the screen label changes.
+TOPICS = {
+    "coil": (
+        "Coil geometry",
+        "Start with the core set and material. The geometry on this page describes one copper turn.",
+        (("Core", "Select the manufacturer, core and material together. The center-post gap is in millimetres. The bondline is in micrometres."),
+         ("Margins", "Set the board cutout, copper setbacks and via cluster. A global cutout margin locks the individual dimensions. Clear the checkbox to edit them separately."),
+         ("Check the drawing", "Draw coil refreshes the outline, fit and inductance factor. Dimensions lists the calculated values. Continue checks the geometry again before you choose the winding structure.")),
+        "gap"),
+    "gap": (
+        "Gap, bondline and inductance factor",
+        "Enter the total gap removed from the center post across the assembled pair.",
+        (("Two different distances", "A 0.20 mm ground gap is entered as 0.20. A 25 µm adhesive layer is entered as 25. The adhesive also separates the return legs. Do not count it again in the post gap."),
+         ("Inductance factor", "For N turns, the magnetizing estimate is N² × A_L. At 100 nH/turn², five turns give 2.5 µH. Leakage can change the winding self-inductance."),
+         ("Comparing results", "When available, the catalog A_L caps the geometry estimate. Small gaps or bondlines can leave that value unchanged. Ideal mating and field models with touching faces can give higher values.")),
+        "coupling"),
+    "margins": (
+        "Cutout and copper margins",
+        "The board cutout uses total dimensions. Copper setbacks are measured from one edge.",
+        (("Diameter versus radius", "Adding 0.40 mm to the center-hole diameter gives 0.20 mm of radial space per side when centered. A 0.20 mm copper setback adds another 0.20 mm on that side."),
+         ("Corner radius", "Leave the radius blank for automatic selection, or enter the cutter radius your fabricator can hold. Check the as-routed clearance as well as the drawn outline."),
+         ("Spacing", "Conformal coating changes the spacing suggestion. Review the actual voltage, insulation and fabrication requirements for your design before using that value.")),
+        "fit"),
+    "fit": (
+        "Core fit and routed dimensions",
+        "Maximum material condition (MMC) checks the fit against the largest interfering ferrite geometry.",
+        (("Minimum clearance", "Compare the smallest core-to-board clearance with the target. The location next to the number identifies the limiting face or corner."),
+         ("As routed", "The cutter can leave material at the joint between a straight cut and an arc. Check the routed value even if the drawn outline fits."),
+         ("Separate checks", "Review both mechanical fit and copper spacing. The field and export geometry can use nominal core dimensions even when the fit check uses tolerance limits.")),
+        "placement"),
+    "vias": (
+        "Via pads, drill and plating",
+        "A site is a single electrical connection. Barrels at that site can contact pads on several layers.",
+        (("Dimensions", "Landing diameter describes the pad envelope in mm. Drill tool diameter is the opening before plating. Plating is the wall thickness in µm. For a 0.50 mm drill and 35 µm walls the finished bore is about 0.43 mm."),
+         ("Parallel paths", "Barrels per site changes the current paths through a pad. Parallel layers per turn changes the entire winding path. Both affect sharing."),
+         ("Verify the result", "Run Layer-by-layer via check after changing a landing, winding sense or layer order. Check that each barrel contacts the intended turn and clears other copper.")),
+        "via"),
+    "windings": (
+        "Turns and parallel layers",
+        "Each occupied copper layer carries one turn or a parallel copy of that turn.",
+        (("Count the layers", "Five primary turns at one layer per turn need five layers. Two secondary turns at three layers per turn need six. The result is 11 occupied layers and a 5 to 2 turns ratio."),
+         ("Series and parallel", "Assign the same winding and turn number to parallel layers. Different turn numbers on the same winding form the series path. Unequal fields can produce unequal branch currents."),
+         ("Winding sense and axes", "CW and CCW mirror the artwork. Fit adjusts axes to clear the leg slots. Split spaces each group evenly over its half of the board. Two secondaries use 45° and 135°, two primaries use 225° and 315°. Review terminal positions and clearances after changing either choice.")),
+        "stack"),
+    "dielectric": (
+        "Copper and dielectric construction",
+        "Use the finished copper thickness and the dielectric between adjacent copper faces.",
+        (("Units", "One mil is 0.0254 mm. For a 5 mil dielectric enter 5 with mil selected, or 0.127 with mm selected. Confirm the number when changing units."),
+         ("Material", "Relative permittivity εr affects capacitance. Loss tangent tan δ is dimensionless and affects dielectric loss. The material choices supply starting values. Use the stack supplier’s data at the relevant frequency and temperature."),
+         ("Window height", "The stack includes copper and intervening dielectric. Check both remaining face clearances in Placement & analysis.")),
+        "placement"),
+    "stack": (
+        "Layer order and blank layers",
+        "Read the physical board from top to bottom. The turn number determines electrical order.",
+        (("Assign each turn", "For two turns with two copies each, use turn numbers 1, 2, 1, 2 or 1, 1, 2, 2. Both have two turns. Their fields, current sharing and capacitance can differ."),
+         ("Leave a position empty", "Increase Utilized layers beyond the required count and select the dash for an unused layer. It adds stack height without a conducting turn."),
+         ("After reordering", "Check the assigned count for each winding. Review via clearance, leakage and capacitance together. Interleaving can lower leakage while increasing primary-to-secondary capacitance.")),
+        "placement"),
+    "placement": (
+        "PCB placement and analysis defaults",
+        "Placement sets the board height in the core window. It can change the field at the copper.",
+        (("Centered", "This shares the remaining window space between the two faces. Bottom uses the minimum lower margin. Specify bottom clearance lets you enter a distance in mm from the window floor to the bottom of the stack."),
+         ("Gap fringing", "A foil close to the gap can see stronger local fields. Compare the positions using a model that includes the physical gap. Confirm clearance on both faces at maximum material condition."),
+         ("Defaults", "Frequency is in kHz and temperature in °C. These seed new analysis windows. Reopen an analysis after changing the underlying design.")),
+        "acr"),
+    "review": (
+        "Design review",
+        "Verify the physical connections before using a loss estimate or exporting the design.",
+        (("Start with the board", "Review core fit and spacing, then open Layer-by-layer via check. Rotate the assembly to inspect the terminal exits."),
+         ("Choose an analysis", "Use DC resistance for the baseline, AC resistance for a sinusoidal drive and Operating point for a switching waveform. Inductance and coupling and Winding capacitance report separate equivalent models."),
+         ("Compare revisions", "Each analysis window retains the design it opened with. Recompute updates its own fields. Open a new window after changing the board. Save settings preserves the design for later.")),
+        "export"),
+    "via": (
+        "Reading the via check",
+        "Follow each connection through the board. A via can pass through several layers before reaching the next turn.",
+        (("Expected contacts", "Check the winding, turn and layer map together. A through barrel may cross an unrelated layer only where the copper clears it."),
+         ("Warnings", "A small gap within one winding still matters for artwork. It can involve different turns at different voltages. Check the reported location against the required spacing."),
+         ("If a gap is too small", "Inspect the landing size, terminal axes and layer assignment. Check the revised board in the PCB tool with your actual fabrication rules.")),
+        "vias"),
+    "dcr": (
+        "DC resistance and current density",
+        "The plot solves a single copper turn. The results table combines turns, parallel paths and series connections.",
+        (("Read the map", "Current density highlights narrow sections and crowding near a terminal. Potential shows the voltage drop for the indicated reference current. Use the legend to check its units."),
+         ("From a turn to a winding", "Series turns add resistance. Parallel layers share current. Temperature changes the copper resistivity. Use the winding resistance in I²R for the DC component."),
+         ("Contact approximation", "The DC map uses a common pad contact. The legacy plated-link estimate includes an entry allowance. Coupled foil resolves the individual contact paths for AC analysis.")),
+        "acr"),
+    "acr": (
+        "Choosing an AC resistance model",
+        "Use the same frequency, temperature and terminal conditions when comparing results.",
+        (("2D field and Coupled foil", "2D field is the default for a radial and axial section including gap fringing. Coupled foil solves current redistribution across the shape and thickness together with the contacts. It uses a 3D return field for matching ungapped halves without a bondline and reports the fallback otherwise."),
+         ("Faster and earlier models", "1D foil network solves parallel sharing and thickness diffusion with a cylindrical field. 1D layers uses equal sharing. Both omit local gap fringing. Horseshoe sheet separates the in-plane calculation from the annular field."),
+         ("What to read", "Choose a sweep option for a frequency trend. Coupled foil solves one frequency at a time. Results lists the device and, when available, the top-fed PCB matrices separately.")),
+        "drive"),
+    "drive": (
+        "Signed RMS winding currents",
+        "Positive current enters IN. A negative sign reverses its phase by 180°. Use amperes RMS for a sinusoid.",
+        (("Example for a 5 to 2 transformer", "Enter +1 A on P1 and −2.5 A on S1 for zero net ampere-turns. A Maxwell peak drive of +1 and −2.5 A corresponds to +0.707107 and −1.767767 A RMS."),
+         ("Blank versus zero", "Leave every current blank for the normalized drive. A single winding uses 1 A. Otherwise enter every current. Zero leaves that port open. Local eddy currents and heat can remain in an open winding."),
+         ("Short circuit", "Choose the driven and shorted windings separately. The shorted case solves for the current at zero terminal voltage. The entered current ratio does not impose that condition.")),
+        "matrix"),
+    "matrix": (
+        "Resistance, inductance and heat",
+        "Each diagonal Rii is the total copper loss per ampere squared when the other ports are open.",
+        (("Two-winding example", "For signed RMS currents the total watts are R11 I₁² + 2 R12 I₁ I₂ + R22 I₂², with R in ohms. Opposing currents can reduce the total. Use Winding losses to see where heat is deposited."),
+         ("Inductance", "The AC results use the imaginary part of the port impedance divided by 2πf. The separate Inductance and coupling window uses a magnetizing and leakage model. Match core mating and terminal definitions before comparing."),
+         ("Reference plane", "The top-fed PCB includes the terminal via paths and excludes the external fixture. Maxwell leads and jumpers can change resistance and leakage. Small errors in large matrix entries can cause much larger relative errors after subtraction.")),
+        "short"),
+    "short": (
+        "Short circuit and terminal fixtures",
+        "For P1 → S1 the model drives P1 at 1 A RMS and forces the S1 voltage to zero. Other ports remain open.",
+        (("Apparent input", "The result uses the full complex impedance. For two ports, Zin = Z11 − Z12 Z21 / Z22. The real part gives short-circuit resistance and the imaginary part divided by 2πf gives apparent inductance."),
+         ("Current and power", "The secondary current can differ in magnitude and phase from the ideal turns ratio. For a 1 A peak primary sine, divide the reported 1 A RMS watts by two."),
+         ("Fixture", "The closure estimate adds top-fed paths and the copper resistance of pins and arcs. Its magnetic field is omitted. Compare leakage only with the same return path.")),
+        "matrix"),
+    "regions": (
+        "Foil regions and spacer energy",
+        "Stackup reports each foil’s current and heating. Its phase is measured relative to the drive.",
+        (("Parallel paths", "Add branch currents as phasors. Individual magnitudes need not add up to the terminal current. A branch can circulate current even when its winding is open."),
+         ("Regions", "Opposite, facing and tips divide the foil relative to the terminal direction. The mirror probes overlap those regions. Do not add the probes to the total. Barrel heat is reported separately."),
+         ("Spacer energy", "This is cycle-average magnetic energy in the annular dielectric spans. It omits energy elsewhere in the device. Use it to compare layer placements at the same drive.")),
+        "matrix"),
+    "cap": (
+        "Winding capacitance",
+        "Compare the same terminal and core conditions when interpreting capacitance.",
+        (("Choose the model", "Adjacent plates only is a quick baseline. Plates, far layers and core includes additional paths through the stack and a floating core. Relative permittivity and dielectric thickness matter."),
+         ("Use the right result", "Between-winding capacitance describes coupling across a barrier. Self-capacitance depends on how voltage changes along the winding. Simply adding all layer capacitors loses that voltage distribution."),
+         ("Frequency", "Loss analysis uses the chosen frequency and dielectric loss tangent. A capacitance estimate alone cannot determine dissipated watts without a voltage.")),
+        "q3d"),
+    "coupling": (
+        "Inductance, coupling and leakage",
+        "Self-inductance is on the diagonal. The off-diagonal entries are mutual inductances in the stated winding directions.",
+        (("Coupling coefficient", "For two windings, k = M / √(L11 L22). A value close to one can still leave meaningful leakage. Use unrounded matrix values for calculations."),
+         ("Leakage", "Pairwise leakage uses equal and opposite ampere-turns referred to the first winding. For a physical short with resistance and phase shift, use AC resistance → Short circuit."),
+         ("Tolerance", "Read the basis on the tolerance table. A spread in material permeability and the catalog tolerance of a mated core set describe different uncertainties.")),
+        "gap"),
+    "op": (
+        "Operating point",
+        "Use the on-pulse voltage across the first primary and the duration applied to it. Enter a nonnegative RMS current for each winding over the full cycle.",
+        (("Volt-seconds", "With voltage in V, on time in µs and frequency in kHz, duty = on time × frequency / 1000. At 500 kHz, 0.8 µs gives 40%. Leave time for the off interval."),
+         ("Current shape", "By design type chooses DC plus ripple for an inductor, forward pulses for an ungapped transformer and flyback for a gapped transformer. Choose the actual waveform when that shortcut is unsuitable."),
+         ("Read the warnings", "Check current consistency, flux and the material range separately. Copper loss uses the entered temperature. Some core-loss fits use a fixed 100 °C reference. Check the reported range. No thermal equilibrium is solved.")),
+        "flux"),
+    "flux": (
+        "Starting flux and reset",
+        "Start flux is the signed flux density in mT just before the positive voltage pulse.",
+        (("Swing versus peak", "ΔB = V × t_on / (N × Ae) in SI units. With a 120 mT swing starting at −60 mT, the end is +60 mT. Starting at +30 mT gives +150 mT."),
+         ("Leaving it blank", "An ungapped transformer using forward pulses or sine current assumes reset to zero. Other cases can show swing only. Use the actual bias for a flyback or inductor before evaluating peak flux."),
+         ("Material range", "Peak flux uses the larger absolute endpoint, scaled by Ae/Amin for the smallest core section. Core loss uses ΔB/2 as a sinusoidal amplitude and omits DC bias. A missing value means the data are unavailable.")),
+        "thermal"),
+    "thermal": (
+        "Current density and 3D AC factor",
+        "Keep the factor at 1 for the unscaled operating-point estimate.",
+        (("3D AC factor", "This manual multiplier scales the AC copper loss in the Operating point model. It leaves the DC and core terms unchanged. Selecting Coupled foil in another window does not transfer a correction here."),
+         ("Current density", "J is in A/mm². The local estimate uses the DC current distribution at the RMS drive. The limit is your screening criterion. Check the current map, copper temperature and cooling separately."),
+         ("Model limits", "The 1D waveform calculation assumes equal currents in parallel layers and omits local gap fringing. Loss near a gap can be higher. Check harmonic coverage for narrow pulses.")),
+        "op"),
+    "export": (
+        "Which export to use",
+        "Choose the output that matches the quantity you want to check.",
+        (("Board artwork", "KiCad creates a PCB. DXF provides drawing geometry. Expose winding terminals opens the terminal pads for soldering in the board export. Check the fabricated stack, drill sizes and mask in the PCB tool."),
+         ("Fields", "Use Maxwell magnetostatic for the low-frequency magnetic model. Use Eddy Current for AC winding impedance and heat. Choose Q3D for conductor networks or a capacitance matrix by layer."),
+         ("Circuit simulation", "LTspice writes an equivalent circuit and test bench. Use Save settings to preserve the editable Studio design separately.")),
+        "eddy"),
+    "magnetostatic": (
+        "Maxwell magnetostatic export",
+        "Use this script for the static magnetic field and inductance matrix.",
+        (("Setup", "The board margin extends the simulated PCB beyond the cutout. The stack, core material, gap, bondline and position come from the design."),
+         ("After export", "Run the script in AEDT, check the terminals and material assignments, then analyze. Compare the same winding direction and core mating."),
+         ("AC heat", "Use the Eddy Current models to examine skin effect, proximity loss and frequency-dependent impedance.")),
+        "eddy"),
+    "eddy": (
+        "Maxwell winding terminals",
+        "A current loop includes its return path. Choose the same terminal geometry on both sides of a comparison.",
+        (("Three comparison scripts", "Closed rings use ideal connections to isolate foil and core effects. Jumpers add closure copper. Boundary leads run to the outer wall and add magnetic energy and heat."),
+         ("Single script", "The jumper mode supports swept excitation. Pad-port options use the selected contact geometry and a direct short when there is a second winding. Confirm the AEDT requirements shown in the form."),
+         ("Drive units", "The export uses peak sinusoidal amplitudes. Divide by √2 for Studio RMS. A prescribed balanced current and a zero-voltage secondary are different tests.")),
+        "short"),
+    "q3d_export": (
+        "Q3D nets and core",
+        "Choose one net per winding for connected conductors or one net per layer for a capacitance-only extraction.",
+        (("Layer matrix", "The layer export separates copper layers and cuts barrel connections. An included core is treated as a conductor. The number of core nets depends on whether the halves touch."),
+         ("Conductivity", "Core conductivity applies only to an included core in the winding-net model. Check the generated dielectric properties before studying capacitance to ferrite."),
+         ("Next step", "After solving the layer model, export its capacitance matrix with units. Load it through Read Q3D layer matrix on the same Studio design.")),
+        "q3d"),
+    "q3d": (
+        "Q3D core nets and reference",
+        "Use a matrix exported from the same layer stack and winding order. Verify the file units before comparing values.",
+        (("Floating", "A floating conductor carries zero net charge. Its voltage can move and it can couple other conductors through series capacitances."),
+         ("Grounded", "A grounded reference stays at zero potential. To ground the core, include the core nets in the reference and ground the reference. Choose the combination that matches the measurement."),
+         ("Check the result", "Compare the reduced terminal values under the same core and reference conditions. A one-net-per-winding matrix cannot recover layer voltage distribution.")),
+        "q3d_export"),
+    "ltspice": (
+        "LTspice equivalent circuit",
+        "The exported network uses DC resistance, inductance and capacitance. It omits frequency-dependent copper loss, core loss and dielectric loss.",
+        (("Leakage", "Separate inductors make the leakage branches visible. Coupling factors describe mutual inductance directly. A nonphysical leakage branch can require a different representation."),
+         ("Capacitance", "The energy network represents the voltage distribution along windings. The lumped option places capacitance at terminals. Compare the same port conditions when checking either model."),
+         ("Open the test bench", "Keep the schematic, symbol and companion files together. Check polarity, the driven winding and the load before using the model in a converter.")),
+        "coupling"),
+}
+
+
+def button(parent, topic, *, full=False):
+    """A keyboard-accessible button that never submits the surrounding form."""
+    style = ttk.Style(parent)
+    family = tkfont.nametofont("TkDefaultFont", root=parent).actual("family")
+    style.configure("Question.TButton", padding=(4, 1), foreground="#174876",
+                    background="#E7F1FB", bordercolor="#A6C2DD",
+                    font=(family, 9, "bold"), anchor="center")
+    style.map("Question.TButton", background=[("active", "#D7E9FB"), ("focus", "#D7E9FB")],
+              bordercolor=[("focus", "#165886")], foreground=[("active", "#103357")])
+    control = ttk.Button(parent, text="?  Help" if full else "?", width=7 if full else 2,
+                         style="Question.TButton", takefocus=True, cursor="hand2",
+                         command=lambda: show(parent, topic))
+    control.help_topic = topic
+
+    def activate(_event):
+        control.invoke()
+        return "break"
+
+    control.bind("<Return>", activate)
+    control.bind("<KP_Enter>", activate)
+    return control
+
+
+def bind_help(window, topic):
+    """Use the focused field's topic when available. No global Tk bindings."""
+    def context(event):
+        widget = event.widget
+        while widget is not None and widget != window:
+            if hasattr(widget, "help_topic") and widget.winfo_ismapped():
+                show(window, widget.help_topic)
+                return "break"
+            widget = getattr(widget, "master", None)
+        show(window, topic)
+        return "break"
+    window.bind("<F1>", context, add="+")
+
+
+def show(parent, topic):
+    owner = parent.winfo_toplevel()
+    key = topic() if callable(topic) else topic
+    pop = getattr(owner, "_studio_help", None)
+    if pop is None or not pop.winfo_exists():
+        pop = owner._studio_help = HelpWindow(owner)
+    previous = owner.focus_get()
+    if previous is not None and previous.winfo_toplevel() == owner:
+        pop._previous_focus = previous
+    pop.display(key)
+    pop.deiconify()
+    pop.lift()
+    pop.body.focus_set()
+    return pop
+
+
+class HelpWindow(tk.Toplevel):
+    """One resizable, non-blocking help reader per window, including modal exports."""
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.withdraw()
+        self.transient(owner)
+        self.title("Help · Planar Magnetics Studio")
+        self.configure(background="white")
+        self._previous_focus = owner.focus_get()
+        self._history = []
+        self.topic = None
+        self._keys = sorted(TOPICS, key=lambda k: TOPICS[k][0].casefold())
+        family = tkfont.nametofont("TkDefaultFont", root=self).actual("family")
+        scale = max(1., self.winfo_fpixels("1i") / 96.)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(round(560*scale), sw-28), min(round(510*scale), sh-90)
+        x = max(0, min(sw-w-12, owner.winfo_rootx() + (owner.winfo_width()-w)//2))
+        y = max(0, min(sh-h-68, owner.winfo_rooty() + (owner.winfo_height()-h)//2))
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.minsize(min(w, round(375*scale)), min(h, round(260*scale)))
+        head = tk.Frame(self, bg="#1F3864", padx=16, pady=13)
+        head.pack(fill="x")
+        tk.Label(head, text="Help", bg="#1F3864", fg="white",
+                 font=(family, 12, "bold")).pack(side="left", padx=(0, 12))
+        self.menu = ttk.Combobox(head, values=[TOPICS[k][0] for k in self._keys],
+                                 width=14, state="readonly")
+        self.menu.pack(side="left", fill="x", expand=True)
+        self.menu.bind("<<ComboboxSelected>>",
+                       lambda e: self.display(self._keys[self.menu.current()]))
+        footer = tk.Frame(self, bg="#F1F5FA", padx=14, pady=10)
+        footer.pack(side="bottom", fill="x")
+        self.back = ttk.Button(footer, text="← Back", width=8, command=self._go_back)
+        self.back.pack(side="left")
+        ttk.Button(footer, text="Close", style="Accent.TButton", command=self.close).pack(side="right")
+        bar = ttk.Scrollbar(self)
+        bar.pack(side="right", fill="y")
+        self.body = tk.Text(self, wrap="word", relief="flat", width=1, height=1, borderwidth=0,
+                            padx=19, pady=14, spacing2=2, font=(family, 10),
+                            background="white", foreground="#21354B", cursor="arrow",
+                            yscrollcommand=bar.set)
+        self.body.pack(fill="both", expand=True)
+        bar.configure(command=self.body.yview)
+        self.body.tag_configure("title", font=(family, 15, "bold"), foreground="#1F3864", spacing3=7)
+        self.body.tag_configure("sub", font=(family, 10, "bold"), foreground="#124C6C",
+                                spacing1=11, spacing3=2)
+        self.body.tag_configure("link", foreground="#005B84", underline=True, spacing1=14)
+        self.body.tag_bind("link", "<Enter>", lambda e: self.body.configure(cursor="hand2"))
+        self.body.tag_bind("link", "<Leave>", lambda e: self.body.configure(cursor="arrow"))
+        self.body.tag_bind("link", "<Button-1>", lambda e: self.display(TOPICS[self.topic][3]))
+        self.body.bind("<Tab>", self._next_control)
+        self.body.bind("<Return>", self._follow_link)
+        self.body.bind("<KP_Enter>", self._follow_link)
+        self.bind("<Escape>", self.close)
+        self.bind("<Alt-Left>", self._go_back)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _follow_link(self, _event):
+        self.display(TOPICS[self.topic][3])
+        return "break"
+
+    def _next_control(self, event):
+        event.widget.tk_focusNext().focus_set()
+        return "break"
+
+    def display(self, key, remember=True):
+        title, intro, sections, related = TOPICS[key]
+        if remember and self.topic is not None and self.topic != key:
+            self._history.append(self.topic)
+        self.topic = key
+        self.menu.current(self._keys.index(key))
+        self.back.configure(state="normal" if self._history else "disabled")
+        self.body.configure(state="normal", cursor="arrow")
+        self.body.delete("1.0", "end")
+        self.body.insert("end", title + "\n", "title")
+        self.body.insert("end", intro + "\n")
+        for heading, text in sections:
+            self.body.insert("end", heading + "\n", "sub")
+            self.body.insert("end", text + "\n")
+        self.body.insert("end", "See also   " + TOPICS[related][0] + "  →", "link")
+        self.body.configure(state="disabled")
+        self.body.yview_moveto(0)
+
+    def _go_back(self, _event=None):
+        if self._history:
+            self.display(self._history.pop(), remember=False)
+        return "break"
+
+    def close(self, _event=None):
+        target = self._previous_focus
+        self.master._studio_help = None
+        self.destroy()
+        if target is not None and target.winfo_exists():
+            target.focus_set()
+        return "break"

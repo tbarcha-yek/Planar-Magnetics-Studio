@@ -31,6 +31,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from matplotlib.figure import Figure
 
 import planar_magnetics_visuals as visuals
+import planar_magnetics_help as guide
 
 _P = visuals.LIGHT
 INK = _P["ink"]
@@ -165,38 +166,90 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
     drop-down, "text" a free-text entry, and None a number. The Maxwell
     export can supply notes keyed by its winding-terminal choice."""
     title = title.partition(" - parameters")[0]
+    topic = {"Maxwell Eddy Current export": "eddy",
+             "Maxwell Eddy Current comparison": "eddy",
+             "Maxwell magnetostatic export": "magnetostatic",
+             "LTspice export": "ltspice",
+             "Q3D export": "q3d_export",
+             "Read Q3D layer matrix": "q3d"}.get(title, "export")
     win = tk.Toplevel(parent)
     win.title(title)
     win.transient(parent)
     win.configure(bg=PAPER)
     head = tk.Frame(win, bg=NAVY, padx=18, pady=13)
     head.pack(fill="x")
-    _label(head, title, 16, PAPER, NAVY, True).pack(anchor="w")
+    guide.button(head, topic, full=True).pack(side="right")
+    guide.bind_help(win, topic)
+    heading = _label(head, title, 16, PAPER, NAVY, True, justify="left")
+    heading.pack(side="left", fill="x", expand=True, padx=(0, 8))
+    heading.bind("<Configure>", lambda e: heading.configure(wraplength=max(1, e.width - 5)))
     actions = tk.Frame(win, bg=PAPER, padx=16, pady=10)
     actions.pack(side="bottom", fill="x")
     error = _label(actions, "", 9, ERROR, wraplength=470, justify="left")
-    error.pack(anchor="w")
+    error.pack(fill="x")
+    error.bind("<Configure>", lambda e: error.configure(wraplength=max(1, e.width - 5)))
     panel = tk.Frame(win, bg=PAPER)
     panel.pack(fill="both", expand=True)
     body = _scroll_body(panel)
     body.columnconfigure(1, weight=1)
+
+    def reveal(event):
+        # Tab traversal and in-place validation may focus a field below the fold.
+        viewport = body.master
+        field = event.widget
+        top = field.winfo_y()
+        if (top < viewport.canvasy(0) or
+                top + field.winfo_height() > viewport.canvasy(viewport.winfo_height())):
+            viewport.yview_moveto(max(0, top - 48) / max(1, body.winfo_height()))
+
     if note:
         note_label = _label(body, "" if isinstance(note, dict) else note, 10, MUTED,
                             justify="left", wraplength=460)
         note_label.grid(row=0, column=0, columnspan=2, sticky="we", padx=16, pady=(13, 8))
     entries = {}
     labels = {}
-    for row, (key, caption, default, choices) in enumerate(fields, 1):
+    # Size for the longest choice, even if the initial selection is short.
+    entry_width = 130
+    for key, caption, default, choices in fields:
         labels[key] = _label(body, caption, 10, wraplength=255, justify="left")
-        labels[key].grid(row=row, column=0, sticky="w", padx=(16, 8), pady=4)
         if choices and choices != "text":
-            entry = ttk.Combobox(body, values=choices, state="readonly", width=13)
+            entry = ttk.Combobox(body, values=choices, state="readonly", width=1)
             entry.set(default)
+            face = tkfont.Font(root=win, font=entry.cget("font"))
+            entry_width = max(entry_width, max(map(face.measure, choices)) + 30)
         else:
-            entry = ttk.Entry(body, width=14)
+            entry = ttk.Entry(body, width=1)
             entry.insert(0, str(default))
-        entry.grid(row=row, column=1, sticky="ew", padx=(4, 18), pady=4)
+        entry.bind("<FocusIn>", reveal, add="+")
         entries[key] = entry
+
+    hidden = set()
+    layout_width = 530
+
+    def layout(width):
+        nonlocal layout_width
+        layout_width = width
+        if note:
+            note_label.configure(wraplength=max(1, width - 38))
+        # Give controls a full row when even a wrapped caption would crowd them.
+        stacked = width < entry_width + 205
+        margin = min(16, max(4, (width - entry_width) // 2)) if stacked else 16
+        caption_width = width - 38 if stacked else min(width // 2, width - entry_width - 52)
+        for row, (key, entry) in enumerate(entries.items(), 1):
+            if key in hidden:
+                labels[key].grid_remove()
+                entry.grid_remove()
+                continue
+            labels[key].configure(wraplength=max(1, caption_width))
+            if stacked:
+                labels[key].grid(row=2 * row, column=0, columnspan=2, sticky="w",
+                                 padx=margin, pady=(6, 1))
+                entry.grid(row=2 * row + 1, column=0, columnspan=2, sticky="ew", padx=margin, pady=2)
+            else:
+                labels[key].grid(row=row, column=0, columnspan=1, sticky="w", padx=(16, 8), pady=4)
+                entry.grid(row=row, column=1, columnspan=1, sticky="ew", padx=(4, 18), pady=4)
+
+    body.bind("<Configure>", lambda e: layout(e.width) if e.width != layout_width else None, add="+")
     if "drive" in entries:
         def update_drive(_event=None):
             pad = ("terminals" in entries and entries["terminals"].current() > 0)
@@ -212,26 +265,31 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
                     # Keep the classic drive's inactive numeric fields visible; remove
                     # whole-mode options when that option would be ignored on export.
                     visible = pad == (key in ("short_pair", "I_short", "pad_contacts"))
-                    for item in (widget, labels[key]):
-                        if visible:
-                            item.grid()
-                        else:
-                            item.grid_remove()
+                    if visible:
+                        hidden.discard(key)
+                    else:
+                        hidden.add(key)
+            layout(layout_width)
             if isinstance(note, dict):
                 note_label.configure(text=note[entries["terminals"].get()])
         entries["drive"].bind("<<ComboboxSelected>>", update_drive)
         if "terminals" in entries:
             entries["terminals"].bind("<<ComboboxSelected>>", update_drive)
         update_drive()
+    else:
+        layout(layout_width)
 
     if "nets" in entries and "sigma" in entries:
         # One net per layer builds the core as a conductor: its conductivity is fixed.
         by_layer = next(choices for key, _, _, choices in fields if key == "nets")[1]
 
         def update_nets(_event=None):
-            entries["sigma"].configure(
-                state="disabled" if entries["nets"].get() == by_layer else "normal")
+            no_core = "inc" in entries and entries["inc"].get() == "no"
+            fixed = no_core or entries["nets"].get() == by_layer
+            entries["sigma"].configure(state="disabled" if fixed else "normal")
         entries["nets"].bind("<<ComboboxSelected>>", update_nets)
+        if "inc" in entries:
+            entries["inc"].bind("<<ComboboxSelected>>", update_nets)
         update_nets()
 
     answer = {}
@@ -281,9 +339,11 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
 
     ttk.Button(actions, text=accept_label, style="Accent.TButton",
                command=accept).pack(side="right")
-    ttk.Button(actions, text="Cancel", command=win.destroy).pack(side="right", padx=7)
+    ttk.Button(actions, text="Cancel", width=-6, command=win.destroy).pack(side="right", padx=7)
     win.bind("<Return>", accept)
     win.bind("<Escape>", lambda _: win.destroy())
+    # Measure wrapping at the actual opening width, including the display scale.
+    _place(win, parent, 548, 400)
     win.update_idletasks()
     needed = body.winfo_reqheight() + head.winfo_reqheight() + actions.winfo_reqheight() + 20
     _place(win, parent, 548, max(230, needed), measured_height=True)
@@ -305,6 +365,8 @@ def _number(value, digits=3, scale=1):
 
 def _coupled_core_description(model):
     """Use the actual field solve rather than guessing from the entered gap."""
+    if model.get("mu_r") == 1.:
+        return "Air core · axisymmetric return"
     if model["core_3d"]:
         return "3D core and air return"
     return "Axisymmetric fallback. The 3D solve requires matching ungapped halves without a bondline"
@@ -943,8 +1005,12 @@ class AnalysisWindow(tk.Toplevel):
         self.report_text = ""
         self._running = False
         _place(self, parent, 1120, 790)
-        self.minsize(min(510, self.winfo_screenwidth() - 24),
-                     min(420, self.winfo_screenheight() - 86))
+        self._scale = max(1., self.winfo_fpixels("1i")/96)
+        if self._scale < 1.05:
+            self._scale = 1.
+        self.minsize(min(round(510*self._scale), self.winfo_screenwidth() - 24),
+                     min(round(420*self._scale), self.winfo_screenheight() - 86))
+        self._unsolved = False
         header = tk.Frame(self, bg=PAPER, padx=18, pady=10)
         header.pack(fill="x")
         heading = tk.Frame(header, bg=PAPER)
@@ -955,6 +1021,9 @@ class AnalysisWindow(tk.Toplevel):
         self.badge = tk.Label(heading, font=_face(self, 9, True), foreground="white",
                               background=PAPER, padx=10, pady=4)
         self.badge.grid(row=0, column=1, sticky="e")
+        self.help_button = guide.button(heading, kind, full=True)
+        self.help_button.grid(row=0, column=2, sticky="e", padx=(10, 0))
+        guide.bind_help(self, self._active_topic)
         self._badge_below = False
 
         def place_badge(_event=None):
@@ -962,11 +1031,13 @@ class AnalysisWindow(tk.Toplevel):
             # title in the narrowest window (510 px, the via check). Without room for
             # both on one line the verdict takes the line below.
             width = heading.winfo_width()
-            below = width > 1 and name.winfo_reqwidth() + self.badge.winfo_reqwidth() + 8 > width
+            space = max(130, width - self.help_button.winfo_reqwidth() - 14)
+            name.configure(wraplength=space)
+            below = width > 1 and name.winfo_reqwidth() + self.badge.winfo_reqwidth() + 8 > space
             if below != self._badge_below:
                 self._badge_below = below
                 if below:
-                    self.badge.grid(row=1, column=0, columnspan=2, sticky="w", pady=(3, 0))
+                    self.badge.grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 0))
                 else:
                     self.badge.grid(row=0, column=1, columnspan=1, sticky="e", pady=0)
         self._place_badge = place_badge
@@ -1009,7 +1080,10 @@ class AnalysisWindow(tk.Toplevel):
             # Switch the displayed analysis inside the Plots tab.
             bar = tk.Frame(self.plot_page, bg=PAPER, padx=10, pady=5)
             bar.pack(side="top", fill="x")
-            _label(bar, "Show", 9, MUTED).pack(side="left", padx=(0, 6))
+            show_label = _label(bar, "Show", 9, MUTED)
+            show_label.pack(side="left", padx=(0, 6))
+            view_help = guide.button(bar, self._view_topic)
+            view_help.pack(side="right", padx=(6, 0))
             style = ttk.Style(self)
             style.configure("View.Toolbutton", padding=(12, 4), font=_face(self, 9, True),
                             background="#F1F4F9", foreground=NAVY)
@@ -1022,6 +1096,29 @@ class AnalysisWindow(tk.Toplevel):
                                          style="View.Toolbutton", command=self.show_view)
                 button.pack(side="left", padx=(0, 2))
                 self.view_buttons[key] = button
+            # Keep every available view reachable on narrow windows.
+            self.view_picker = ttk.Combobox(bar, state="readonly", width=16)
+            def choose(_event):
+                key = next(k for k, title in self.views if title == self.view_picker.get())
+                self.view_buttons[key].invoke()
+            self.view_picker.bind("<<ComboboxSelected>>", choose)
+
+            def fit_views(event):
+                needed = (show_label.winfo_reqwidth() + view_help.winfo_reqwidth() + 38
+                          + sum(b.winfo_reqwidth()+2 for b in self.view_buttons.values()))
+                narrow = event.width < needed
+                if narrow == bool(self.view_picker.winfo_manager()):
+                    return
+                if narrow:
+                    for b in self.view_buttons.values():
+                        b.pack_forget()
+                    self.view_picker.pack(side="left", fill="x", expand=True)
+                else:
+                    self.view_picker.pack_forget()
+                    for b in self.view_buttons.values():
+                        b.pack(side="left", padx=(0, 2))
+            bar.bind("<Configure>", fit_views)
+            self._refresh_picker()
             self.plot_host = tk.Frame(self.plot_page, bg=PAPER)
             self.plot_host.pack(side="top", fill="both", expand=True)
         self.data_page = tk.Frame(self.tabs, bg=PAPER)
@@ -1061,11 +1158,31 @@ class AnalysisWindow(tk.Toplevel):
                     self.after_cancel(self._poll_id)
         self.bind("<Destroy>", cancel_initial_render, add="+")
 
+    def _active_topic(self):
+        if self.tabs.select() == str(self.plot_page):
+            return self._view_topic()
+        if self.kind == "acr" and self.tabs.select() == str(self.data_page):
+            return "matrix"
+        return self.kind
+
+    def _view_topic(self):
+        if self.kind == "acr":
+            return {"matrix": "matrix", "short": "short", "regions": "regions",
+                    "stack": "regions", "losses": "drive"}.get(self.view.get(), "acr")
+        return self.kind
+
+    def _refresh_picker(self):
+        if self.views:
+            self.view_picker.configure(values=[name for key, name in self.views
+                                              if not self.view_buttons[key].instate(["disabled"])])
+            self.view_picker.set(dict(self.views)[self.view.get()])
+
     def _fit_controls(self, event):
         """Give short windows a dedicated inputs tab and scrollable result metrics."""
         if event.widget is not self or event.height <= 1:
             return
-        compact = event.height < self._compact_height
+        compact = (event.height < self._compact_height or event.width < 730*self._scale
+                   or (bool(self.fields) and self.controls.winfo_reqheight() > event.height - 450*self._scale))
         if compact == self._compact:
             return
         self._compact = compact
@@ -1089,38 +1206,64 @@ class AnalysisWindow(tk.Toplevel):
         controls = tk.Frame(parent, bg=PAPER, padx=12, pady=7)
         controls.columnconfigure(0, weight=1)
         inputs = tk.Frame(controls, bg=PAPER)
-        inputs.grid(row=0, column=0, sticky="ew" if len(self.fields) > 2 else "w")
+        inputs.grid(row=0, column=0, sticky="w" if len(self.fields) == 1 else "ew")
+        field_font = tkfont.nametofont("TkTextFont", root=self)
+        caption_font = tkfont.Font(root=self, font=_face(self, 9))
+        widths = []
+        topics = {"solver": "acr", "ports": "short", "factor": "thermal", "j": "thermal",
+                  "b_start": "flux", "shape": "op", "model": "cap"}
+        first_current = next((key for key, *_ in self.fields if key.startswith("I ")), None)
         cells = []
         for key, caption, _, choices in self.fields:
             cell = tk.Frame(inputs, bg=PAPER)
-            _label(cell, caption, 9, MUTED).pack(anchor="w")
+            cell.help_topic = "drive" if key.startswith("I ") else topics.get(key, self.kind)
+            title = tk.Frame(cell, bg=PAPER)
+            title.pack(fill="x", expand=True)
+            # Use the same baseline for the controls in a row.
+            label_text = caption + " RMS" if key.startswith("I ") else caption
+            title_width = caption_font.measure(label_text) + 12
+            if key in topics or key == first_current:
+                guide.button(title, cell.help_topic).pack(side="right", padx=(4, 0))
+                title_width += round(33*self._scale)
+            _label(title, label_text, 9, MUTED).pack(side="left")
             if choices:
-                room = 8 if len(self.fields) > 2 else max(16, max(map(len, choices)) + 1)
-                ttk.Combobox(cell, width=room, state="readonly", values=list(choices),
-                             textvariable=self.entries[key]).pack(fill="x")
+                field = ttk.Combobox(cell, width=8, state="readonly", values=list(choices),
+                                     textvariable=self.entries[key])
+                value_width = max(field_font.measure(str(c)) for c in choices) + round(38*self._scale)
             else:
-                ttk.Entry(cell, width=8 if len(self.fields) > 2 else 16,
-                          textvariable=self.entries[key]).pack(fill="x")
+                field = ttk.Entry(cell, width=8 if len(self.fields) > 2 else 16,
+                                  textvariable=self.entries[key])
+                value_width = round(112*self._scale)
+            field.pack(fill="x")
+            widths.append(max(title_width, value_width))
             cells.append(cell)
         columns = 0
         def layout(width):
             nonlocal columns
-            count = max(1, min(6, len(cells), width // 124))
+            for count in range(min(6, len(cells)), 0, -1):
+                sizes = [max(widths[i::count])+8 for i in range(count)]
+                if sum(sizes) <= width or count == 1:
+                    break
             if columns == count:
                 return
-            even = "fields" if len(cells) > 2 else ""      # one or two keep their own width
             for i in range(max(count, columns)):
-                inputs.columnconfigure(i, weight=int(i < count), uniform=even if i < count else "")
+                inputs.columnconfigure(i, weight=int(i < count),
+                    minsize=sizes[i] if i < count and count > 1 else 0)
             columns = count
             for i, cell in enumerate(cells):
-                cell.grid(row=i // count, column=i % count, sticky="ew", padx=4, pady=2)
+                cell.grid(row=i // count, column=i % count, sticky="sew", padx=4, pady=2)
         layout(750)
         inputs.bind("<Configure>", lambda event: layout(event.width))
         recompute = ttk.Button(controls, text="Recompute", style="Accent.TButton", command=self.compute)
-        recompute.grid(row=0, column=1, padx=(10, 2), sticky="e")
+        if parent == self:
+            recompute.grid(row=0, column=1, padx=(10, 2), sticky="e")
+        else:
+            recompute.grid(row=1, column=0, padx=4, pady=(8, 2), sticky="e")
         return controls, recompute
 
     def _inputs_changed(self, *_):
+        self._unsolved = True
+        self._rejected = None
         if self._stop is not None:
             self._stop.set()
             self._recompute_pending = False
@@ -1246,7 +1389,11 @@ class AnalysisWindow(tk.Toplevel):
                         for labels in self.metric_values:
                             labels[metric].configure(foreground=ERROR)
             self.result = result
+            self._refresh_picker()
+            self._unsolved = False
             self._rejected = None
+            if self.fields and self.tabs.select() == str(self.input_page):
+                self.tabs.select(self.plot_page)
             if self.kind == "via":
                 name, turn = result["pcb_edge_at"]
                 edge = result["pcb_edge_clearance_mm"]
@@ -1370,6 +1517,7 @@ class AnalysisWindow(tk.Toplevel):
 
     def show_view(self):
         """Redraw the Plots tab for the selected view from the stored solve."""
+        self._refresh_picker()
         if self._shown is None or self.present is None or self._running:
             return
         try:
@@ -1415,18 +1563,43 @@ class AnalysisWindow(tk.Toplevel):
         self.metric_values = []
         if summary:
             tile_row(self.metric_bar, self._view_tiles(summary))
-        for bar in (self.compact_metrics,) if summary else (self.metric_bar, self.compact_metrics):
-            labels = []
-            for col, (caption, val) in enumerate(metrics):
-                bar.columnconfigure(col, weight=1, uniform="metrics")
-                cell = tk.Frame(bar, bg=PALE)
-                cell.grid(row=0, column=col, sticky="w", padx=5)
+
+        def metric_grid(bar):
+            # Use a new host on each solve so that its resize binding is discarded too.
+            host = tk.Frame(bar, bg=bar.cget("bg"))
+            host.pack(fill="x")
+            cells, labels = [], []
+            for caption, val in metrics:
+                cell = tk.Frame(host, bg=PALE)
+                cells.append(cell)
                 _label(cell, caption, 9, MUTED, PALE).pack(anchor="w")
                 color = ERROR if val.endswith(("Fail", "Below target")) else NAVY
                 value_label = _label(cell, val, 15, color, PALE, True)
                 value_label.pack(anchor="w")
                 labels.append(value_label)
-            self.metric_values.append(labels)
+            widest = max((label.winfo_reqwidth() for cell in cells
+                          for label in cell.winfo_children()), default=1)
+            columns, wrap = 0, 0
+
+            def layout(event):
+                nonlocal columns, wrap
+                count = max(1, min(len(cells), event.width // (widest + 10)))
+                limit = max(1, event.width - 16) if event.width < widest + 10 else 0
+                if (columns, wrap) == (count, limit):
+                    return
+                for i in range(max(count, columns)):
+                    host.columnconfigure(i, weight=int(i < count),
+                                         uniform="metrics" if i < count else "")
+                columns, wrap = count, limit
+                for i, cell in enumerate(cells):
+                    cell.grid(row=i // count, column=i % count, sticky="w", padx=5, pady=2)
+                    for label in cell.winfo_children():
+                        label.configure(wraplength=wrap, justify="left")
+            host.bind("<Configure>", layout)
+            return labels
+
+        for bar in (self.compact_metrics,) if summary else (self.metric_bar, self.compact_metrics):
+            self.metric_values.append(metric_grid(bar))
 
         blank = "blank" if self.kind == "acr" else "Unspecified"     # the drive table says what blank gave
         inputs = [f"{cap}\t{blank}" if values[key] is None else
@@ -1434,19 +1607,24 @@ class AnalysisWindow(tk.Toplevel):
                   f"{cap}\t{values[key]:g}" for key, cap, _, _choices in self.fields]
         text = [self.title(), self.context, "", *inputs,
                 "", *(f"{label}\t{value}" for label, value in metrics)]
+        style = ttk.Style(self.data)
+        body = tkfont.Font(root=self.data, font=style.lookup("Treeview", "font") or "TkDefaultFont")
+        heading = tkfont.Font(root=self.data, font=style.lookup("Treeview.Heading", "font") or "TkHeadingFont")
+        style.configure("Results.Treeview", rowheight=body.metrics("linespace") + 6)
         for title, columns, rows in tables:
-            _label(self.data, title, 11, INK, bold=True).pack(anchor="w", padx=12, pady=(12, 4))
+            title_label = _label(self.data, title, 11, INK, bold=True, justify="left")
+            title_label.pack(fill="x", padx=12, pady=(12, 4))
+            title_label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(1, e.width - 6)))
             frame = tk.Frame(self.data, bg=PAPER)
             frame.pack(fill="x", padx=12, pady=(0, 3))
             identifiers = tuple(str(i) for i in range(len(columns)))
             tree = ttk.Treeview(frame, columns=identifiers, show="headings", selectmode="browse",
-                                height=max(1, len(rows)))
+                                height=max(1, len(rows)), style="Results.Treeview")
             tree.tag_configure("alternate", background=PALE)
             for j, (ident, caption) in enumerate(zip(identifiers, columns)):
                 align = "w" if j == 0 else "center"
-                width = max(65, len(caption) * 8 + 15)
-                if j == 0 and len(columns) <= 3:
-                    width = max(140, width)
+                content = max((body.measure(str(row[j])) for row in rows if j < len(row)), default=0)
+                width = max(heading.measure(caption) + 18, content + 16)
                 tree.heading(ident, text=caption, anchor=align)
                 tree.column(ident, width=width, minwidth=width, anchor=align)
             for i, row in enumerate(rows):
@@ -1484,6 +1662,12 @@ class AnalysisWindow(tk.Toplevel):
             self.status_label.configure(foreground=ERROR)
             self.status.set("%s Displaying the previous result; it was copied with that note."
                             % self._rejected)
+            return
+        if self._unsolved:
+            self.clipboard_append("PREVIOUS RESULT. Inputs changed after the last calculation. "
+                                  "The values below use the listed inputs.\n\n" + self.report_text)
+            self.status_label.configure(foreground=TONES["warn"])
+            self.status.set("Copied the previous result. Select Recompute to use the edited inputs.")
             return
         self.clipboard_append(self.report_text)
         self.status_label.configure(foreground=MUTED)

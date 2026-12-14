@@ -79,7 +79,9 @@ def _angular_inductance(profiles, slices, grid, bounds, order,g,closed):
                 cache[key] = np.array([
                     sum((u[m:m+n].conj().T @ v[m:m+n]).real for u,v in zip(a,b))
                     for m,n in zip(start,count)])
-            # z increases from the board bottom to the top
+            # The kernels take (upper j, lower i). This block has rows on
+            # lower i and columns on upper j, so the two depth axes enter
+            # in reverse order. Odd depth moments change sign on reversal.
             weights = _depth_kernel(k[start], bounds[j], bounds[i], order)
             block = np.tensordot(weights, cache[key], axes=(0,0)).transpose(1,2,0,3)
             # Reflect only divergence-free loops. An open pad-to-pad sheet

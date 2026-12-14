@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.22.0 Context help, adaptive analysis and export forms, stale result warnings.
   v7.21.0 AC resistance adds Coupled foil and shows winding inductance matrices in Results.
   v7.20.0 Couple horseshoe sheet currents to individual pad and via paths.
   v7.19.0 Maxwell Eddy Current exports a matched set with jumpers, boundary leads and closed rings.
@@ -237,6 +238,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
 
 import planar_magnetics_visuals as visuals
+import planar_magnetics_help as guide
 from planar_magnetics_dialogs import AnalysisWindow, StudioFigureCanvas, ask_export
 
 from planar_magnetics_toolkit import (__version__, CoreDims, Margins, Winding, validate_center_gap,
@@ -769,6 +771,7 @@ class CoilApp(tk.Tk):
                      min(round(500 * self._ui_scale), screen_h - 80))
         self._configure_theme()
         self._build_header()
+        guide.bind_help(self, self._stage_topic)
 
         self.coil_state = None     # (core, margins, derived, outline)
         self.winding_plan = None   # WindingPlan (Screen 2 confirmed)
@@ -821,6 +824,7 @@ class CoilApp(tk.Tk):
     # ==================================================================
     def _build_header(self):
         self._stage_labels = []
+        self._stage_guides = {}
         header = tk.Frame(self, bg="#1F3864", padx=16, pady=10)
         header.pack(side="top", fill="x")
         logo_size = max(24, round(31 * self._ui_scale))
@@ -843,7 +847,15 @@ class CoilApp(tk.Tk):
             label.pack(side="left")
             self._stage_labels.append(label)
 
+    def _stage_topic(self):
+        """Match Help to the visible sidebar tab, including tabs rebuilt on entry."""
+        if self._active_stage == 1:
+            return "windings"
+        tabs, topics = self._stage_guides[self._active_stage]
+        return topics[tabs.index("current")]
+
     def _show_stage(self, active):
+        self._active_stage = active
         for i, label in enumerate(self._stage_labels):
             label.configure(bg="#DEEBF7" if active == i else "#1F3864",
                             fg="#1F3864" if active == i else "#D3DEEF")
@@ -998,9 +1010,14 @@ class CoilApp(tk.Tk):
         side.rowconfigure(2, weight=1)
         ttk.Label(side, text=title, style="Title.TLabel").grid(
             row=0, column=0, padx=14, pady=(12, 8), sticky="w")
+        guide.button(side, self._stage_topic, full=True).grid(
+            row=0, column=0, padx=12, pady=(12, 8), sticky="e")
         if clearance is not None:
             self._slot_summary(side, clearance)
         tabs = ttk.Notebook(side)
+        topics = {0: ("coil", "margins", "fit"), 2: ("stack", "placement"),
+                  3: ("review", "export")}
+        self._stage_guides[page._index] = tabs, topics[page._index]
         tabs.grid(row=2, column=0, padx=(12, 8), sticky="nsew")
         figfrm = ttk.Frame(page, padding=(9, 8, 8, 2))
         figfrm.grid(row=0, column=1, sticky="nsew")
@@ -1099,7 +1116,10 @@ class CoilApp(tk.Tk):
         self.core_note = ttk.Label(core, style="Note.TLabel", wraplength=note_width,
                                    justify="left")
         self.core_note.pack(anchor="w", pady=(0, 10))
-        ttk.Label(core, text="Material model").pack(anchor="w")
+        material_row = ttk.Frame(core)
+        material_row.pack(fill="x")
+        ttk.Label(material_row, text="Material model").pack(side="left")
+        guide.button(material_row, "gap").pack(side="right")
         self.mat_cb = ttk.Combobox(core, textvariable=self.mat_var, state="readonly")
         self.mat_cb.pack(fill="x", pady=(4, 12))
         self._on_core_change()
@@ -1112,6 +1132,7 @@ class CoilApp(tk.Tk):
             e = ttk.Entry(sep, width=8)
             e.insert(0, "0")
             e.grid(row=1, column=col, sticky="ew", padx=(0, 8), pady=(3, 0))
+            e.help_topic = "gap"
             setattr(self, name, e)
         ttk.Label(core, style="Note.TLabel", wraplength=293, justify="left",
                   text="The ground gap applies at the center post. The adhesive "
@@ -1161,6 +1182,9 @@ class CoilApp(tk.Tk):
         for group, *items in layout:
             ttk.Label(margins, text=group, style="Section.TLabel").grid(
                 row=row, column=0, columnspan=2, sticky="w", pady=(8, 5))
+            topic = ("vias" if group == "Vias" else
+                     "placement" if group.startswith("Clearance") else "margins")
+            guide.button(margins, topic).grid(row=row, column=1, sticky="e", pady=(5, 2))
             row += 1
             for attr in items:
                 if attr == "@global":
@@ -1201,6 +1225,7 @@ class CoilApp(tk.Tk):
                     e.insert(0, str(defaults[attr]))
                 e.grid(row=row, column=1, sticky="e", pady=2)
                 self.entries[attr] = e
+                e.help_topic = topic
                 row += 1
                 note = ttk.Label(margins, text=MARGIN_HELP[attr], style="Note.TLabel",
                                  wraplength=note_wrap, justify="left")
@@ -1241,17 +1266,41 @@ class CoilApp(tk.Tk):
         self.fig = Figure(figsize=(7, 7), dpi=100, tight_layout=True)
         self.ax = self.fig.add_subplot(111)
         self.canvas = self._plot_widget(self.fig, figfrm)
+        self.canvas.mpl_connect("resize_event", self._fit_callouts)
         tabs.bind("<<NotebookTabChanged>>", self._refresh_coil_figure)
         self.maker_cb.bind("<<ComboboxSelected>>", self._flag_edit, add="+")
         cb.bind("<<ComboboxSelected>>", self._flag_edit, add="+")
-        for key in (*CUTOUT_FIELDS, "slot_radius_mm"):
-            self.entries[key].bind("<KeyRelease>", self._flag_edit, add="+")
+        self.mat_cb.bind("<<ComboboxSelected>>", self._flag_edit, add="+")
+        for field in (*self.entries.values(), self.gap_entry, self.adh_entry):
+            var = tk.StringVar(master=self, value=field.get())
+            field.configure(textvariable=var)
+            field._edit_var = var
+            var.trace_add("write", self._flag_edit)
         self.global_var.trace_add("write", self._sync_global)
         self._sync_global()
-        self._action_bar(page, [("Load settings…", self.load_settings_file)],
+        actions = self._action_bar(page, [("Load settings…", self.load_settings_file)],
                          [("Draw coil", self.on_draw), ("Continue →", self.on_continue)])
 
+        self.coil_status = ttk.Label(actions, text="", style="Note.TLabel")
+        self.coil_status.pack(side="left", padx=5)
+
+    def _fit_callouts(self, event=None):
+        # Label positions are in model coordinates. On a short plot, retain
+        # the dimension table and hide the overlapping arrow annotations.
+        if self.coil_state is None or not self.annotate.get():
+            return
+        width, height = self.canvas.get_width_height()
+        visible = min(width, height) >= 525*self.fig.dpi/100
+        for label in self.ax.texts:
+            label.set_visible(visible)
+        self._callout_note = "" if visible else "See Dimensions for values. Enlarge for labels."
+        if hasattr(self, "coil_status") and not self._coil_dirty:
+            self.coil_status.configure(text=self._callout_note)
+
     def _flag_edit(self, *_):
+        self._coil_dirty = True
+        if hasattr(self, "coil_status"):
+            self.coil_status.configure(text="Inputs changed. Draw coil to update.")
         self.fit_status.configure(text="Inputs changed. Draw coil to update.",
                                   foreground="#B26A00")
 
@@ -1368,6 +1417,7 @@ class CoilApp(tk.Tk):
                     core=core if self.show_core.get() else None,
                     annotate=self.annotate.get(), show_pcb=self.show_pcb.get())
         visuals.polish_legacy(self.fig)
+        self._fit_callouts()
         self.canvas.draw()
 
     def on_draw(self):
@@ -1376,8 +1426,12 @@ class CoilApp(tk.Tk):
         except (ValueError, ArithmeticError, AssertionError) as exc:
             self.fit_status.configure(text="Input rejected. The drawing shows the last valid geometry.",
                                       foreground="#C62828")
+            self._coil_dirty = True
+            self.coil_status.configure(text="Check inputs. Showing the last valid coil.")
             messagebox.showerror("Invalid parameters", str(exc)); return
         self.coil_state = (core, m, d, outline)
+        self._coil_dirty = False
+        self.coil_status.configure(text="")
         self._refresh_coil_figure()
         routed = ("" if d.core_fit_routed_mm is None else
                   f" As routed with an R{d.slot_radius_mm:.2f} cutter: {d.core_fit_routed_mm:.3f} mm "
@@ -1661,7 +1715,10 @@ class CoilApp(tk.Tk):
         form = ttk.Frame(self._scroll_panel(host), padding=(22, 14))
         form.pack(fill="x")
         self._wind_frm = form
-        ttk.Label(form, text="Winding structure", style="Title.TLabel").pack(anchor="w")
+        title_row = ttk.Frame(form)
+        title_row.pack(fill="x")
+        ttk.Label(title_row, text="Winding structure", style="Title.TLabel").pack(side="left")
+        guide.button(title_row, "windings", full=True).pack(side="right")
         self.wind_header = ttk.Label(form, style="Muted.TLabel", wraplength=720)
         self.wind_header.pack(anchor="w", pady=(3, 12))
         cards = ttk.Frame(form)
@@ -1755,6 +1812,9 @@ class CoilApp(tk.Tk):
                                             "split - literal 45/135 bisectors"])
         self.cb_axis.current(0)
         self.cb_axis.grid(row=9, column=0, columnspan=2, sticky="w", pady=(3, 4))
+        guide.button(right, "dielectric").grid(row=0, column=2, padx=(6, 0), sticky="e")
+        for widget in (self.cu_cb2, diel, self.dielmat_cb, self.er_entry, self.tand_entry):
+            widget.help_topic = "dielectric"
         self.total_label = ttk.Label(form, style="Section.TLabel", wraplength=720)
         self.total_label.pack(fill="x", pady=(12, 0))
         self._action_bar(page, [("← Back", self.page_coil.tkraise)],
@@ -1806,7 +1866,7 @@ class CoilApp(tk.Tk):
         r = 0
         ttk.Label(self.turns_frame, text="").grid(row=r, column=0)
         ttk.Label(self.turns_frame, text="turns").grid(row=r, column=1)
-        ttk.Label(self.turns_frame, text="|| layers/turn"
+        ttk.Label(self.turns_frame, text="Parallel layers/turn"
                   ).grid(row=r, column=2, padx=(10, 0))
         r += 1
         for prefix, count in specs:
@@ -1953,6 +2013,7 @@ class CoilApp(tk.Tk):
                                             textvariable=self.util_layers_var,
                                             command=self._on_utilized_change)
         self.util_layers_spin.pack(side="left", padx=10)
+        guide.button(utl, "stack").pack(side="right")
         self.util_layers_spin.bind("<Return>", self._on_utilized_change)
         self.util_layers_spin.bind("<FocusOut>", self._on_utilized_change)
         self.util_layers_hint = ttk.Label(left, style="Note.TLabel", wraplength=320,
@@ -1983,7 +2044,10 @@ class CoilApp(tk.Tk):
         table = ttk.Frame(left)
         table.pack(anchor="w")
 
-        ttk.Label(settings, text="PCB placement", style="Section.TLabel").pack(anchor="w")
+        placement = ttk.Frame(settings)
+        placement.pack(fill="x")
+        ttk.Label(placement, text="PCB placement", style="Section.TLabel").pack(side="left")
+        guide.button(placement, "placement").pack(side="right")
         self.pcb_place_cb = ttk.Combobox(settings, textvariable=self.pcb_place_var,
             state="readonly", values=["Centered", "Bottom (min margin, away from gap)",
                                       "Specify bottom clearance..."])
@@ -2262,7 +2326,10 @@ class CoilApp(tk.Tk):
                          ("Operating point", self.show_op)):
             ttk.Button(analysis, text=txt, command=cmd).pack(fill="x", pady=2)
         ttk.Separator(analysis).pack(fill="x", pady=10)
-        ttk.Label(analysis, text="Via geometry", style="Section.TLabel").pack(anchor="w")
+        via_header = ttk.Frame(analysis)
+        via_header.pack(fill="x")
+        ttk.Label(via_header, text="Via geometry", style="Section.TLabel").pack(side="left")
+        guide.button(via_header, "via").pack(side="right")
         angles = ", ".join(f"{n}  {a:.1f}°" for n, a in meta["axes_deg"].items())
         lo, hi = meta["slot_free_arc_deg"]
         note = meta["axis_info"].get("secondary", {}).get("reason")
@@ -2277,7 +2344,7 @@ class CoilApp(tk.Tk):
                         variable=self.expose_winding_terminals).pack(anchor="w", pady=(0, 2))
         ttk.Button(exports, text="KiCad board", command=self.export_kicad_file).pack(fill="x", pady=2)
         ttk.Button(exports, text="DXF drawing", command=self.export_dxf_file).pack(fill="x", pady=2)
-        for label, actions in (("Ansys scripts", (("Maxwell", self.export_maxwell_file),
+        for label, actions in (("Ansys scripts", (("Maxwell magnetostatic", self.export_maxwell_file),
                                         ("Q3D Extractor", self.export_q3d_file),
                                         ("Read Q3D layer matrix", self.show_q3d_layers),
                                         ("Maxwell Eddy Current (3 scripts)", self.export_eddy_comparison),
@@ -2603,8 +2670,9 @@ class CoilApp(tk.Tk):
             "Q3D script exported",
             f"Wrote {path}{report}\n\nRun the script in AEDT using Tools → Run Script. "
             "Review the identified nets and terminals, then solve the RL and capacitance setup. "
-            "The generated ferrite material uses relative permittivity 1. Enter measured "
-            "dielectric properties in AEDT for a winding-to-core capacitance study.",
+            + ("The generated ferrite material uses relative permittivity 1. Enter measured "
+               "dielectric properties in AEDT for a winding-to-core capacitance study."
+               if prm["inc"] == "yes" else "The model excludes the ferrite core."),
             parent=self)
 
     def export_kicad_file(self):
@@ -2926,6 +2994,7 @@ class CoilApp(tk.Tk):
             result = render_coupling_fig(fig, d, plan, stack, grade, mat,
                                          gap, core=core, t_adh_um=bond)
             result["catalog_A_L0_nH"] = mat.get("A_L0_nH")
+            result["primary_name"] = next(w.name for w in plan.windings if w.role == "primary")
             return result
 
         def present(fig, result, _p, report):

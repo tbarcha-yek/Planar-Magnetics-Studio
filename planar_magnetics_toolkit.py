@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.21.0  (__version__ below)
+TOOLKIT VERSION v7.22.0  (__version__ below)
+  v7.22.0 Resolve narrow foil slits, correct air-core returns, loss reporting and Q3D references.
   v7.21.0 Cylindrical layers, 3D return potential and coupled foil currents.
   v7.20.0 Couple horseshoe sheet currents to individual pad and via paths.
   v7.19.0 Export matched jumper, boundary-lead and closed-foil Maxwell Eddy Current models.
@@ -983,7 +984,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.21.0"
+__version__ = "7.22.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -4732,7 +4733,7 @@ def _polygon_grid_mask(polygon, xs, ys):
 
 
 def _solve_sheet_laplace(poly_xy: np.ndarray, contact1, contact2,
-                         sigma_s: float, grid_mm: float):
+                         sigma_s: float, grid_mm: float, *, center_slit=False):
     """FDM Laplace solve of sheet conduction on a polygon.
 
     contact1/contact2: equipotential regions at V=1 / V=0, given either
@@ -4754,7 +4755,14 @@ def _solve_sheet_laplace(poly_xy: np.ndarray, contact1, contact2,
     pad = 3 * grid_mm
     xmin, ymin = poly_xy.min(axis=0) - pad
     xmax, ymax = poly_xy.max(axis=0) + pad
-    xs = np.arange(xmin, xmax + grid_mm / 2, grid_mm)
+    if center_slit:
+        # With a slit narrower than a cell, the default grid may sample
+        # copper on adjacent nodes across the slit, shorting the two ends.
+        # Put an insulating column at the centerline of the unrotated turn.
+        half = int(np.ceil(max(abs(xmin), abs(xmax)) / grid_mm))
+        xs = np.arange(-half, half + 1) * grid_mm
+    else:
+        xs = np.arange(xmin, xmax + grid_mm / 2, grid_mm)
     ys = np.arange(ymin, ymax + grid_mm / 2, grid_mm)
     X, Y = np.meshgrid(xs, ys)
     mask = _polygon_grid_mask(poly_xy, xs, ys)
@@ -4883,7 +4891,8 @@ def _unit_sheet_solution(geometry, grid_mm):
     cx, cy = d.half_slit + d.r_cap, d.y_tab_top - d.r_cap
     rc = 0.85 * d.r_cap
     return _solve_sheet_laplace(build_outline(d), (cx, cy, rc), (-cx, cy, rc),
-                                sigma_s=1.0, grid_mm=grid_mm)
+                                sigma_s=1.0, grid_mm=grid_mm,
+                                center_slit=2*d.half_slit <= grid_mm*(1 + 1e-10))
 
 
 def turn_dcr_fdm(d: Derived, cu_weight: str, temp_C: float = 20.0,
@@ -5065,7 +5074,7 @@ def _dowell_coefficients(phi: float) -> tuple:
 def dowell_Fr(phi: float, m: float) -> float:
     """Dowell foil factor for a layer with nonzero transport current."""
     skin, proximity = _dowell_coefficients(phi)
-    return skin + proximity * (2 * m - 1) ** 2
+    return skin + proximity * abs(2 * m - 1) ** 2
 
 
 def default_winding_currents(plan: WindingPlan) -> dict:
@@ -5144,6 +5153,8 @@ def mmf_return_above(stack: Stackup, core: CoreDims = None, gap_mm: float = 0.0,
         if not np.isfinite(pcb_bottom_clearance_mm):
             raise ValueError("PCB bottom clearance must be finite")
         top = window - height - pcb_bottom_clearance_mm
+        if min(pcb_bottom_clearance_mm, top) < -1e-9:
+            raise ValueError("PCB bottom clearance and board thickness must fit in the core window.")
     twin = core.wound_halves == 2
     joint_depth = core.window_h_nom if twin else 0.0
     if mat is not None and mat.get("mu_i"):
@@ -5186,8 +5197,8 @@ def layer_mmf_profile(plan: WindingPlan, stack: Stackup,
     cur = default_winding_currents(plan) if winding_currents is None else winding_currents
     if any(w.name not in cur or not np.isfinite(cur[w.name]) for w in plan.windings):
         raise ValueError("provide one finite signed current for every winding")
-    if above is not None and len(above) != len(stack.layer_windings):
-        raise ValueError("above needs one share per stack layer")
+    if above is not None:
+        _validate_mmf_shares(above, stack)
     par = {w.name: w.parallel for w in plan.windings}
     F = 0.0
     prof = []
@@ -5231,8 +5242,9 @@ def ac_resistance(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: float,
     layer, is used as given. Balanced currents are unaffected. Gap-fringe
     loss is outside this model either way.
 
-    R_AC(winding) = sum over its layers of R_turn_DC * F_R(phi, m_layer),
-    plus the (DC) link-via resistance. R_turn_DC is the exact-geometry FDM
+    Signed or complex RMS currents are split equally across parallel sheets.
+    R_AC is total winding heat divided by squared winding current magnitude,
+    including link-via heat. R_turn_DC is the exact-geometry FDM
     value unless supplied. phi = (t_cu/delta) * sqrt(eta) with the Dowell
     porosity factor eta = track width / core window breadth when
     porosity=True.
@@ -5261,16 +5273,8 @@ def ac_resistance(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: float,
     if R_turn_dc is None:
         R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C, grid_mm)
     dc = winding_dcr(d, plan, stack, temp_C, grid_mm, R_turn=R_turn_dc)
-    returned = None
-    if isinstance(mmf_return, str):
-        if mmf_return not in ("core", "face"):
-            raise ValueError("mmf_return must be 'core', 'face' or one share per layer")
-        if mmf_return == "core":
-            returned = mmf_return_above(stack, core, gap_mm or 0.0, t_adh_um, mat,
-                                        pcb_bottom_clearance_mm)
-        above = returned["above"] if returned else None
-    else:
-        above = [float(x) for x in mmf_return]
+    returned, above = _mmf_return_shares(mmf_return, stack, core, gap_mm, t_adh_um,
+                                         mat, pcb_bottom_clearance_mm)
     prof = layer_mmf_profile(plan, stack, winding_currents, above=above)
 
     out = {"f_hz": f_hz, "delta_mm": delta, "phi": phi, "eta": eta,
@@ -5287,19 +5291,21 @@ def ac_resistance(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: float,
             current = layer["I"]
             # Valid even for an open winding: surrounding MMF can drive
             # eddy loss while the net transport current is zero.
-            layer_loss = R_turn_dc * (skin * current**2
-                                      + proximity * (layer["F0"] + layer["Fh"])**2)
+            layer_loss = R_turn_dc * (skin * abs(current)**2
+                                      + proximity * abs(layer["F0"] + layer["Fh"])**2)
             loss += layer_loss
             layer["P_W"] = layer_loss
             layer["Fr"] = dowell_Fr(phi, layer["m"]) if current else None
             frs.append(layer["Fr"])
             if current:
                 by_turn_m.setdefault(turns_by_layer[i], []).append(layer["m"])
-        dm = max((max(v) - min(v) for v in by_turn_m.values()), default=0.0)
+        # Spread of the layer positions is a distance, including for phasors.
+        dm = max((abs(a - b) for v in by_turn_m.values()
+                  for k, a in enumerate(v) for b in v[:k]), default=0.0)
         current = next(layer["I"] for layer in prof if layer["winding"] == wd.name) * wd.parallel
         R_dc_tot = dc["windings"][wd.name]["R_total"]
-        loss += current**2 * dc["windings"][wd.name]["R_link_vias"]
-        R_eff = loss / current**2 if current else None
+        loss += abs(current)**2 * dc["windings"][wd.name]["R_link_vias"]
+        R_eff = loss / abs(current)**2 if current else None
         out["windings"][wd.name] = {
             "R_dc": R_dc_tot, "R_ac": R_eff, "P_cu_W": loss,
             "Fr_eff": R_eff / R_dc_tot if current else None,
@@ -5354,7 +5360,7 @@ def ac_resistance_spectrum(d: Derived, plan: WindingPlan, stack: Stackup,
             for w in plan.windings:
                 acc[w.name] += In ** 2 * r["windings"][w.name]["R_ac"]
     return {w.name: {"R_eff": acc[w.name] / Isq,
-                     "P_loss_W": acc[w.name] * (currents[w.name] / currents[primary]) ** 2}
+                     "P_loss_W": acc[w.name] * abs(currents[w.name] / currents[primary]) ** 2}
             for w in plan.windings}
 
 
@@ -5387,19 +5393,31 @@ def waveform_spectrum(segments, harmonics: int) -> dict:
     with  y(t) = mean + sum 2*Re(c_k * exp(j*2*pi*k*t)), so harmonic k has
     RMS sqrt(2)*|c_k|.
     """
+    if not isinstance(harmonics, (int, np.integer)) or harmonics < 0:
+        raise ValueError("harmonics must be a nonnegative whole number")
     k = np.arange(1, int(harmonics) + 1)
     w = 2.0 * np.pi * k
     c = np.zeros(len(k), dtype=complex)
-    mean = square = 0.0
-    for t0, t1, y0, y1 in segments:
+    mean = square = last_end = 0.0
+    for t0, t1, y0, y1 in sorted(segments, key=lambda seg: seg[0]):
         if not (np.isfinite([t0, t1, y0, y1]).all() and 0.0 <= t0 <= t1 <= 1.0 + 1e-12):
             raise ValueError("waveform segments need 0 <= t0 <= t1 <= 1 and finite values")
         span = t1 - t0
         if span <= 0:
             continue
-        slope = (y1 - y0) / span
-        e0, e1 = np.exp(-1j * w * t0), np.exp(-1j * w * t1)
-        c += 1j * (y1 * e1 - y0 * e0) / w + slope * (e1 - e0) / w ** 2
+        if t0 < last_end - 1e-12:
+            raise ValueError("Waveform segments cannot overlap within a period.")
+        last_end = t1
+        # Centered integration avoids subtracting nearly equal endpoint
+        # phasors on narrow ramps. The linear term uses d(sin x / x)/dx.
+        x = w * span / 2
+        sinc = np.sinc(k * span)
+        derivative = (np.cos(x) - sinc) / x
+        small = abs(x) < .01
+        u = x[small]
+        derivative[small] = u * (-1/3 + u*u * (1/30 - u*u/840))
+        c += span/2 * np.exp(-1j * w * (t0 + t1)/2) * (
+            (y0 + y1) * sinc + 1j * (y1 - y0) * derivative)
         mean += span * (y0 + y1) / 2.0
         square += span * (y0 * y0 + y0 * y1 + y1 * y1) / 3.0
     return {"mean": float(mean), "rms": float(np.sqrt(square)), "c": c}
@@ -5476,16 +5494,8 @@ def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
     if R_turn_dc is None:
         R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C, grid_mm)
     dc = winding_dcr(d, plan, stack, temp_C, grid_mm, R_turn=R_turn_dc)
-    returned = None
-    if isinstance(mmf_return, str):
-        if mmf_return not in ("core", "face"):
-            raise ValueError("mmf_return must be 'core', 'face' or one share per layer")
-        if mmf_return == "core":
-            returned = mmf_return_above(stack, core, gap_mm or 0.0, t_adh_um, mat,
-                                        pcb_bottom_clearance_mm)
-        above = returned["above"] if returned else None
-    else:
-        above = [float(x) for x in mmf_return]
+    returned, above = _mmf_return_shares(mmf_return, stack, core, gap_mm, t_adh_um,
+                                         mat, pcb_bottom_clearance_mm)
     spectra = {w.name: waveform_spectrum(waveforms.get(w.name, ()), harmonics)
                for w in plan.windings}
     t = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
@@ -5721,6 +5731,13 @@ AC_MATRIX_CONVENTION = "Positive current enters each winding at IN and exits at 
 AC_MATRIX_DIAGONAL = "A diagonal cell is that winding driven alone, every other winding open."
 
 
+def _validate_mmf_shares(above, stack):
+    if len(above) != len(stack.layer_windings):
+        raise ValueError("above needs one share per stack layer")
+    if any(not np.isfinite(a) or not 0 <= a <= 1 for a in above):
+        raise ValueError("Each MMF return share must be finite and between 0 and 1.")
+
+
 def _mmf_return_shares(mmf_return, stack: Stackup, core: CoreDims, gap_mm, t_adh_um,
                        mat, pcb_bottom_clearance_mm, mating: str = "catalog") -> tuple:
     """(mmf_return_above() result or None, one share per layer or None) for
@@ -5734,8 +5751,7 @@ def _mmf_return_shares(mmf_return, stack: Stackup, core: CoreDims, gap_mm, t_adh
                                     pcb_bottom_clearance_mm, mating=mating)
         return returned, returned["above"]
     above = [float(x) for x in mmf_return]
-    if len(above) != len(stack.layer_windings):
-        raise ValueError("above needs one share per stack layer")
+    _validate_mmf_shares(above, stack)
     return None, above
 
 
@@ -6443,6 +6459,10 @@ def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
             raise ValueError("PCB bottom clearance must be finite")
         bottom = pcb_bottom_clearance_mm
     top = window - height - bottom
+    # A buried foil can have positive clearance even when the board itself
+    # overlaps the yoke. Check the entire laminate before adding cover layers.
+    if min(bottom, top) < -1e-9:
+        raise ValueError("PCB bottom clearance and board thickness must fit in the core window.")
     w = d.r_out_win - d.r_in_win
     plate = _polygon_grid_mask(core_plate_outline_mmc(core, mmc=False), xs, xs)
 
@@ -8086,8 +8106,8 @@ def leakage_inductance(d: Derived, plan: WindingPlan, stack: Stackup,
     b_w defaults to the copper track width (r_out - r_in); the physical
     window breadth is slightly larger, so treat the choice as a ~20%
     modeling band and let Maxwell arbitrate.
-    For a user-supplied current vector, normalize the energy by the
-    square of the selected winding current. Defaults to the first primary.
+    For signed or complex RMS currents, normalize the energy by the
+    squared magnitude of the selected current. Defaults to the first primary.
     Returns L in henries plus the pieces (MLT, integral) for inspection.
     """
     if b_w is None:
@@ -8103,12 +8123,12 @@ def leakage_inductance(d: Derived, plan: WindingPlan, stack: Stackup,
     prof = layer_mmf_profile(plan, stack, cur)
     integ = 0.0                                  # integral F^2 dz, mm
     for i, pl in enumerate(prof):
-        integ += t * (pl["F0"] ** 2 + pl["F0"] * pl["Fh"]
-                      + pl["Fh"] ** 2) / 3.0
+        f0, fh = pl["F0"], pl["Fh"]
+        integ += t * (abs(f0)**2 + (f0.conjugate() * fh).real + abs(fh)**2) / 3.0
         if i < len(prof) - 1:                    # gap above this layer
-            integ += sgap * pl["Fh"] ** 2
+            integ += sgap * abs(fh)**2
     mlt = np.pi * (d.r_in_win + d.r_out_win)     # 2*pi*r_mean, mm
-    L = MU0 * (mlt / b_w) * (integ * 1e-3) / cur[reference] ** 2
+    L = MU0 * (mlt / b_w) * (integ * 1e-3) / abs(cur[reference]) ** 2
     balanced = abs(prof[-1]["Fh"]) < 1e-9
     return {"L_lk_H": L, "integral_F2_dz_mm": integ, "MLT_mm": mlt,
             "b_w_mm": b_w, "mmf_balanced": balanced,
@@ -8149,8 +8169,8 @@ def pairwise_leakage(d: Derived, plan: WindingPlan, stack: Stackup,
 
     Pair (i, j) is driven in opposition with the rest of the stack open:
     per-turn currents +1 in i, -Ni/Nj in j, 0 elsewhere. That is the
-    short-circuit condition of the pair, so the window energy integral
-    is that pair's leakage referred to i. With one primary and one
+    balanced ampere-turn condition of the pair. A terminal short gives a
+    different current ratio at finite magnetizing L. With one primary and one
     secondary this is exactly the v6.3 leakage_inductance() call.
 
     Returns {"names", "L_lk_H": {(i,j): H}, "profiles": {(i,j): prof}}.
@@ -9156,7 +9176,10 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
         winds[w.name] = {
             "I_rms": I, "I_dc": part["I_dc"], "I_ac_rms": part["I_ac_rms"],
             "R_dc_ohm": dc["windings"][w.name]["R_total"],
-            "R_ac_ohm": part["R_ac_eff_ohm"],
+            # The effective resistance in the results table must reproduce
+            # the AC watts after the same user-entered multiplier.
+            "R_ac_ohm": (part["R_ac_eff_ohm"] * acr_3d_factor
+                         if part["R_ac_eff_ohm"] is not None else None),
             "P_dc_W": part["P_dc_W"], "P_ac_W": P_ac,
             "P_ac_rest_W": part["P_ac_rest_1d_W"] * acr_3d_factor,
             "P_cu_W": P_w, "ac_resolved": part["ac_resolved"],
@@ -9354,8 +9377,7 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
     """Ansys Q3D Extractor build script (Tools -> Run Script).
 
     Same verified geometry as the Maxwell export, transformed for Q3D:
-      - NO loop-closing jumpers: Q3D wants OPEN conductor nets, and the
-        terminal via end faces at z = 0 are the natural source/sink faces
+      - NO loop-closing jumpers: Q3D uses OPEN conductor nets
       - 1 mm terminal PINS extending each terminal via above and below
         the board; AutoIdentifyNets + one Source (IN, top pin face) and
         one Sink (OUT, top pin face) per winding, faces by coordinates
@@ -9434,6 +9456,17 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
                  r'[0-9.eE+-]+(")',
                  lambda m2: m2.group(1) + "%.6g" % core_conductivity_S_m
                  + m2.group(2), src)
+    # Keep generated guidance aligned with the Q3D overrides. The shared
+    # template describes the magnetostatic model and its original material.
+    if not include_core or layers_as_nets:
+        usage = ("The layer model uses a conducting core for electrostatics."
+                 if include_core else "The air-core model removes both ferrite bodies before setup.")
+        src = re.sub(r"(?ms)^# Custom linear ferrite:.*?(?=^oDefinitionManager = )",
+                     "# " + usage + "\n", src, count=1)
+    else:
+        src = re.sub(r"(?m)^# Conductivity: .*",
+                     "# Q3D ferrite conductivity is %.6g S/m." % core_conductivity_S_m,
+                     src, count=1)
     a = src.index("# === MAXWELL-EXCITATION-BEGIN ===")
     b = src.index("# === MAXWELL-EXCITATION-END ===")
     b += len("# === MAXWELL-EXCITATION-END ===")
@@ -9521,16 +9554,12 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
               % (_half, _half))
             w("except Exception:")
             w("    pass")
-    w("# PERMEABILITY VERIFICATION (5 minutes, decisive on YOUR install):")
-    w("#   1) Solve as-is (core mu_r = mu_e if mat was passed).")
-    w("#   2) Set the core material mu_r = 1 (or delete the core), re-solve.")
-    w("#   If DC L_p drops from the ~uH class to hundreds of nH, Q3D honors")
-    w("#   permeability (per Ansys support it should) -> cored L matrix and")
-    w("#   k are then valid comparisons. The mu_r = 1 run is useful either")
-    w("#   way: its short-circuit inductance is the leakage estimate, and")
-    w("#   its AC R is the coreless proximity comparison for Dowell.")
-    w("# Q3D is LINEAR mu only: no saturation, no core loss - use the")
-    w("# operating-point tool for those.")
+    if include_core:
+        w("# Check how the installed solver treats magnetic materials by comparing")
+        w("# DC inductance here and with the same geometry at mu_r = 1.")
+        w("# The reference assumes linear permeability and excludes core loss.")
+    else:
+        w("# This is an air-core solve. Its inductance excludes the ferrite.")
 
     dest = Path(path)
     has_reference = mat is not None and len(plan.windings) >= 2
@@ -9538,7 +9567,10 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
         w("# Analytic reference for this export: " + dest.stem + "_expected_matrices.txt")
     else:
         w("# This export has no matrix reference file. Any older sibling reference belongs to a different model.")
-    out = src[:a] + "\n".join(L) + src[b:]
+    tail = src[b:].replace("# Model is solve-ready: cores, region, 1A excitations, matrix and\n"
+                           "# setup are all created above.",
+                           "# The Q3D sources, sinks and matrix setup are defined above.")
+    out = src[:a] + "\n".join(L) + tail
     with tempfile.TemporaryDirectory(dir=dest.parent) as scratch:
         script = Path(scratch) / "build.py"
         script.write_text(out, encoding="utf-8")
@@ -9657,8 +9689,8 @@ def write_q3d_expected_matrices(txt_path: str, d: Derived,
     Written automatically next to the Q3D script by export_q3d_script.
 
     The 2D copper model uses the nominal physical assembly of the export.
-    For an omitted core, solve the same winding in air. Inductance targets
-    continue to use the separately identified cored magnetic-circuit model.
+    For an omitted core, use that air-core field solve for both R and L.
+    With a core, the L target uses the separate magnetic-circuit model.
     """
     ws = plan.windings
     names = [w.name for w in ws]
@@ -9672,9 +9704,6 @@ def write_q3d_expected_matrices(txt_path: str, d: Derived,
     dc = winding_dcr(d, plan, stack, temp_C, R_turn=R_turn)
     # v7.9.1: the sidecar is compared with the solve of the exported model,
     # whose faces touch wherever no gap or bondline is drawn: mating="ideal".
-    A_L_model = resolve_A_L_nH(mat, core or CoreDims(), gap_mm, t_adh_um,
-                               mating="ideal")
-    cp = coupling(d, plan, stack, A_L_nH=A_L_model, gap_mm=0.0, core=core)
     cap = winding_capacitances(d, plan, stack)
     Rdc = np.diag([dc["windings"][n]["R_total"] * 1e3 for n in names])
     field_mat = mat if include_core else {"mu_i": 1.0, "mu_e": 1.0, "A_L_model": "mu_i_chain"}
@@ -9683,6 +9712,21 @@ def write_q3d_expected_matrices(txt_path: str, d: Derived,
         t_adh_um=t_adh_um, mat=field_mat, pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
         solver="2d")
     Ro = np.array(orm["R_ohm"]) * 1e3
+    if include_core:
+        A_L_model = resolve_A_L_nH(mat, core or CoreDims(), gap_mm, t_adh_um, mating="ideal")
+        cp = coupling(d, plan, stack, A_L_nH=A_L_model, gap_mm=0.0, core=core)
+        inductance, coupling_factors = cp["L_H"], cp["k_matrix"]
+        source = ("mu_i chain" if mat.get("A_L_model") == "mu_i_chain"
+                  else (mat.get("A_L0_source") or "material")[:9])
+        assembly = "A_L(g,t)=%.0f nH [%s], gap=%g mm, t_adh=%g um" % (
+            A_L_model, source, gap_mm, t_adh_um)
+    else:
+        inductance = np.asarray(orm["L_field_H"])
+        self_l = np.diag(inductance)
+        if not np.all(np.isfinite(inductance)) or np.any(self_l <= 0):
+            raise ValueError("Air-core inductance requires a positive self-inductance at each port.")
+        coupling_factors = inductance / np.sqrt(np.outer(self_l, self_l))
+        assembly = "air core, relative permeability 1"
 
     def matrix(title, unit, M, fmt="%11.4f"):
         M = np.asarray(M, dtype=float)
@@ -9704,18 +9748,14 @@ def write_q3d_expected_matrices(txt_path: str, d: Derived,
 
     L = []
     L.append("ANALYTIC EXPECTATIONS IN Q3D MATRIX FORMAT")
-    L.append("stack: %d layers, %s, %g mm %s (er=%g)  |  A_L(g,t)=%.0f nH"
-             " [%s], gap=%g mm, t_adh=%g um  |  %.0f kHz, %.0f C"
+    L.append("stack: %d layers, %s, %g mm diel (er=%g)  |  %s  |  %.0f kHz, %.0f C"
              % (len(stack.layer_windings), stack.cu_weight,
-                stack.dielectric_mm,
-                "diel", stack.er, A_L_model,
-                ("mu_i chain" if mat.get("A_L_model") == "mu_i_chain"
-                 else mat["A_L0_source"][:9]),
-                gap_mm, t_adh_um, f_hz / 1e3, temp_C))
-    A_L_design = resolve_A_L_nH(mat, core or CoreDims(), gap_mm, t_adh_um)
-    if abs(A_L_design / A_L_model - 1.0) > 1e-9:
-        L.append("A_L here is for the model as drawn, its faces touching. The app's"
-                 " design value is the catalog A_L, %.0f nH." % A_L_design)
+                stack.dielectric_mm, stack.er, assembly, f_hz / 1e3, temp_C))
+    if include_core:
+        A_L_design = resolve_A_L_nH(mat, core or CoreDims(), gap_mm, t_adh_um)
+        if abs(A_L_design / A_L_model - 1.0) > 1e-9:
+            L.append("A_L here is for the assembly as drawn. The app's"
+                     " design value is the catalog A_L, %.0f nH." % A_L_design)
     L.append("windings: " + ",  ".join(
         "%s = %dT x %dp (%s)" % (w.name, w.turns, w.parallel, w.role)
         for w in ws))
@@ -9729,9 +9769,8 @@ def write_q3d_expected_matrices(txt_path: str, d: Derived,
     L.append("")
     L.append(matrix("Capacitance Matrix, Maxwell form (Q3D default view)",
                     "pF", np.diag(Cm.sum(axis=1)) - Cm))
-    L.append("  note: Q3D with the (semi-conductive) core present reports")
-    L.append("  an extra core row/column; include_core=False compares")
-    L.append("  %dx%d." % (k, k))
+    if include_core:
+        L.append("  A conductive core may add core nets to Q3D's capacitance matrix.")
     L.append("")
     L.append(matrix("DC R Matrix", "mohm", Rdc))
     L.append("")
@@ -9748,28 +9787,30 @@ def write_q3d_expected_matrices(txt_path: str, d: Derived,
     regional_mohm = 1e3 * sum(row["P_W"] for row in losses["windings"].values())
     L.append("  c'Rc = %.4f mohm. Sum of regional copper losses at 1 A RMS reference = %.4f mW."
              % (float(c @ Ro @ c), regional_mohm))
-    L.append(matrix("AC L Matrix (analytic cored assembly)", "uH", cp["L_H"] * 1e6))
+    label = "analytic cored assembly" if include_core else "2D air-core winding loops"
+    L.append(matrix("AC L Matrix (%s)" % label, "uH", inductance * 1e6,
+                    fmt="%11.4f" if include_core else "%11.7f"))
     L.append(matrix("AC Coupling Coefficient Matrix", "-",
-                    cp["k_matrix"], fmt="%11.6f"))
+                    coupling_factors, fmt="%11.6f"))
     L.append("=" * 62)
     L.append("comparison notes:")
     L.append(" - AC R includes foil-width eddy currents and redistribution between parallel sheets.")
-    L.append(" - our L is LOOP inductance; Q3D open-path partials differ")
-    L.append("   somewhat on the diagonals. Robust comparisons:")
-    for i in range(k):
-        for j in range(i + 1, k):
-            L.append("     k(%s,%s) = %.6f   L_lk = %.1f nH"
-                     % (names[i], names[j], cp["k_matrix"][i][j],
-                        cp["leakage_pairs_H"].get(
-                            (names[i], names[j]), 0.0) * 1e9))
-    L.append("   and the short-circuit L (mu_r=1 run)")
-    L.append(" - AC L sits slightly below DC L (internal flux expelled);")
-    L.append("   the same cored matrix is listed for both as the anchor")
+    L.append(" - Studio estimates loop inductances. Q3D open-path partial inductances")
+    L.append("   depend on the chosen return path, especially for an air core.")
+    if include_core:
+        L.append(" - The cored L estimate omits frequency-dependent flux redistribution.")
+        for i in range(k):
+            for j in range(i + 1, k):
+                L.append("     k(%s,%s) = %.6f   L_lk = %.1f nH"
+                         % (names[i], names[j], cp["k_matrix"][i][j],
+                            cp["leakage_pairs_H"].get(
+                                (names[i], names[j]), 0.0) * 1e9))
     L.append(" - The analytical R and L matrices exclude the terminal pins.")
     L.append(" - Azimuthal crowding at terminals and slits is outside the axisymmetric AC model.")
-    L.append("   A fitted rank-one residual in decompose_q3d_acr(solver='2d') cancels when")
-    L.append("   the current vector exactly balances total ampere-turns.")
-    L.append(" - Core conductivity can add eddy loss. Use zero to compare copper alone.")
+    if include_core:
+        L.append("   A fitted rank-one residual in decompose_q3d_acr(solver='2d') cancels when")
+        L.append("   the current vector exactly balances total ampere-turns.")
+        L.append(" - Core conductivity can add eddy loss. Use zero to compare copper alone.")
     with open(txt_path, "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
     return txt_path
@@ -9997,6 +10038,37 @@ def _eddy_field_reference(d, plan, stack, core, field_mat, mat, gap_mm, t_adh_um
         lines.append("#   P_cu_%s ~ %.6f mW winding + %.6f mW fixture = %.6f mW"
                      % (n, 1000*winding_w, 1000*fixture_w, 1000*(winding_w + fixture_w)))
     return lines
+
+
+def _eddy_sweep_bands(start_hz, stop_hz, step_hz, band, span):
+    """Count linear steps within the requested limits and sample the warnings.
+
+    Use the decimal values sent to AEDT. Keep only nine display candidates
+    and the far endpoint of each range, even for a very fine sweep. The two
+    extremes suffice to find the largest log distance from the solve point.
+    """
+    from fractions import Fraction
+
+    start, stop, step = (Fraction("%g" % f) for f in (start_hz, stop_hz, step_hz))
+    count = 1 + (stop - start) // step
+
+    def interval(bounds):
+        # Half-open index ranges for inclusive frequency limits.
+        low = -((start - Fraction(str(bounds[0]))) // step)
+        high = 1 + (Fraction(str(bounds[1])) - start) // step
+        return max(0, min(count, low)), max(0, min(count, high))
+
+    def sample(*ranges):
+        values = []
+        for lo, hi in ranges:
+            values.extend(float(start + step*i) for i in range(lo, min(hi, lo + 9)))
+            if hi - lo > 9:
+                values.append(float(start + step*(hi - 1)))
+        return values
+
+    a, b = interval(span)
+    i, j = interval(band)
+    return count, count - (j - i), sample((a, i), (j, b)), sample((0, a), (b, count))
 
 
 def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
@@ -10271,13 +10343,11 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
             # outside that band are named, with what the set gives there against what the
             # material's own law for that frequency gives.
             band_hz = fit.get("band_Hz")
-            points = np.arange(sweep_start_hz, sweep_stop_hz + 0.5 * sweep_step_hz, sweep_step_hz)
             if band_hz:
-                outside = [f for f in points if not band_hz[0] <= f <= band_hz[1]]
                 bands = mat["core_loss"]["bands"]
                 span = (min(b_["f_min_Hz"] for b_ in bands), max(b_["f_max_Hz"] for b_ in bands))
-                other = [f for f in outside if span[0] <= f <= span[1]]
-                beyond = [f for f in outside if f not in other]
+                count, outside, other, beyond = _eddy_sweep_bands(
+                    sweep_start_hz, sweep_stop_hz, sweep_step_hz, band_hz, span)
 
                 def khz(values):
                     return (", ".join("%.0f" % (f / 1e3) for f in values[:8])
@@ -10286,7 +10356,7 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
                     L4.append("# It is the material's %.0f-%.0f kHz band, so core loss from this sweep is VALID"
                               % (band_hz[0] / 1e3, band_hz[1] / 1e3))
                     L4.append("# INSIDE THAT BAND ONLY: %d of the %d sweep points lie outside it."
-                              % (len(outside), len(points)))
+                              % (outside, count))
                 if other:
                     far = max(other, key=lambda f: abs(np.log(f / f_hz)))
                     here = cm * far ** xx * 0.05 ** yy / 1e3

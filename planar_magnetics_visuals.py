@@ -614,7 +614,7 @@ def summarize_op(res, plan, colors):
              tone="warn" if bound else "ink", badge=("LOWER BOUND", "warn") if bound else None),
         _kpi("Copper + core", eng(res["P_total_W"], "W") if res["P_total_W"] is not None
              else eng(res["P_cu_W"], "W"),
-             ("copper %s  +  core %s" % (eng(res["P_cu_W"], "W"), eng(core["P_W"], "W")))
+             ("%s  +  %s" % (eng(res["P_cu_W"], "W"), eng(core["P_W"], "W")))
              if res["P_total_W"] is not None else "copper only", tone="navy"),
     ]
     # v7.9.1: the badge names what was checked. Flux at the smallest core
@@ -848,9 +848,10 @@ def summarize_q3d_layers(res, plan, colors):
 
 def summarize_coupling(res, plan, colors):
     names = res["names"]
-    tiles = [_kpi("%s inductance" % names[0], eng(res["L_p_H"], "H", 4),
+    primary = next(w.name for w in plan.windings if w.role == "primary")
+    tiles = [_kpi("%s inductance" % primary, eng(res["L_p_H"], "H", 4),
                   "A_L %s nH/turn² at the design gap" % format(res["A_L_nH"], ",.0f"),
-                  accent=colors.get(names[0]))]
+                  accent=colors.get(primary))]
     pairs = res.get("leakage_pairs_H") or {}
     for (a, b), leak in list(pairs.items())[:2]:
         i, j = names.index(a), names.index(b)
@@ -869,6 +870,7 @@ def summarize_via(res):
     edge_ok, fit_ok = res["pcb_edge_ok"], res["core_fit_ok"]
     name, turn = res["pcb_edge_at"]
     spacing = res["copper_spacing_mm"]
+    land_ok = res["via_slot_clearance_mm"] + 1e-9 >= res["pcb_edge_target_mm"]
 
     def land(kind, label):
         gap, ok = res["via_%s_clear_mm" % kind], res["via_%s_ok" % kind]
@@ -898,9 +900,10 @@ def summarize_via(res):
                                                  res["core_fit_routed_mm"]),
              badge=("MEETS", "ok") if fit_ok else ("BELOW", "bad")),
         _kpi("Via land to cut-out", "%.3f mm" % res["via_slot_clearance_mm"],
-             "%s, site %s" % tuple(res["via_slot_at"][:2])),
+             "%s, site %s" % tuple(res["via_slot_at"][:2]),
+             badge=("MEETS", "ok") if land_ok else ("BELOW", "bad")),
     ]
-    low = (not edge_ok) + (not fit_ok) + (not res["via_other_ok"])
+    low = sum(not ok for ok in (edge_ok, fit_ok, res["via_other_ok"], land_ok))
     if low:
         badge = ("%d CLEARANCE%s BELOW TARGET" % (low, "" if low == 1 else "S"), "bad")
     elif not res["via_same_ok"]:
@@ -1503,7 +1506,11 @@ def _acr_field_charts(fig, res, sweep, colors, pal, top, bottom, u):
     layers = res["profile"]
     x = np.arange(1, len(layers) + 1)
     col = [colors.get(layer["winding"], pal["track"]) for layer in layers]
-    y = bottom + .36 * u
+    scale = u * fig.get_size_inches()[1]
+    sweeping = sweep is not None and len(sweep[0]) >= 2
+    # Log labels include exponents and an axis caption. Reserve their full
+    # depth and scale their physical point offsets with the table above.
+    y = bottom + (.54 if sweeping else .32) * u
     h = top - .28 * u - y
     left_box, right_box = (.085, y, .39, h), (.575, y, .38, h)
 
@@ -1517,11 +1524,12 @@ def _acr_field_charts(fig, res, sweep, colors, pal, top, bottom, u):
         ax.set_ylim(0, max(max(values, default=0), 1e-8) * 1.12)
         ax.locator_params(axis="y", nbins=4)
         _ticks(ax, 9, pal)
+        _pads(ax, scale)
         ax.grid(True, axis="y", lw=.5, color=pal["rule"])
         _section(fig, box[0] - .05, top, title, pal)
 
     bars(left_box, "FOIL LOSS  (mW)", [layer["P_foil_W"] * 1e3 for layer in layers])
-    if sweep is None or len(sweep[0]) < 2:
+    if not sweeping:
         bars(right_box, "NET FOIL CURRENT  (A RMS)",
              [abs(complex(layer["I_real"], layer["I_imag"])) for layer in layers])
         return
@@ -1535,6 +1543,7 @@ def _acr_field_charts(fig, res, sweep, colors, pal, top, bottom, u):
     ax.axvline(res["f_hz"] / 1e3, color=pal["muted"], lw=1, ls=":")
     _note(fig, ax.set_xlabel("Frequency (kHz)", fontsize=9, color=pal["ink"]), 9)
     _ticks(ax, 9, pal)
+    _pads(ax, scale)
     ax.grid(True, lw=.5, color=pal["rule"])
 
 
@@ -1558,7 +1567,7 @@ def _acr_losses(fig, res, sweep, plan, stack, colors, pal):
     risky = [name for name in names if res["windings"][name].get("circulating_risk")]
     warning = ("%s: paralleled sheets sit at different MMF. Check current sharing "
                "in an eddy-current solve." % ", ".join(risky)) if risky else ""
-    title = drive["label"].upper()
+    title = drive["label"].upper() + ("  ·  RMS" if field else "")
     total = "Total copper loss  %s mW" % ("%.4f" % (drive["P_W"] * 1e3))
     detail = ("one sine at %g kHz  ·  signed RMS current enters IN  ·  net ampere-turns %s"
               % (res["f_hz"] / 1e3, _net_turns(drive["net_At"])))
@@ -1815,7 +1824,13 @@ def _acr_regions(fig, res, pal):
     ax.grid(axis="x", lw=.5, color=pal["rule"])
     _ticks(ax, 8, pal)
     _note(fig, ax.set_xlabel("Average foil loss (mW)", color=pal["ink"]), 9)
-    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.02), ncol=3, fontsize=9, borderaxespad=0)
+    # The native legend keeps a fixed font and fixed padding on resize,
+    # covering the signed drive on shallow canvases. Use figure coordinates
+    # and the same responsive text scaling as the current and layer labels.
+    for x, label, fill in zip((.14, .38, .67), SHEET_ZONES.values(), fills):
+        fig.patches.append(Rectangle((x, .791), .021, .024, fc=fill, ec="none",
+                                     transform=fig.transFigure))
+        _txt(fig, x + .029, .803, label, 9, pal["ink"], va="center")
     _txt(fig, .035, .045, "The tips project beyond the outer ring on the terminal side. Barrel heat is reported separately.",
          9, pal["muted"])
 
@@ -1885,6 +1900,13 @@ def figure_acr(fig, res, sweep, plan, stack, colors, pal=LIGHT, view="losses"):
     and the watts in each winding above the charts, view "matrix" shows the
     copper resistance matrix. A result without a drive (an ac_resistance()
     dict as it is) draws the charts alone."""
+    if view in ("stack", "short", "regions") or not res.get("drive"):
+        # A preceding losses/matrix table owns a resize callback that would
+        # redraw its former view over a different chart on a reused Figure.
+        previous = getattr(fig, "_pm_layout_cid", None)
+        if previous is not None:
+            fig.canvas.mpl_disconnect(previous)
+            fig._pm_layout_cid = None
     if view in ("stack", "short", "regions"):
         _prep(fig, pal)
         if view == "stack":
@@ -1918,6 +1940,15 @@ def figure_acr(fig, res, sweep, plan, stack, colors, pal=LIGHT, view="losses"):
 # ------------------------------------------------------------------------------
 # 6. CAPACITANCES
 # ------------------------------------------------------------------------------
+def _interface_labels(n, i, layers):
+    """Keep every bar. On dense stacks avoid overlaps by omitting
+    intermediate labels. The complete interface table remains in Results."""
+    stride = max(1, math.ceil(n / 11))
+    if i % stride:
+        return ""
+    return ("L%d–L%d" if n <= 10 else "%d–%d") % tuple(layers)
+
+
 def figure_cap(fig, res, plan, stack, colors, pal=LIGHT):
     _prep(fig, pal)
     faces = res["interfaces"]
@@ -1931,9 +1962,9 @@ def figure_cap(fig, res, plan, stack, colors, pal=LIGHT):
         return ("P–P" if role.get(a) == "primary" else "S–S"), pal["ink"], _mix(
             pal["navy"], pal["bg"], 0.45)
 
-    _section(fig, 0.035, 0.925, "PLATE CAPACITANCE OF EACH ADJACENT COPPER PAIR", pal)
-    _txt(fig, 0.375, 0.925, "dark = across the primary–secondary barrier", 9.5, pal["muted"],
-         va="center")
+    _section(fig, 0.035, 0.925, "ADJACENT COPPER PAIRS  (pF)", pal)
+    if "secondary" in role.values():
+        _txt(fig, 0.315, 0.925, "Dark bars cross the P–S barrier", 9.5, pal["muted"], va="center")
     if faces:
         n = len(faces)
         ax = fig.add_axes([0.085, 0.43, 0.50, 0.41])
@@ -1941,8 +1972,9 @@ def figure_cap(fig, res, plan, stack, colors, pal=LIGHT):
         for i, face in enumerate(faces):
             a, b = face["pair"]
             ax.bar(i + 0.5, face["C_pF"], width=0.80, zorder=2, color=kind_of(a, b)[2])
-            _txt(ax, i + 0.5, face["C_pF"] + 0.025 * top, "%.1f" % face["C_pF"], 9.5,
-                 pal["ink"], "bold", ha="center", va="bottom")
+            if _interface_labels(n, i, face["layers"]):
+                _txt(ax, i + 0.5, face["C_pF"] + 0.025 * top, "%.1f" % face["C_pF"], 9.5,
+                     pal["ink"], "bold", ha="center", va="bottom")
         ax.set_xlim(0, n)
         ax.set_ylim(0, top * 1.16)
         ax.set_xticks([])
@@ -1954,8 +1986,10 @@ def figure_cap(fig, res, plan, stack, colors, pal=LIGHT):
         small = n > 8
         for i, face in enumerate(faces):
             a, b = face["pair"]
-            la, lb = face["layers"]
-            _txt(strip, i + 0.5, 3.5, "L%d–L%d" % (la, lb), 9 if small else 10, pal["ink"],
+            layers = _interface_labels(n, i, face["layers"])
+            if not layers:
+                continue
+            _txt(strip, i + 0.5, 3.5, layers, 9 if small else 10, pal["ink"],
                  "bold", ha="center", va="center")
             for k, name in enumerate((a, b)):
                 strip.add_patch(Rectangle((i + 0.07 + 0.43 * k, 2.10), 0.43, 0.80,
@@ -2006,10 +2040,10 @@ def figure_q3d_layers(fig, res, colors, pal=LIGHT):
     replay = res["source"].get("origin") == "expected"       # v7.10.1
     col = "expected" if replay else "Q3D"
 
-    _section(fig, 0.035, 0.925, "CAPACITANCE OF EACH ADJACENT COPPER PAIR", pal)
+    _section(fig, 0.035, 0.925, "ADJACENT COPPER PAIRS  (pF)", pal)
     # the note for a replay has the room of the other one: a longer line ran into the
     # heading to its right, and the badge says whose file it is
-    _txt(fig, 0.375, 0.925, ("dark = expected file     light = toolkit estimate"
+    _txt(fig, 0.315, 0.925, ("dark = expected file     light = toolkit estimate"
                              if replay else "dark = Q3D     light = toolkit estimate"),
          9.5, pal["warn"] if replay else pal["muted"], va="center")
     if faces:
@@ -2020,7 +2054,7 @@ def figure_q3d_layers(fig, res, colors, pal=LIGHT):
         for i, (f, a) in enumerate(faces):
             ax.bar(i + 0.31, f["C_pF"], width=0.36, zorder=2, color=dark)
             ax.bar(i + 0.69, a["C_pF"], width=0.36, zorder=2, color=pale)
-            if a["C_pF"]:
+            if a["C_pF"] and _interface_labels(n, i, f["layers"]):
                 _txt(ax, i + 0.5, max(f["C_pF"], a["C_pF"]) + 0.025 * top,
                      _difference(f["C_pF"], a["C_pF"], ""), 8.5 if small else 9.5,
                      pal["ink"], "bold", ha="center", va="bottom")
@@ -2036,7 +2070,10 @@ def figure_q3d_layers(fig, res, colors, pal=LIGHT):
                        ("layers", "windings", "%s (pF)" % ("file" if replay else col),
                         "toolkit (pF)"), pal)
         for i, (f, a) in enumerate(faces):
-            _txt(strip, i + 0.5, 3.5, "L%d–L%d" % f["layers"], 9 if small else 10, pal["ink"],
+            layers = _interface_labels(n, i, f["layers"])
+            if not layers:
+                continue
+            _txt(strip, i + 0.5, 3.5, layers, 9 if small else 10, pal["ink"],
                  "bold", ha="center", va="center")
             for k, name in enumerate(f["pair"]):
                 strip.add_patch(Rectangle((i + 0.07 + 0.43 * k, 2.10), 0.43, 0.80,
@@ -2118,6 +2155,7 @@ def figure_coupling(fig, res, gap_curve, k_curve, gap_mm, colors, pal=LIGHT):
     _prep(fig, pal)
     names = res["names"]
     L = np.asarray(res["L_H"], float) * 1e6
+    primary = res.get("primary_name") or (res.get("tolerance") or {}).get("winding", names[0])
     many = len(names) > 1
     _section(fig, 0.035, 0.925, "TERMINAL MATRICES", pal)
     if many:
@@ -2138,10 +2176,16 @@ def figure_coupling(fig, res, gap_curve, k_curve, gap_mm, colors, pal=LIGHT):
     ax = fig.add_axes([0.655, 0.17, 0.265, 0.64] if ends is None else [0.655, 0.17, 0.265, 0.60])
     if gap_curve is not None and len(gap_curve[0]) > 1:
         g, y = np.asarray(gap_curve[0], float), np.asarray(gap_curve[1], float)
+        if not np.any(g == gap_mm):
+            index = np.searchsorted(g, gap_mm)
+            g = np.insert(g, index, gap_mm)
+            y = np.insert(y, index, res["L_p_H"] * 1e6)
         ax.plot(g, y, color=pal["navy"], lw=2.2)
         if y.min() > 0 and y.max() / y.min() > 12:
             ax.set_yscale("log")
-        here = float(np.interp(gap_mm, g, y))
+        # L changes rapidly at a small gap. Linear interpolation between
+        # coarse sweep samples disagrees with the actual design calculation.
+        here = float(res["L_p_H"]) * 1e6
         ax.axvline(gap_mm, color=pal["muted"], lw=1, ls=(0, (4, 3)))
         ax.plot([gap_mm], [here], "o", ms=7.5, color=pal["navy"], mec=pal["bg"], mew=1.4,
                 zorder=5)
@@ -2166,15 +2210,23 @@ def figure_coupling(fig, res, gap_curve, k_curve, gap_mm, colors, pal=LIGHT):
         fig._pm_follow.append(follow)
         ax.grid(True, which="major", lw=0.5, color=pal["rule"])
         _note(fig, ax.set_xlabel("centre-post gap (mm)", fontsize=10, color=pal["ink"]), 10)
-        _note(fig, ax.set_ylabel("%s inductance (µH)" % names[0], fontsize=10,
+        _note(fig, ax.set_ylabel("%s inductance (µH)" % primary, fontsize=10,
                                  color=pal["ink"]), 10)
         _ticks(ax, 9.5, pal)
         if k_curve is not None and len(k_curve[0]) > 1:
             twin = ax.twinx()
-            twin.plot(k_curve[0], k_curve[1], color=pal["core"], lw=1.4, ls=(0, (5, 2)))
+            # Studio passes the first matrix pair's coupling sweep.
+            xk, yk = (np.asarray(data, float) for data in k_curve)
+            if not np.any(xk == gap_mm):
+                index = np.searchsorted(xk, gap_mm)
+                xk = np.insert(xk, index, gap_mm)
+                yk = np.insert(yk, index, res["k_matrix"][0][1])
+            twin.plot(xk, yk, color=pal["core"], lw=1.4, ls=(0, (5, 2)))
+            twin.set_zorder(ax.get_zorder() - 1)
+            ax.patch.set_visible(False)
             twin.spines["right"].set_visible(True)
             twin.spines["right"].set_color(pal["rule"])
-            _note(fig, twin.set_ylabel("coupling k  (dashed)", fontsize=9.5,
+            _note(fig, twin.set_ylabel(f"{names[0]}–{names[1]} k  (dashed)", fontsize=9.5,
                                        color=pal["muted"]), 9.5)
             twin.ticklabel_format(useOffset=False, axis="y")
             _ticks(twin, 9, pal)

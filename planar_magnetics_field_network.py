@@ -90,7 +90,7 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     Link-barrel drops enter the circuit *before* solving the current division.
     The legacy 2D ideal-feed solver retains calibrated link barrels.
     The finite horseshoe and coupled models resolve spreading into the contacts
-    and uses the geometric barrel resistance for both references. With maxwell_top,
+    and use the geometric barrel resistance for both references. With maxwell_top,
     geometric barrel resistance is used for the internal links and terminals,
     fed at the board's top face. Both exclude external pins, jumpers
     and local 3D crowding. Horseshoe and coupled include axial partial inductance.
@@ -105,6 +105,8 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         raise ValueError("Expected 2d, layers, horseshoe, rings or coupled winding-loss solver")
     if terminal_feed not in ("ideal", "maxwell_top"):
         raise ValueError("terminal_feed must be 'ideal' or 'maxwell_top'")
+    if include_top_feed and terminal_feed != "ideal":
+        raise ValueError("include_top_feed requires ideal terminals on the base matrix")
     if mesh not in ("standard", "fine"):
         raise ValueError("mesh must be 'standard' or 'fine'")
     rho = pm._rho_cu(temp_C)
@@ -188,10 +190,13 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     if core_mesh:
         model_parts.update(net_mmf="3D core and air potential · azimuthally averaged window",
                            gap_fringing="ungapped")
+    if solver in ("coupled", "rings"):
+        model_parts["core_3d"] = bool(core_mesh)
+        if geometry.mu_r == 1.:
+            model_parts.update(net_mmf="axisymmetric air field", gap_fringing="air core")
     if solver == "coupled":
         desc = "Coupled foil · " + model_parts["net_mmf"]
         model_parts["kind"] = "Coupled foil"
-        model_parts["core_3d"] = bool(core_mesh)
     if solver not in ("horseshoe", "coupled", "rings"):
         turn_dc = np.full(len(foils), R_turn_dc)
     common = {
