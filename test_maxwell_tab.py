@@ -140,6 +140,40 @@ class MaxwellTabTests(unittest.TestCase):
         self.assertIsNone(page.data["loss"][0].maxwell)
         self.assertEqual(page.data["total_source"], "From Maxwell R")
 
+    def test_plated_boundary_data_switch_and_pcb_partition(self):
+        win, page = self.win, self.page
+        page.preset.invoke()
+        self.solve()
+        # Exercise only postprocessing. Reuse the fast field reports to stand
+        # in for the plated solver's nested PCB partition, which has no L.
+        original = win.result
+        board = dict(original["terminals"]["pcb"])
+        board.pop("L_field_H", None)
+        wall = dict(original["terminals"]["boundary"], board=board)
+        sample = dict(original, matrix=dict(original["matrix"], solver="plated"),
+                      terminals=dict(original["terminals"], boundary=wall))
+        settings = page.settings
+        page.install(sample, dict(settings, solver="Coupled foil + plated vias"))
+        self.app.update()
+        self.assertTrue(page.sources.winfo_ismapped())
+        self.assertIn("2026 R1.4", page.report_text)
+        self.assertAlmostEqual(page.data["total"].maxwell, 23.60771721)
+        self.assertAlmostEqual(page.data["L"][0][1].maxwell, 77.79070886)
+        self.choose(page.terminal, 1)
+        self.choose(page.drive, 2)
+        self.assertAlmostEqual(page.data["loss"][0].maxwell, .992118)
+        self.assertIsNone(page.data["L"][0][0].studio)
+        self.assertIsNone(page.data["L"][0][0].passed)
+        page.sources.winfo_children()[-1].invoke()
+        self.assertAlmostEqual(page.data["loss"][0].maxwell, .978015)
+        self.assertIn("Original", page.report_text)
+        self.choose(page.terminal, 2)
+        self.assertFalse(page.sources.winfo_ismapped())
+        page.install(original, settings)
+        self.choose(page.terminal, 3)
+        self.assertFalse(page.sources.winfo_ismapped())
+        self.assertAlmostEqual(page.data["loss"][0].maxwell, 1.029164)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,7 +51,7 @@ R22 = 2 × P01
 R12 = (2 × Pbal − R11 − 6.25 × R22) / 5
 ```
 
-This matrix describes loss in the board copper with the fixture attached. The **Winding R** report still includes the boundary leads. The corresponding Studio calculation uses the horseshoe solver's top-fed board result (`maxwell_top_board`) and reverses the secondary current sign to match the terminal convention.
+This matrix describes loss in the board copper with the fixture attached. The **Winding R** report still includes the boundary leads. With **Coupled foil + plated vias**, Studio v7.25.0 solves the straight pins and the PCB together. The boundary report includes the leads and its `board` entry gives the internal copper heat at the same drive. The standalone top-fed board omits the pin fields. Studio reverses the secondary current sign to match the terminal convention.
 
 ## Locate the open-primary loss in the saved secondary-only case
 
@@ -70,4 +70,4 @@ For the saved AEDT 2026 R1.4 case, expect **0.992118 mW** in P1 inside the PCB, 
 
 The integration checks use 2% agreement and a repeat tolerance of 0.0001%. They cannot establish local mesh convergence. Check the native pass history separately. Power comparisons are suppressed on a failed partition or a mismatch with the original winding reports. For a new fixture or different temperature, regenerate the references and masks before comparing.
 
-The included reference uses **Coupled foil + plated vias**, Standard mesh, top-fed PCB, 1 A peak S1 and zero P1 terminal current. [benchmark_open_primary.py](../../benchmark_open_primary.py) reproduces the 77 reference values from Studio outside AEDT. Run `python benchmark_open_primary.py` at the repository root, or append `fine` for the refined mesh. The calculation clips each sheet current path to the circular body, integrates barrel currents over the same heights and checks the totals against Studio's winding loss. The aggregate prediction is independent of the body cut.
+The embedded AEDT predictions are the **v7.24.0** Standard mesh reference with **Coupled foil + plated vias**, a top-fed PCB, 1 A peak S1 and zero P1 terminal current. For current predictions run [benchmark_open_primary.py](../../benchmark_open_primary.py) at the repository root with `python benchmark_open_primary.py`, or append `fine` for the refined mesh. From v7.25.0 the script reports the same 77 quantities using the currents from the coupled boundary solve. The calculation clips each sheet current path to the circular body, integrates barrel currents over the same heights and checks the totals against Studio's internal winding loss. The aggregate prediction is independent of the body cut.

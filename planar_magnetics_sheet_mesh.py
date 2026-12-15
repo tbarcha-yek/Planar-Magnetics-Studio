@@ -195,6 +195,57 @@ def _loop_streams(d, sx, sy, cells, pitch_mm, enriched, coupled=False):
     return streams
 
 
+def _field_streams(d, sx, sy, cells):
+    """Current modes from normal flux through the perforated copper.
+
+    On a unit-resistance sheet each plaquette emf drives a stream through
+    the discrete Poisson operator curl.T @ curl. Solve for elementary
+    piecewise flux patterns over the extended tips, roots and foil body.
+    This separates the footprint of the flux from that of its return
+    current. All modes carry zero terminal current. The independent rim
+    loops supply the missing constants on the internal holes.
+    """
+    index = np.full(cells.shape,-1,dtype=int)
+    count = np.count_nonzero(cells)
+    if not count:
+        return []
+    index[cells] = np.arange(count)
+    edges = []
+    for u,v in ((index[1:],index[:-1]),(index[:,1:],index[:,:-1])):
+        adjacent = (u>=0)&(v>=0)
+        edges.append(np.stack([u[adjacent],v[adjacent]]))
+    i,j = np.hstack(edges)
+    a = coo_matrix((-np.ones(len(i)),(i,j)), shape=(count,count)).tocsc()
+    a = a + a.T
+    a.setdiag(4.)
+    x,y = sx[cells],sy[cells]
+    r = np.hypot(x,y)
+    a0 = np.arctan2(x,y)
+    flux = [np.ones(count),np.cos(2*a0),np.sin(2*a0),np.cos(4*a0),np.sin(4*a0)]
+    # Along a free edge a narrow band of normal flux can return on
+    # either side of the opening. Resolve that band independently of the
+    # interior. Obtain the distance from the actual slit and hole contour.
+    distance = distance_transform_edt(cells)[cells]
+    for edge in (r < d.r_in_win+d.r_cap, r > d.r_out_win-d.r_cap):
+        narrow = edge*np.exp(-distance)
+        flux.extend([narrow,narrow*np.cos(2*a0),narrow*np.sin(2*a0)])
+    for side in [-1,1]:
+        pad = (side*x>0)&(r>d.r_out_win)
+        root = (side*x>0)&(side*x<d.x_tab)&(y>d.r_out_win-d.r_cap)&~pad
+        for group in (root,pad):
+            if group.any():
+                u,v = x-x[group].mean(),y-y[group].mean()
+                flux.extend([group,group*u,group*v,group*u*v,group*u**2,group*v**2,
+                             group*np.exp(-distance)])
+    # Drop dependent forcing functions on a pad with very few cells.
+    from scipy.linalg import qr
+    q,t,_ = qr(np.asarray(flux).T,mode="economic",pivoting=True)
+    modes = splu(a).solve(q[:,abs(np.diag(t))>1.e-10])
+    streams = np.zeros((*cells.shape,modes.shape[1]))
+    streams[cells] = modes
+    return list(np.moveaxis(streams,-1,0))
+
+
 def _rim_streams(mask, electrode, count, cells, pitch_mm, radius, individual=False):
     """Closed circulation around each resolved hole or a complete pad.
 
@@ -270,6 +321,8 @@ def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False, plated=Fal
     if d.via_drill_mm is not None:
         streams.extend(_rim_streams(mask, electrode, len(holes) // 2, cells, pitch_mm,
                                     d.r_cap, individual=finite))
+    if finite:
+        streams.extend(_field_streams(d,sx,sy,cells))
     k_transport = tx.shape[-1]
     jx = np.zeros((*mask.shape, k_transport + len(streams)), dtype=np.float32)
     jy = np.zeros_like(jx)

@@ -99,6 +99,8 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     wall, its connections through the foil thickness and mutual inductances.
     Rings use annulus DC resistance with ideal interconnects and no taps.
     include_top_feed attaches a second reduction under maxwell_top_board.
+    For the plated model a top-fed request also solves the straight boundary
+    pins together with the PCB when that fixture is geometrically available.
 
     The in-memory branch result retains the coupled foil impedance before
     series/parallel reduction, in physical layer order. Each (winding, turn)
@@ -148,6 +150,15 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     if solver in ("rings", "horseshoe"):
         rz = solve_foils(geometry, f_hz, rho * 1e-3, refinement=1. if mesh == "standard" else 1.6,
                          resolve_mirror=solver != "rings", core_mesh=core_mesh)
+    lead_fixture = None
+    if solver == "plated" and (terminal_feed == "maxwell_top" or include_top_feed):
+        from planar_magnetics_lead_field import straight_fixture
+        try:
+            lead_fixture = straight_fixture(
+                d, plan, stack, core, mesh, gap_mm=gap_mm, t_adh_um=t_adh_um,
+                pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+        except ValueError as exc:
+            lead_error = str(exc)
     if solver == "rings":
         field = rz
         turn_dc = np.asarray(field.dc_resistance_ohm)
@@ -156,11 +167,12 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         model_parts = {"kind": desc, "gap_fringing": "axisymmetric",
                        "net_mmf": "axisymmetric core field", "mating": "physical faces"}
     elif solver in ("horseshoe", "coupled", "plated"):
-        def sheet_solution(top):
+        def sheet_solution(top, boundary=False):
             if solver in ("coupled", "plated"):
                 from planar_magnetics_coupled import solve_coupled
                 return solve_coupled(d, foils, meta, geometry, f_hz, rho*1e-3, mesh,
-                                     top=top, core_mesh=core_mesh, plated=solver == "plated")
+                                     top=top, core_mesh=core_mesh, plated=solver == "plated",
+                                     lead_fixture=lead_fixture, boundary=boundary)
             from planar_magnetics_sheet_field import solve_horseshoe_foils
             return solve_horseshoe_foils(d, foils, meta, geometry, f_hz, rho*1e-3,
                                           mesh=mesh, top=top, rz=rz)
@@ -233,13 +245,15 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     if solver in ("horseshoe", "coupled", "plated"):
         common["foil_dc_ohm"] = turn_dc.tolist()
 
-    def reduce(feed):
+    def reduce(feed, boundary=False):
         rate = pm._link_via_ohm_per_mm(d, meta["via_cyl_r"], temp_C,
                                       apply_entry_factor=(feed == "ideal" and solver == "2d"))
         if solver == "rings":
             rate = 0.
         selected = field
-        if solver in ("horseshoe", "coupled", "plated") and feed != terminal_feed:
+        if boundary:
+            selected = sheet_solution(True, boundary=True)
+        elif solver in ("horseshoe", "coupled", "plated") and feed != terminal_feed:
             selected = sheet_solution(True)
         reduced = _reduce_foil_network(selected, foils, plan, turn_dc, f_hz, equal_split,
                                        loops, link_lengths, terminal_lengths, rate, feed)
@@ -248,7 +262,38 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     report = reduce(terminal_feed)
     if include_top_feed and terminal_feed == "ideal":
         report["maxwell_top_board"] = reduce("maxwell_top")
+    if solver == "plated" and (terminal_feed == "maxwell_top" or include_top_feed):
+        pcb = report.get("maxwell_top_board", report)
+        if lead_fixture is None:
+            pcb["maxwell_boundary"] = {"unavailable": lead_error}
+        else:
+            boundary = reduce("maxwell_top", boundary=True)
+            _split_fixture(boundary)
+            pcb["maxwell_boundary"] = boundary
     return report
+
+
+def _split_fixture(boundary):
+    """Provide board-only heating at the solved boundary drive.
+
+    A subset of the heat has no independent port voltage. Keep its complex
+    quadratic form and the board-only DC heat without assigning any part of
+    the inductance to it. The DC solution includes current redistribution
+    between terminal clusters and the solid pins.
+    """
+    names = boundary["names"]
+    board = {k: boundary[k] for k in ("names", "turns", "temp_C", "f_hz", "solver", "mesh",
+                                       "sheet_current_real", "sheet_current_imag")}
+    board["R_dc_ohm"] = {n: boundary["R_dc_ohm"][n]-boundary["fixture_R_dc_ohm"][n]
+                        for n in names}
+    for key, total in (("regions_ohm", "R_ohm"), ("regions_imag_ohm", "R_imag_ohm")):
+        heat = {n: np.asarray(boundary[key][n]) - boundary["fixture_"+key][n] for n in names}
+        board[key] = {n: mat.tolist() for n, mat in heat.items()}
+        board[total] = sum(heat.values()).tolist()
+    boundary.update(board=board, terminal_feed="maxwell_boundary",
+                    fixture_note="Straight solid pins coupled to plated holes and sheets. "
+                                 "Includes skin and first angular proximity modes. "
+                                 "Omits higher harmonics and side-wall images.")
 
 
 def _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split, loops,
@@ -289,10 +334,13 @@ def _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split, loops,
     # Retain the imaginary skew terms for region heat under arbitrary phase
     # differences. They cancel in the sum over the whole reciprocal device.
     branch_regions, regions = {}, {}
+    fixture = getattr(field, "fixture_grams", None)
     for name in names:
         branch_heat = foil_regions[foil_owner == name].sum(axis=0) + link[name]
         if top_fed:
             branch_heat += terminal[name]
+        if fixture is not None:
+            branch_heat += fixture[name]
         branch_regions[name] = (branch_heat + branch_heat.conj().T) * 0.5
         heat = currents.conj().T @ branch_regions[name] @ currents
         regions[name] = (heat + heat.conj().T) * 0.5
@@ -333,6 +381,16 @@ def _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split, loops,
         for key, grams in (("link_via", link_grams), ("terminal_via", terminal_grams)):
             report[key + "_regions_ohm"] = {name: mat.real.tolist() for name, mat in grams.items()}
             report[key + "_regions_imag_ohm"] = {name: mat.imag.tolist() for name, mat in grams.items()}
+    if fixture is not None:
+        grams = {name: currents.conj().T @ fixture[name] @ currents for name in names}
+        report["fixture_regions_ohm"] = {name: mat.real.tolist() for name, mat in grams.items()}
+        report["fixture_regions_imag_ohm"] = {name: mat.imag.tolist() for name, mat in grams.items()}
+        # A self-drive summary only. The full forms above include induced lead heat.
+        report["fixture_R_ohm"] = {name: float(grams[name][i, i].real) for i, name in enumerate(names)}
+        report["fixture_R_dc_ohm"] = {
+            name: float(dc_currents[:, i] @ field.fixture_dc_grams[name] @ dc_currents[:, i])
+            for i, name in enumerate(names)}
+        report["branch"]["fixture_regions_ohm"] = fixture
     if hasattr(field, "foil_inductance_H"):
         internal = currents.conj().T @ field.foil_inductance_H @ currents
         report["foil_L_H"] = internal.real.tolist()

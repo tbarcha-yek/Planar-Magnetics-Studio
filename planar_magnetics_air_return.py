@@ -17,13 +17,14 @@ import numpy as np
 from planar_magnetics_core_flux import core_flux, _solve_system
 
 
-def _axis(extent, cells, far):
+def _axis(extent, cells, far, uniform_to=0.):
     """Keep inner spacing uniform. Expand the outer air grid geometrically."""
     points = list(np.linspace(0., extent, cells+1))
     step = extent / cells
     while points[-1] + step*1.5 < far:
         points.append(points[-1] + step)
-        step *= 1.35
+        if points[-1] >= uniform_to:
+            step *= 1.35
     return np.r_[points, far]
 
 
@@ -76,7 +77,7 @@ def _weights(axis):
 
 
 @lru_cache(maxsize=4)
-def _air_grid(geometry, mesh):
+def _air_grid(geometry, mesh, copper_radius=0., box=None):
     from scipy.sparse import coo_matrix
     from scipy.interpolate import RegularGridInterpolator
 
@@ -86,13 +87,22 @@ def _air_grid(geometry, mesh):
     top = geometry.plate_z_mm[1][1]-joint
     hx, hy = np.max(np.abs(geometry.plate_polygon_mm), axis=0)
     far = 5*max(hx, hy, top)
-    x = _axis(hx, len(core.x_mm), far)
-    y = _axis(hy, len(core.y_mm), far)
+    # An external pad may extend well beyond the short edge of the
+    # return plate. Resolve gradients there before stretching into air.
+    xmax, ymax, zmax = box or (far, far, far)
+    x = _axis(hx, len(core.x_mm), xmax, copper_radius)
+    y = _axis(hy, len(core.y_mm), ymax, copper_radius)
     z = np.r_[np.linspace(0., height, core.first_plate, endpoint=False),
-              height + _axis(top-height, len(core.z_mm)-core.first_plate, far-height)]
+              height + _axis(top-height, len(core.z_mm)-core.first_plate, zmax-height)]
     # Avoid displacing the top plate surface by floating-point roundoff.
     z[len(core.z_mm)] = top
+    z[-1] = zmax
     fixed, surface = _boundary_data(geometry, core, x, y, z)
+    if box is not None:
+        # The T-omega comparison region has insulating magnetic walls.
+        # Omit the exterior face conductance (homogeneous Neumann) and
+        # keep the zero-potential odd symmetry plane at the joint.
+        fixed[-1] = fixed[1:, -1] = fixed[1:, :, -1] = False
 
     dx, dy, dz = map(_weights, (x, y, z))
     # Integrate -div K in each air control volume. The z=0 jump is on a
@@ -130,13 +140,13 @@ def _air_grid(geometry, mesh):
     return RegularGridInterpolator((z, y, x), surface)
 
 
-def window_potential(geometry, mesh, r_mm, z_mm):
+def window_potential(geometry, mesh, r_mm, z_mm, copper_radius=0., box=None):
     """Return angular mean Phi (A per At) at broadcastable r,z samples in mm.
 
     z uses geometry.foil_z_mm's datum. Queries should lie inside the core
     window or on its boundary. Only a quarter revolution needs sampling.
     """
-    solver = _air_grid(geometry, mesh)
+    solver = _air_grid(geometry, mesh, copper_radius, box)
     r, z = np.broadcast_arrays(r_mm, z_mm)
     dz = z - geometry.leg_z_mm[1][0]
     n = 96 if mesh == "standard" else 144

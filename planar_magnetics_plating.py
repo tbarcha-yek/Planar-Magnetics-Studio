@@ -218,7 +218,7 @@ def _spreading_integral(inner, outer):
     return (outer-inner)/2*np.dot(w, fraction**2/r)
 
 
-def _wall_map(panels, transform, moments, slices, order, thickness, radius):
+def _wall_map(panels, transform, moments, slices, order, thickness, radius, top_faces=None):
     """Construct panel current maps in the independent sheet/loop basis.
 
     q'_0 = j_0, q'_x = j_x + 2π c_y, q'_y = j_y - 2π c_x,
@@ -276,6 +276,8 @@ def _wall_map(panels, transform, moments, slices, order, thickness, radius):
         if not last or panel.owner[1]:
             upper[1, free] = upper[2, free+1] = 1.
             free += 2
+        if last and panel.owner[1] and top_faces is not None:
+            top_faces[panel.center] = sparse.csr_matrix(upper)
         delta = upper-lower-trace[0]
         c[1], c[2] = -delta[2]/(2*np.pi), delta[1]/(2*np.pi)
         profile = lower + u[:, None, None]*delta
@@ -314,13 +316,14 @@ def _wall_map(panels, transform, moments, slices, order, thickness, radius):
             sparse.vstack(dissipate, format="csr"), owners, gap_loss)
 
 
-def assemble(d, foils, meta, slices, top, order, plating, planar, inductance, rho):
+def assemble(d, foils, meta, slices, top, order, plating, planar, inductance, rho,
+             *, boundary=None):
     """Combine sheet and wall Galerkin matrices. Return uncondensed R,L.
 
     Full-height panels belong to floating interturn links or to the top
     feed. Ideal terminals omit terminal cylinders just as in the base model.
     """
-    panels, moments, (lz, lt, cross) = plating
+    panels, moments, (lz, lt, cross), face_linkage = plating
     transform = sparse.csr_matrix(barrel_network(d, foils, meta, slices, top, transform_only=True))
     n = transform.shape[1]
     keep = np.array([top or not panel.owner[1] for panel in panels])
@@ -331,8 +334,9 @@ def assemble(d, foils, meta, slices, top, order, plating, planar, inductance, rh
     indices = np.repeat(keep, 3)
     wall = d.via_plating_um*.001
     radius = (d.via_drill_mm-wall)/2
+    top_faces = {}
     cols, size, axial, ring, loss, owners, gaps = _wall_map(
-        selected, transform, moments, slices, order, wall, radius)
+        selected, transform, moments, slices, order, wall, radius, top_faces)
     transform = sparse.hstack((transform, sparse.csr_matrix((transform.shape[0], size-n))),
                               format="csr")
     r = transform.T @ planar @ transform
@@ -342,6 +346,11 @@ def assemble(d, foils, meta, slices, top, order, plating, planar, inductance, rh
     l[np.ix_(cols, cols)] += (axial.T @ lz[np.ix_(indices, indices)] @ axial
                                + ring.T @ lt[np.ix_(indices, indices)] @ ring)
     mutual = ring.T @ cross[indices] @ transform
+    if top and boundary is None and face_linkage:
+        # Close the face at board height only for standalone PCB ports.
+        # In the boundary solve the cylinder continues up to the wall.
+        for center, face in top_faces.items():
+            mutual[:, :len(foils)] += (face.T @ face_linkage[center])[:, None]
     l[cols, :] += mutual
     l[:, cols] += mutual.T
 
@@ -358,6 +367,13 @@ def assemble(d, foils, meta, slices, top, order, plating, planar, inductance, rh
             between[name] = between.get(name, 0.) + (rho*1000)*(currents.conj().T @ currents)
         return out, between
 
+    if boundary is not None:
+        from planar_magnetics_lead_field import couple_pins
+        fixture, pin_fields, frequency = boundary
+        transform, r, l, pin_loss, pin_dc = couple_pins(
+            fixture, pin_fields, foils, selected, radius, cols, axial, ring,
+            transform, r, l, rho, frequency, top_faces=top_faces)
+        return transform, r, l, dissipation, pin_loss, pin_dc
     return transform, r, l, dissipation
 
 
@@ -388,3 +404,35 @@ def ring_return(panels, radius, pitch, chirality, joint, at_mid, primitive, pola
     harmonics = np.column_stack((np.ones(len(theta)), np.sqrt(2)*co, np.sqrt(2)*si))
     factor = -chirality*(4*np.pi*1.e-7)*(2*np.pi*radius*.001)/len(theta)
     return factor*(tangent @ harmonics).ravel()
+
+def terminal_return(panels, holes, radius, pitch, chirality, joint, at_mid, primitive, polar):
+    """Close a top-fed electrode at its center in the axial return gauge.
+
+    Integrate the vector potential from the cluster center to the via rims
+    on the board surface. A constant A then induces zero EMF between two
+    holes on a common electrode. Wall pins close at the remote wall instead.
+    The integration paths only define port voltages and add no resistance.
+    """
+    centers = tuple(dict.fromkeys(p.center for p in panels if p.owner[1]))
+    if not centers:
+        return {}
+    xy = np.asarray(centers).reshape(-1, holes, 2)
+    cx, cy = np.repeat(xy.mean(axis=1),holes,axis=0).T[:,:,None]
+    theta = (np.arange(16)+.5)*(2*np.pi/16)
+    co,si = np.cos(theta),np.sin(theta)
+    dx = xy[:,:,0].ravel()[:,None] + radius*co - cx
+    dy = xy[:,:,1].ravel()[:,None] + radius*si - cy
+    h = pitch*500
+    dz = abs(max(p.top for p in panels)-joint)
+    voltage = np.zeros_like(dx)
+    for t,w in zip(*np.polynomial.legendre.leggauss(6)):
+        x,y = cx + (.5+.5*t)*dx,cy + (.5+.5*t)*dy
+        r,a = polar(x,y)
+        def field(x,y):
+            return primitive((dz,*polar(x,y)))
+        v = (x*dy-y*dx)*at_mid((r,a))/r
+        v += (dy*(field(x+h,y)-field(x-h,y))-dx*(field(x,y+h)-field(x,y-h)))/(2*h)
+        voltage += w*.5*v
+    harmonics = np.column_stack((np.ones(len(theta)),np.sqrt(2)*co,np.sqrt(2)*si))
+    factor = -chirality*4*np.pi*1.e-10/len(theta)
+    return dict(zip(centers,factor*(voltage @ harmonics)))

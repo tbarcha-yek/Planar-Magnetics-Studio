@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.24.0  (__version__ below)
+TOOLKIT VERSION v7.25.0  (__version__ below)
+  v7.25.0 Finite yoke response, extended pad fields and coupled boundary leads.
   v7.24.0 Per-harmonic field losses and distributed foil RLC networks.
   v7.23.0 Studio terminal comparisons use the winding port and regional loss matrices.
   v7.22.0 Resolve narrow foil slits, correct air-core returns, loss reporting and Q3D references.
@@ -986,7 +987,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.24.0"
+__version__ = "7.25.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -5792,6 +5793,9 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
     from the top face. Alternatively include_top_feed=True attaches that board
     model as maxwell_top_board to the ideal-terminal result, sharing the foil
     field solve. Both board matrices exclude the above-board fixture.
+    With solver='plated', the top-fed report also holds maxwell_boundary,
+    a separate solve with straight pins and PCB currents coupled. Its
+    board entry isolates PCB heat with those same pins attached.
     """
     legacy_options = not porosity or not (isinstance(mmf_return, str) and mmf_return == "core")
     if solver is None:
@@ -5934,8 +5938,8 @@ def matrix_copper_loss(matrix: dict, currents: dict) -> dict:
     still heat: its P_W is the eddy loss the others induce in it, and its
     effective resistance is None, not zero. "terms" lists what adds up to
     P_W: (windings, watts) with one winding for R_ii |I_i|^2 and two for
-    2 R_ij Re(I_i* I_j). A term says how the total is built, not where
-    the heat is.
+    2 Re(R_ij I_i* I_j). A term describes the total power decomposition.
+    The regional matrices locate the heat.
     """
     names = matrix["names"]
     if set(currents) != set(names):
@@ -5945,9 +5949,13 @@ def matrix_copper_loss(matrix: dict, currents: dict) -> dict:
         raise ValueError("provide one finite current for every winding")
     real = bool(np.all(I.imag == 0))
     R = np.asarray(matrix["R_ohm"], dtype=float)
+    # A physical subset of the total heat (e.g. PCB within the coupled
+    # boundary solve) can have a nonzero imaginary skew part.
+    if not real and "R_imag_ohm" in matrix:
+        R = R + 1j*np.asarray(matrix["R_imag_ohm"], dtype=float)
     out = {"P_W": float((I.conj() @ R @ I).real), "windings": {}}
-    out["terms"] = ([((names[i],), float(R[i, i] * abs(I[i]) ** 2)) for i in range(len(names))]
-                    + [((names[i], names[j]), float(2.0 * R[i, j] * (I[i].conjugate() * I[j]).real))
+    out["terms"] = ([((names[i],), float(R[i, i].real * abs(I[i]) ** 2)) for i in range(len(names))]
+                    + [((names[i], names[j]), float(2.0 * (R[i, j] * I[i].conjugate() * I[j]).real))
                        for i in range(len(names)) for j in range(i + 1, len(names))])
     net = complex(sum(matrix["turns"][name] * value for name, value in zip(names, I)))
     out["net_At"] = float(net.real) if real else abs(net)

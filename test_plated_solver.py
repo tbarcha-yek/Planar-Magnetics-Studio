@@ -39,6 +39,33 @@ class PlatedIntegrationTests(unittest.TestCase):
         self.assertLess(device["R_dc_ohm"]["S1"], pcb["R_dc_ohm"]["S1"])
         np.testing.assert_allclose(low["R_ohm"], np.diag(list(pcb["R_dc_ohm"].values())),
                                    atol=1.e-12)
+        # A coupled wall solve includes the terminal barrels only once.
+        # The internal PCB heat is a subset of this solve, while the
+        # standalone top-fed report remains a separate reference plane.
+        wall = pcb["maxwell_boundary"]
+        dc_wall = low["maxwell_boundary"]
+        for reduced in (dc_wall, dc_wall["board"]):
+            np.testing.assert_allclose(reduced["R_ohm"],
+                                       np.diag(list(reduced["R_dc_ohm"].values())), atol=1.e-12)
+        self.assertNotIn("fixture_R_ohm", pcb)
+        self.assertNotIn("L_field_H", wall["board"])
+        self.assertFalse(np.allclose(wall["board"]["R_ohm"], pcb["R_ohm"]))
+        branch = wall["branch"]
+        np.testing.assert_allclose(sum(branch["regions_ohm"].values()), branch["Z_ohm"].real,
+                                   atol=1.e-11)
+        for amps in ([1., 0.], [0., 1.], [1.+.2j, -.8j]):
+            drive = dict(zip(wall["names"], amps))
+            whole = pm.matrix_copper_loss(wall, drive)
+            board_only = pm.matrix_copper_loss(wall["board"], drive)
+            for name in drive:
+                gram = (np.asarray(wall["fixture_regions_ohm"][name]) +
+                        1j*np.asarray(wall["fixture_regions_imag_ohm"][name]))
+                leads = np.vdot(amps, gram @ amps).real
+                self.assertGreater(leads, 0.)
+                self.assertAlmostEqual(whole["windings"][name]["P_W"],
+                                       board_only["windings"][name]["P_W"]+leads, places=12)
+            self.assertAlmostEqual(board_only["P_W"],
+                                   sum(w["P_W"] for w in board_only["windings"].values()), places=12)
         caps = layer_network(design.geometry, plan, stack, design.core,
                              gap_mm=design.gap_mm, t_adh_um=design.adhesive_um)
         for report in (device, pcb):

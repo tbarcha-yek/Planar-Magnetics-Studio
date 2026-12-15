@@ -1,15 +1,22 @@
 # Coupled foil + plated vias
 
-Use this option to study current crowding at drilled vias. The model is experimental. It improved both balanced winding losses on PM_FWX_01. Its open-secondary loss and single-drive winding splits remain outside 5%.
+Use this experimental option to study current crowding at drilled vias. See the [v7.25.0 Maxwell 2026 R1.4 results](MAXWELL_2026.md) for all three drives on PM_FWX_01. Both meshes are within 5% for the available matrix entries and total losses. P1 loss with only S1 driven remains outside 5%.
 
 ## Run it
 
 1. Load [PM_FWX_01_settings.json](PM_FWX_01_Q3D_layers_sample/PM_FWX_01_settings.json) and open **Design review → AC resistance**.
 2. Select **Coupled foil + plated vias**, **Standard**, **500 kHz** and **100 °C**. Choose **Recompute**. The new option appears for drilled vias. **Coupled foil** remains the default.
-3. Open **Maxwell comparison**. Select **Top-fed PCB** and **Balanced** to compare board copper. Choose **Boundary terminals** to include the existing lead approximation and compare both matrices. Use **Primary only** or **Secondary only** to check the individual winding losses.
+3. Open **Maxwell comparison** and select **Boundary terminals** or **Top-fed PCB**. Select **2026 R1.4** under **Maxwell data**. The boundary includes straight lead heat. The PCB comparison isolates board heat from the same coupled solve. Try **Primary only**, **Secondary only** and **Balanced** to check the individual winding losses.
 4. For a harmonic analysis choose the same model in **Harmonics & RLC**. That window uses device terminals. Only the interturn connections use the wall model there. The top-fed reference adds the terminal barrels.
 
-For the separate open-secondary A-Phi comparison, run the following commands from the Studio directory with NumPy, SciPy and the Studio dependencies installed.
+Run the current benchmark from the Studio directory with NumPy, SciPy and the Studio dependencies installed.
+
+```sh
+python benchmark_boundary_2026.py
+python benchmark_boundary_2026.py --mesh fine
+```
+
+For the separate open-secondary A-Phi comparison and the original eddy-current dataset use the following commands.
 
 ```sh
 python benchmark_wall_heat.py --mesh both
@@ -21,6 +28,10 @@ python benchmark_boundary.py --solver plated --mesh fine
 The scripts run Studio locally against saved observations. They do not launch AEDT. In Python use `ac_resistance_matrix(..., solver="plated", terminal_feed="maxwell_top")` or request both reductions with `include_top_feed=True`. The extra wall currents increase runtime and memory consumption.
 
 ## Physics
+
+Version 7.25.0 extends the magnetic field calculation over the tab and pad copper beyond the nominal foil radius. The sheet basis includes closed currents driven by flux through that copper. The angular average retains the circulation at the rim. For matched ungapped cores the nonuniform field sees the finite footprint of the two yokes. The calculation solves for the even and odd parts of the induced surface currents to account for repeated reflections.
+
+The straight boundary pins, via walls and foils share a reciprocal impedance solve. Each round pin uses a cylindrical skin impedance, axial and circumferential current modes, and the first spatial moments of the contact currents. A pin can dissipate energy even at zero net terminal current. The board and lead loss matrices come from this same solution. The standalone top-fed port remains available separately in Python.
 
 Each foil carries a transport current, independent transfers between parallel barrels, independent dipoles at the rims and closed eddy currents. The dipoles permit different currents on opposite sides of the same hole. The integral of each additional dipole over the rim is zero. In-plane bond lengths stop at the outer plating radius for magnetic and resistive integrals. This avoids counting the same copper twice.
 
@@ -40,7 +51,7 @@ Heat follows from the current distribution and the copper resistivity. No Maxwel
 
 **Limits.** Higher angular harmonics, skin variation across the plating thickness and the detailed shape of the copper fillet are unresolved. The radial turn contributes resistive heat. The magnetic kernel uses panel averages of the axial and circumferential currents. The simple thin-wall approximation is most useful when the plating is thin relative to the radius and skin depth. Gapped or unmatched cores retain the existing axisymmetric return approximation. The distributed circuit still uses angular overlap to estimate local losses with capacitance.
 
-## PM_FWX_01 results
+## Historical PM_FWX_01 results for v7.24.0
 
 All cases use 500 kHz and 100 °C. Errors are relative to the corresponding Maxwell result. Absolute maxima below cover the three independent matrix entries. Each comparison uses the corresponding fixture from [the winding benchmark](WINDING_FIELD_BENCHMARK.md).
 

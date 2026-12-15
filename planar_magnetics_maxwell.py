@@ -12,6 +12,7 @@ from planar_magnetics_dialogs import (
     INK, LINE, MUTED, NAVY, PALE, PAPER, TONES, _label, _scroll_body,
 )
 from planar_magnetics_reference_entry import ask_reference
+from planar_magnetics_references import plated_reference_2026
 
 TERMINALS = {
     "device": "Device terminals",
@@ -24,10 +25,12 @@ DETAILS = {
               "Closed rings use different geometry.",
     "pcb": "Includes terminal vias. External lead heat is excluded.",
     "jumper": "Includes pins and jumper copper. Studio L omits the jumper field, so the two L matrices are diagnostic only.",
-    "boundary": "Includes the straight leads to the boundary. Their field is estimated at fixed PCB currents.",
+    "boundary": "Includes the straight leads to the boundary.",
 }
 INPUT_DRIVE = "Use AC inputs"
 PRESETS = ("Primary only · 1 A peak", "Secondary only · 1 A peak", "Balanced · 1 A peak")
+NEW_DATA = "2026 R1.4"
+ORIGINAL = "Original"
 MISSING = "—"
 
 
@@ -191,6 +194,12 @@ class MaxwellPage(tk.Frame):
         self.actions.grid(row=1, column=2, sticky="e", padx=(6, 0))
         self.preset = ttk.Button(controls, text="Use 500 kHz / 100 °C", command=self._use_preset)
         self.preset.grid(row=1, column=3, sticky="e", padx=(6, 0))
+        self.dataset = tk.StringVar(self, value=NEW_DATA)
+        self.sources = tk.Frame(controls, bg=PAPER)
+        _label(self.sources, "Maxwell data", 9, MUTED).pack(side="left", padx=(0, 8))
+        for label in (NEW_DATA, ORIGINAL):
+            ttk.Radiobutton(self.sources, text=label, value=label, variable=self.dataset,
+                            command=self.refresh).pack(side="left", padx=(0, 8))
         controls.bind("<Configure>", self._layout)
         self.controls = controls
         self.display = tk.Frame(body, bg=PAPER)
@@ -225,6 +234,7 @@ class MaxwellPage(tk.Frame):
 
     def install(self, result, values):
         self.result = result
+        self.refs_2026 = plated_reference_2026(result)
         self.settings = values
         self.names = tuple(result["matrix"]["names"])
         self.inputs = tuple(result["drive"]["currents"][name] for name in self.names)
@@ -252,8 +262,21 @@ class MaxwellPage(tk.Frame):
             return
         self.mode = tuple(TERMINALS)[self.terminal.current()]
         self.amps = self.drives[self.drive.get()]
+        report = self.result["terminals"][self.mode]
+        saved = self.result["maxwell"].get(self.mode)
         self.key = (self.mode, self.settings["f"], self.settings["t"])
-        self.reference = self.custom.get(self.key, self.result["maxwell"].get(self.mode))
+        paired = self.mode in self.refs_2026
+        if paired:
+            self.sources.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+            self.key += (self.dataset.get(),)
+            if self.dataset.get() == NEW_DATA:
+                saved = self.refs_2026[self.mode]
+            if self.mode == "pcb":
+                # Both datasets isolate PCB heating inside the boundary solve.
+                report = self.result["terminals"]["boundary"]["board"]
+        else:
+            self.sources.grid_remove()
+        self.reference = self.custom.get(self.key, saved)
         if self.key in self.custom:
             self.reset.pack(side="left", after=self.edit, padx=(4, 0))
         else:
@@ -263,7 +286,6 @@ class MaxwellPage(tk.Frame):
             widget.destroy()
         self.report_text = ""
         self.data = None
-        report = self.result["terminals"][self.mode]
         self.edit.state(["disabled"] if "unavailable" in report else ["!disabled"])
         context = f"{self.settings['solver']}  ·  {self.key[1]:g} kHz  ·  {self.key[2]:g} °C"
         if report.get("mesh") and not self.settings["solver"].startswith("1D"):
@@ -276,10 +298,19 @@ class MaxwellPage(tk.Frame):
             source = "Entered Maxwell reference"
         elif self.reference:
             source = "PM_FWX_01 · saved Maxwell"
+            if paired:
+                source += " · " + self.dataset.get()
         else:
             source = "No matching Maxwell reference"
         _note(self.display, context + "   |   " + source, NAVY)
         notes = [DETAILS[self.mode]]
+        if paired and self.mode == "pcb":
+            notes.append("Uses PCB currents from the boundary solve. Inductance belongs to the full circuit.")
+        if paired and self.dataset.get() == NEW_DATA and self.key not in self.custom:
+            notes.append("Studio reverses Maxwell’s S1 polarity. The boundary matrices come from "
+                         "the balanced run. Maxwell solved each loss preset separately.")
+        if self.mode == "boundary" and report.get("fixture_note"):
+            notes.append(report["fixture_note"])
         if self.mode == "pcb" and self.reference and self.key not in self.custom:
             notes.append("Maxwell R is reconstructed from three loss cases. No PCB-only L was recorded.")
         if self.mode == "device" and "L_field_H" not in report:
@@ -305,6 +336,10 @@ class MaxwellPage(tk.Frame):
         pair.bind("<Configure>", layout)
         _losses(self.display, self.names, self.amps, self.data)
         info = []
+        if "fixture_regions_ohm" in report:
+            parts = [f"{name} {_number(heat)} mW"
+                     for name, heat in zip(self.names, self.data["fixture_mw"])]
+            info.append("Lead heat included in winding losses is " + ", ".join(parts) + ".")
         if self.data["total_source"] == "From Maxwell R":
             info.append("Maxwell total comes from IᵀRI. Winding losses require separate heat integrals at this drive.")
         elif self.reference and self.data["total_source"]:
@@ -323,6 +358,8 @@ class MaxwellPage(tk.Frame):
         if self.key in self.custom:
             initial = self.reference
         context = f"{self.terminal.get()} · {self.key[1]:g} kHz · {self.key[2]:g} °C"
+        if self.mode in self.refs_2026:
+            context += " · " + self.dataset.get()
         answer = ask_reference(self, self.names, context, self.amps, initial)
         if answer is not None:
             # Store user data separately from bundled cases, scoped to this

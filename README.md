@@ -1,4 +1,4 @@
-# Planar Magnetics Studio 7.24.0
+# Planar Magnetics Studio 7.25.0
 
 **Design review → Harmonics & RLC** calculates winding losses at each harmonic of a switching waveform and models current redistribution through the layer capacitances. Open it from **Operating point** to carry over the current inputs. The original 1D operating-point result stays available for comparison.
 
@@ -8,7 +8,7 @@ Select **? Help** in a design stage, analysis or export, or press **F1** in a fi
 
 **Coupled foil** is the default in **Design review → AC resistance**. It solves AC resistance and inductance together at one frequency. Select **Standard** or **Fine** under **Field mesh** and choose **Recompute** after changing inputs. The operating-point calculation, circuit exports and toolkit API retain their existing defaults.
 
-**Coupled foil + plated vias** is an experimental option for drilled vias in AC resistance and Harmonics & RLC. It resolves the transfer through foil thickness and current spreading around the via walls. See the [model, setup and Maxwell comparisons](PLATED_VIAS.md). The open-secondary and individual single-drive winding results still need work.
+**Coupled foil + plated vias** is an experimental option for drilled vias in AC resistance and Harmonics & RLC. It resolves foil, pad and barrel currents. The boundary comparison also couples the straight leads to the board. See the [model and setup](PLATED_VIAS.md) and the [three-drive Maxwell 2026 R1.4 comparison](MAXWELL_2026.md). At 500 kHz and 100 °C the largest remaining discrepancy is P1 heat with only S1 driven.
 
 For the default Coupled foil model on PM_FWX_01 at 500 kHz and 100 °C, both mesh settings put the reconstructed PCB resistance entries and the boundary-lead R and L entries within 5% of the saved Maxwell values. The largest fine-mesh boundary error is 4.04%. The jumper secondary resistance falls 5.22% low on the fine mesh. Balanced PCB heat, short-circuit inductance and individual winding heat need separate checks. See the [matrix, loss and mesh comparisons](WINDING_FIELD_BENCHMARK.md).
 
@@ -26,7 +26,9 @@ Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and 
 | Device terminals | Studio winding ports and inter-turn links | No matching measurement. The closed-ring benchmark has different copper geometry. |
 | Top-fed PCB | Board with terminal vias | R reconstructed from three heat reports and per-winding heat for each drive. No PCB-only L was recorded. |
 | Jumper terminals | Top-fed PCB plus pins and closure arc | R and balanced heat. The displayed L values are diagnostic because Studio omits the jumper field. |
-| Boundary terminals | Top-fed PCB plus straight leads to the boundary | R, L and winding heat including leads for all three drives. Studio estimates the lead field at fixed PCB currents. |
+| Boundary terminals | Top-fed PCB plus straight leads to the boundary | R, L and winding heat including leads. The plated solver couples lead and board currents. Other solvers use fixed board currents. |
+
+For the sample with **Coupled foil + plated vias** at 500 kHz and 100 °C, select **2026 R1.4** under **Maxwell data** for either **Boundary terminals** or **Top-fed PCB**. The latter excludes lead heat while retaining the lead field for this comparison. The original results remain available.
 
 ![PM_FWX_01 boundary comparison on the standard mesh](docs/maxwell-comparison.png)
 

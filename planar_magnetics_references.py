@@ -41,7 +41,21 @@ JUMPER = _impedance((51.617405, 10.718278, 7.849493), (194.406929, 77.758030, 31
 # Maxwell jumper Loss Table 1 reports only the balanced drive.
 JUMPER_MW = np.array([10.874069, 12.668605])
 
-for _array in (DRIVES, PCB_MW, LEADS_MW, JUMPER_MW, RINGS, WALL, JUMPER):
+# Maxwell 2026 R1.4 Eddy Current. Direct matrices came from the balanced
+# boundary run alone. The three winding_loss.txt exports give P1, S1 and
+# total mW, rounded independently. Keep full precision from the balanced
+# loss table. These are separate from the earlier saved boundary runs.
+WALL_2026 = _impedance((52.69601266, 11.36187766, 8.212609608),
+                       (194.4971258, 77.79070886, 31.1249995))
+PCB_2026_MW = np.array([[12.489257, 12.920930, 25.410187],
+                        [0.992118, 2.703160, 3.695278],
+                        [10.154126, 10.769503, 20.923629]])
+WALL_2026_MW = np.array([[13.004346, 13.203809, 26.208155],
+                         [1.043153, 3.025664, 4.068816],
+                         [10.49603653, 13.11168068, 23.60771721]])
+
+for _array in (DRIVES, PCB_MW, LEADS_MW, JUMPER_MW, RINGS, WALL, JUMPER,
+               PCB_2026_MW, WALL_2026_MW, WALL_2026):
     _array.flags.writeable = False
 
 
@@ -96,6 +110,19 @@ def _matches(d, plan, stack, core, mat):
 
 def _drives(peak_a, losses_mw):
     return [(tuple((i/math.sqrt(2)).tolist()), tuple(p.tolist())) for i, p in zip(peak_a, losses_mw)]
+
+
+def plated_reference_2026(result):
+    """Offer the new data only for an exact benchmark with a coupled pin solve."""
+    if (not result["maxwell"] or result["matrix"].get("solver") != "plated"
+            or "board" not in result["terminals"]["boundary"]):
+        return {}
+    return {
+        "pcb": {"R_mohm": reconstruct(PCB_2026_MW[:, 2]), "L_uH": None,
+                "drives": _drives(DRIVES, PCB_2026_MW[:, :2])},
+        "boundary": {"R_mohm": WALL_2026.real*1e3, "L_uH": WALL_2026.imag*(1e6/OMEGA),
+                     "drives": _drives(DRIVES, WALL_2026_MW[:, :2])},
+    }
 
 
 def saved_reference(d, plan, stack, core, mat, *, gap_mm=0., t_adh_um=0.,

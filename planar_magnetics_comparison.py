@@ -109,6 +109,11 @@ def compare(report, mode, currents, reference=None):
             for name, value in zip(names, heat)]
     # Fixture heat is already included in each winding's region matrix.
     fixture_r = report.get("fixture_R_ohm", {})
+    if "fixture_regions_ohm" in report:
+        fixture_mw = [float(1e3*(amps @ np.asarray(report["fixture_regions_ohm"][name]) @ amps))
+                      for name in names]
+    else:
+        fixture_mw = [i*i*fixture_r.get(name, 0.)*1e3 for name, i in zip(names, amps)]
     return {"R": resistance, "L": inductance, "loss": loss,
             "total": _cell(power["P_W"] * 1e3, total), "total_source": source,
-            "fixture_mw": [i*i*fixture_r.get(name, 0.)*1e3 for name, i in zip(names, amps)]}
+            "fixture_mw": fixture_mw}

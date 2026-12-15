@@ -19,7 +19,7 @@ def window_edges(g, r_edges, z_edges):
     return crop(r_edges, g.pole_radius_mm, leg), crop(z_edges, lo, hi)
 
 
-def return_source(g, mesh, r, z):
+def return_source(g, mesh, r, z, copper_radius=0., box=None):
     """Tangential H integrated cell by cell around the four window walls.
 
     Phi is the magnetic scalar potential with H = K - grad Phi. The source
@@ -29,7 +29,7 @@ def return_source(g, mesh, r, z):
     from planar_magnetics_air_return import window_potential
     r, z = 1000*r, 1000*z
     def phi(x, y):
-        return window_potential(g, mesh, *np.broadcast_arrays(x, y))
+        return window_potential(g, mesh, *np.broadcast_arrays(x, y), copper_radius=copper_radius, box=box)
     b = np.zeros((len(r)-1, len(z)-1))
     b[:, -1] -= np.diff(phi(r, z[-1]))
     b[:, 0] += np.diff(phi(r, z[0]))

@@ -1,8 +1,8 @@
 """Port and copper-loss predictions for the Studio and Maxwell terminals.
 
 The field solve supplies independent ideal-terminal and top-fed PCB reductions.
-Jumper and straight-wall predictions both start at the top-fed PCB. Neither
-modifies the solved foil currents or adds the terminal barrels a second time.
+The plated model solves a third reduction with straight pins coupled into
+the field. Other wall and jumper predictions extend the fixed top-fed PCB.
 All drives are RMS, positive entering IN, in the winding order of the report.
 """
 
@@ -54,16 +54,23 @@ def _wall_kernel(leads, taps, bottom, top, depth):
     """
     n = len(leads)
     kernel = partial_inductance(leads+taps)[:n].copy()
+    # Only lead rows enter this correction. Building the full tap-to-tap
+    # image matrix at every reflection is quadratic in the via panel count.
+    x, y, lo, hi, radius = np.asarray(leads+taps).T
+    spacing = np.maximum(np.hypot(x[:n, None]-x, y[:n, None]-y),
+                         np.sqrt(radius[:n, None]*radius))
+
+    def primitive(z):
+        return z*np.arcsinh(z/spacing)-np.hypot(z, spacing)
+
     for k in range(-depth, depth+1):
         if not k:
             continue
-        images = []
         offset = k*(top-bottom)
-        for x, y, lo, hi, r in leads+taps:
-            if k % 2:
-                lo, hi = top+bottom-hi, top+bottom-lo
-            images.append((x, y, lo+offset, hi+offset, r))
-        kernel += partial_inductance(leads+images)[:n, n:]
+        lower, upper = (top+bottom-hi, top+bottom-lo) if k % 2 else (lo, hi)
+        lower, upper = lower + offset, upper + offset
+        kernel += 1.e-10*(primitive(hi[:n, None]-lower) + primitive(lo[:n, None]-upper)
+                          - primitive(hi[:n, None]-upper) - primitive(lo[:n, None]-lower))
     return kernel
 
 
@@ -159,9 +166,10 @@ def build_terminals(matrix, d, plan, stack, core, *, gap_mm=0., t_adh_um=0.,
     for affected choices. The legacy 1D device has no field inductance.
 
     Fixture reports retain the PCB's individual foil and via contributions.
-    fixture_R_ohm maps each winding to its extra series resistance, already
-    included in R_ohm and regions_ohm. The jumper uses board-only L for
-    diagnostics. Boundary L includes the straight-lead energy increment.
+    fixture_R_ohm gives each pair's heat per squared ampere when driven alone.
+    Where present, fixture_regions_ohm and fixture_regions_imag_ohm give
+    its response to all winding currents, already included in regions_ohm.
+    The jumper uses board-only L. Boundary L includes the straight leads.
     """
     if matrix.get("terminal_feed") == "maxwell_top":
         device = {"unavailable": "An ideal-terminal device solve is required."}
@@ -191,6 +199,9 @@ def build_terminals(matrix, d, plan, stack, core, *, gap_mm=0., t_adh_um=0.,
     except (ValueError, np.linalg.LinAlgError) as exc:
         results["jumper"] = {"unavailable": str(exc)}
 
+    if "maxwell_boundary" in pcb:
+        results["boundary"] = pcb["maxwell_boundary"]
+        return results
     try:
         if "sheet_current_real" not in pcb or "L_field_H" not in pcb:
             raise ValueError("Boundary prediction requires PCB foil currents and inductance.")

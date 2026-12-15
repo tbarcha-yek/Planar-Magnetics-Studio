@@ -35,6 +35,8 @@ class HorseshoeSolution:
     dc_network: np.ndarray
     barrel_grams: dict
     barrel_gaps: dict = None
+    fixture_grams: dict = None
+    fixture_dc_grams: dict = None
 
 
 def _polar_grid(coords, pitch):

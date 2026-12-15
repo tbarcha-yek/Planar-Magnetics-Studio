@@ -9,6 +9,7 @@ import numpy as np
 
 from benchmark_winding_field import TRANSFORMER, load_design, pm
 from planar_magnetics_fixture import closure_resistances
+from planar_magnetics_terminals import build_terminals
 from planar_magnetics_references import (
     DRIVES, F_HZ, JUMPER, JUMPER_MW, LEADS_MW, NAMES, OMEGA, PCB_MW, RINGS,
     WALL, _impedance, _symmetric, reconstruct,
@@ -130,17 +131,22 @@ def compare(mesh="standard", solver="coupled"):
     rings = port_z(design.matrix(500, "rings", mesh=mesh))
     board = design.matrix(500, solver, terminal_feed="maxwell_top", mesh=mesh)
     pcb = port_z(board)
-    leads = lead_impedance(design, board["sheet_current_real"])
+    wall = build_terminals(board, design.geometry, design.plan, design.stack, design.core,
+                           gap_mm=design.gap_mm, t_adh_um=design.adhesive_um)["boundary"]
+    if "unavailable" in wall:
+        raise ValueError(wall["unavailable"])
+    inside = wall.get("board", board)
     reference_r = reconstruct(PCB_MW.sum(axis=1))*1e-3
     print(f"PM_FWX_01   {mesh}   PCB solver {solver}   500 kHz   100 °C")
     print("Peak drives (P1, S1) in A: (1,0), (0,1), (1,-2.5). Reciprocal matrices, 21 = 12.")
     _matrix("Closed annuli, ideal connections", RINGS, rings, OLD_RINGS)
-    _matrix("Top-fed board, excluding lead heat", reference_r, pcb, OLD_PCB)
-    print("PCB-only L has no matching Maxwell reference. Studio L11, L12, L22 (µH):",
+    _matrix("PCB copper at boundary terminals, excluding lead heat",
+            reference_r, np.asarray(inside["R_ohm"]), OLD_PCB)
+    print("Standalone PCB L has no matching Maxwell reference. Studio L11, L12, L22 (µH):",
           *(f"{x:.6f}" for x in pcb.imag[np.triu_indices(2)]*1e6/OMEGA))
     print(f"Studio PCB-only Lsc (nH): {short_z(pcb).imag*1e9/OMEGA:.6f}")
 
-    heat = predict(board)
+    heat = predict(inside)
     _title("PCB winding heat (mW), excluding external leads")
     for case, ref, result, old in zip(("P only", "S only", "Balanced"),
                                       PCB_MW, heat, OLD_PCB_MW):
@@ -148,15 +154,14 @@ def compare(mesh="standard", solver="coupled"):
                                  [*result, result.sum()], [*old, old.sum()]):
             _row(f"{case} {name} (mW)", a, b, c)
 
-    _matrix("Boundary terminals, both PCB models with the analytical lead extension",
-            WALL, pcb + leads, OLD_PCB + lead_impedance(design, OLD_SHEETS))
-    print("Lead estimate includes axial mutual L and top/bottom images at fixed board currents.")
-    print("Ferrite response to the leads, side images and lead proximity loss are omitted.")
+    _matrix("Boundary terminals, including solid leads",
+            WALL, port_z(wall), OLD_PCB + lead_impedance(design, OLD_SHEETS))
+    print(wall["fixture_note"])
     # The three independent adaptive meshes can change the extracted R.
     assembled = reconstruct((PCB_MW + LEADS_MW).sum(axis=1))*1e-3
     print("Maxwell consistency check, three whole-field heat solves vs boundary matrix.")
     print(f"Largest relative R discrepancy: {np.max(abs(assembled/WALL.real-1)):.2%}")
-    _jumper(design, pcb, heat[-1], solver)
+    _jumper(design, pcb, predict(board)[-1], solver)
 
 
 if __name__ == "__main__":
