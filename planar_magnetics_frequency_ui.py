@@ -231,7 +231,11 @@ class FrequencyWindow(tk.Toplevel):
 
         heading("Analysis", self._topic())
         fields(("mode", "", (LOSS, SWEEP)))
-        fields(("model", "Winding model", MODELS), ("mesh", "Field mesh", ("Standard", "Fine")))
+        fields(("model", "Winding model", self.study.models))
+        fields(("mesh", "Field mesh", ("Standard", "Fine")))
+        if MODELS[v["model"]] == "plated":
+            _wrapped(line(), "Thin-wall estimate for link vias. Device terminals bypass the feed vias. "
+                     "Allow extra time for each field solve.").pack(fill="x")
         if v["model"] == "1D foil network":
             self.widgets["mesh"].configure(state="disabled")
         if sweeping:

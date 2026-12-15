@@ -1,9 +1,9 @@
 """Conserving current bases on the actual slit copper contour.
 
 Horizontal and vertical bonds of the Cartesian sheet have unit conductance for a
-unit sheet conductance. Contact disks are ideal electrodes on the barrel outer
-rim. Their interiors carry no sheet current. The DC solution and every test
-current satisfy Kirchhoff's law on every other copper node.
+unit sheet conductance. For coupled plated holes, the boundary voltage can vary
+around each rim. The interiors carry no sheet current. The DC solution and
+every test current satisfy Kirchhoff's law on every other copper node.
 """
 from dataclasses import fields
 from functools import lru_cache
@@ -32,8 +32,32 @@ def sheet_pitch_mm(d, mesh="standard"):
     return pitch if mesh == "standard" else pitch / 1.4
 
 
-def _contact_currents(mask, electrode, n_sites, pitch_m):
-    """Unit transport plus independent transfer modes within each pad."""
+def _rim_values(flat, dx, dy, coords, holes):
+    """Evaluate the first angular harmonic at each crossing of a circular rim.
+
+    The step (dx,dy) goes from the exterior node to its neighbor in the
+    hole. The potential belongs to this *bond's* intersection with the rim.
+    Different bonds meeting the same grid node inside a bore need separate
+    voltages, even for a hole represented by only one node.
+    """
+    y, x = np.divmod(flat, len(coords))
+    cx, cy, radius = holes.T
+    if dx:
+        s = np.clip((coords[y]-cy)/radius, -1., 1.)
+        c = -dx * np.sqrt(1.-s*s)
+    else:
+        c = np.clip((coords[x]-cx)/radius, -1., 1.)
+        s = -dy * np.sqrt(1.-c*c)
+    return np.sqrt(2.) * np.column_stack((c, s))
+
+
+def _contact_currents(mask, electrode, n_sites, pitch_m, coords=None, holes=None):
+    """Unit transport, transfers within a pad and optional angular rim modes.
+
+    Use one factorization for all rim voltages. Green's identity on this
+    resistor graph makes the Gram matrix of bond currents the map from
+    prescribed voltage coefficients to outward current moments at the rims.
+    """
     active = mask & (electrode < 0)
     flat = np.flatnonzero(active)
     node_id = np.full(mask.shape, -1, dtype=int)
@@ -41,7 +65,9 @@ def _contact_currents(mask, electrode, n_sites, pitch_m):
     row = []
     col = []
     coeff = []
-    rhs = np.zeros((len(flat), n_sites))
+    n_volt = n_sites if holes is None else 3*n_sites
+    rhs = np.zeros((len(flat), n_volt))
+    boundary = []
     degree = np.zeros(len(flat))
     # The grid is padded with insulating cells on all sides.
     for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
@@ -53,42 +79,70 @@ def _contact_currents(mask, electrode, n_sites, pitch_m):
         col.append(node_id.flat[neighbor[interior]])
         coeff.append(-np.ones(len(active_rows)))
         contacts = electrode.flat[neighbor] >= 0
-        rhs[np.flatnonzero(contacts), electrode.flat[neighbor[contacts]]] += 1
+        rows = np.flatnonzero(contacts)
+        ids = electrode.flat[neighbor[contacts]]
+        rhs[rows, ids] += 1
+        if holes is not None:
+            nodes = flat[rows]
+            cols = n_sites + 2*ids[:, None] + np.arange(2)
+            weights = _rim_values(nodes, dx, dy, coords, holes[ids])
+            rhs[rows[:, None], cols] += weights
+            # Bond index is its left or lower node. Current is positive
+            # rightward or upward, hence the minus sign for a positive step.
+            boundary.append((dx != 0, np.minimum(nodes, neighbor[rows]),
+                             cols, -(dx+dy)*weights))
     row.append(np.arange(len(flat)))
     col.append(row[-1])
     coeff.append(degree)
     laplace = coo_matrix((np.concatenate(coeff), (np.concatenate(row), np.concatenate(col))),
                          shape=(len(flat), len(flat))).tocsc()
-    potential = np.zeros((*mask.shape, n_sites))
-    potential.reshape(-1, n_sites)[flat] = splu(laplace).solve(rhs)
+    potential = np.zeros((*mask.shape, n_volt))
+    potential.reshape(-1, n_volt)[flat] = splu(laplace).solve(rhs)
     contacts = electrode >= 0
-    potential[contacts] = np.eye(n_sites)[electrode[contacts]]
+    potential[contacts] = np.eye(n_sites, n_volt)[electrode[contacts]]
     # Unit square-sheet bond currents; the two trailing edge families are empty.
     dx = np.zeros_like(potential)
     dy = np.zeros_like(potential)
     dx[:, :-1] = (potential[:, :-1] - potential[:, 1:]) * (mask[:, :-1] & mask[:, 1:])[..., None]
     dy[:-1] = (potential[:-1] - potential[1:]) * (mask[:-1] & mask[1:])[..., None]
+    for horizontal, indices, cols, values in boundary:
+        bonds = (dx if horizontal else dy).reshape(-1, n_volt)
+        bonds[indices[:, None], cols] += values
     # G_ij from the Dirichlet energy at unit contact voltages. Use the contact
     # voltages that produce the specified transfers, leaving other contacts open.
-    g = dx.reshape(-1, n_sites).T @ dx.reshape(-1, n_sites)
-    g += dy.reshape(-1, n_sites).T @ dy.reshape(-1, n_sites)
+    g = dx.reshape(-1, n_volt).T @ dx.reshape(-1, n_volt)
+    g += dy.reshape(-1, n_volt).T @ dy.reshape(-1, n_volt)
     n = n_sites // 2
-    volts = np.zeros((n_sites, n_sites - 1))
+    volts = np.zeros((n_volt, n_sites - 1))
+    free = slice(0, n_sites-1)  # last mean voltage is the reference
     # Equal injections define the transport coordinate only. Independent
     # transfers below redistribute current in the coupled barrel solve.
-    drive = np.r_[np.ones(n), -np.ones(n)] / n
-    volts[:-1, 0] = np.linalg.solve(g[:-1, :-1], drive[:-1])
-    if n > 1:
-        transfers = []
-        for start in (0, n):
-            for j in range(start + 1, start + n):
-                transfer = np.zeros(n_sites)
-                transfer[j] = 1
-                transfer[start] = -1
-                transfers.append(transfer[:-1])
-        # Last contact is voltage reference; each prescribed column sums to zero.
-        volts[:-1, 1:] = np.linalg.solve(g[:-1, :-1], np.asarray(transfers).T)
-    return dx @ (volts / pitch_m), dy @ (volts / pitch_m)
+    drive = np.zeros((n_sites, n_sites-1))
+    drive[:, 0] = np.r_[np.ones(n), -np.ones(n)] / n
+    for end in (0, 1):
+        cols = slice(1+end*(n-1), 1+(end+1)*(n-1))
+        drive[end*n, cols] = -1.
+        drive[end*n+1:(end+1)*n, cols] = np.eye(n-1)
+    volts[free] = np.linalg.solve(g[free, free], drive[free])
+    moments = None
+    if holes is not None:
+        # Cancel the net current into every barrel before orthonormalizing
+        # the angular fields. These columns redistribute current around a
+        # rim while leaving all transport and contact-transfer DOFs intact.
+        neutral = np.eye(n_volt)[:, n_sites:]
+        neutral[free] = -np.linalg.solve(g[free, free], g[free, n_sites:])
+        energy = neutral.T @ g @ neutral
+        values, basis = np.linalg.eigh((energy+energy.T)/2)
+        keep = values > np.finfo(float).eps * n_volt * np.linalg.norm(g, np.inf)
+        angular = neutral @ (basis[:, keep] / np.sqrt(values[keep]))
+        volts = np.column_stack((volts, angular))
+        flux = g @ volts
+        # Use prescribed net currents exactly, including structural zeros.
+        flux[:n_sites] = 0.
+        flux[:n_sites, :n_sites-1] = drive
+        moments = np.concatenate((flux[:n_sites, None, :],
+                                  flux[n_sites:].reshape(n_sites, 2, -1)), axis=1)
+    return dx @ (volts / pitch_m), dy @ (volts / pitch_m), moments
 
 
 def _loop_streams(d, sx, sy, cells, pitch_mm, enriched, coupled=False):
@@ -141,26 +195,34 @@ def _loop_streams(d, sx, sy, cells, pitch_mm, enriched, coupled=False):
     return streams
 
 
-def _rim_streams(mask, electrode, count, cells, pitch_mm, radius):
-    """Two collective closed circulation modes enclosing the holes of each pad.
+def _rim_streams(mask, electrode, count, cells, pitch_mm, radius, individual=False):
+    """Closed circulation around each resolved hole or a complete pad.
 
     Interior curls alone have zero stream function inside every bore, which
     removes this independent class of loop. A constant stream over the
     plaquettes incident on a rim cancels all currents inside that electrode.
     """
     full = mask[:-1, :-1] & mask[1:, :-1] & mask[:-1, 1:] & mask[1:, 1:]
+    rims = []
+    if not individual:
+        rims = [np.zeros_like(cells), np.zeros_like(cells)]
+    for hole in range(2*count):
+        contact = electrode == hole
+        incident = (contact[:-1, :-1] | contact[1:, :-1]
+                    | contact[:-1, 1:] | contact[1:, 1:])
+        if individual:
+            # Overlapping plaquettes imply a shared stream value. A loop
+            # around only one of the holes would conduct through the other.
+            for j in reversed(range(len(rims))):
+                if np.any(incident & rims[j]):
+                    incident |= rims.pop(j)
+            rims.append(incident)
+        elif not np.any(incident & ~full):
+            rims[hole//count] |= incident
     streams = []
-    for start in (0, count):
-        rim = np.zeros_like(cells)
-        for hole in range(start, start + count):
-            contact = electrode == hole
-            incident = (contact[:-1, :-1] | contact[1:, :-1]
-                        | contact[:-1, 1:] | contact[1:, 1:])
-            # A rim merged with an outside wall has no independently
-            # resolvable closed path on this grid.
-            if not np.any(incident & ~full):
-                rim |= incident
-        if not rim.any():
+    for rim in rims:
+        # A rim merged with an outside wall has no resolvable closed path.
+        if not rim.any() or np.any(rim & ~full):
             continue
         others = ~(cells | rim)
         to_rim = distance_transform_edt(~rim) * pitch_mm
@@ -171,7 +233,7 @@ def _rim_streams(mask, electrode, count, cells, pitch_mm, radius):
 
 
 @lru_cache(maxsize=2)
-def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False):
+def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False, plated=False):
     d = pm.Derived(*geometry)
     n = int(np.ceil(_outer_radius(d) / pitch_mm)) + 2
     if 2 * n + 1 > 337:
@@ -194,7 +256,9 @@ def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False):
             raise ValueError("Distinct terminal barrel rims are unresolved on the XY mesh.")
         electrode[disk] = i
     pitch_m = pitch_mm / 1000
-    tx, ty = _contact_currents(mask, electrode, len(holes), pitch_m)
+    finite = coupled and plated and d.via_drill_mm is not None
+    tx, ty, moments = _contact_currents(mask, electrode, len(holes), pitch_m, coords,
+                                       np.asarray(holes) if finite else None)
     active = mask & (electrode < 0)
     cells = active[:-1, :-1] & active[1:, :-1] & active[:-1, 1:] & active[1:, 1:]
     x = x[:-1, :-1] + pitch_mm / 2
@@ -204,7 +268,8 @@ def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False):
     sy = -np.sin(a) * x + np.cos(a) * y
     streams = _loop_streams(d, sx, sy, cells, pitch_mm, enriched, coupled)
     if d.via_drill_mm is not None:
-        streams.extend(_rim_streams(mask, electrode, len(holes) // 2, cells, pitch_mm, d.r_cap))
+        streams.extend(_rim_streams(mask, electrode, len(holes) // 2, cells, pitch_mm,
+                                    d.r_cap, individual=finite))
     k_transport = tx.shape[-1]
     jx = np.zeros((*mask.shape, k_transport + len(streams)), dtype=np.float32)
     jy = np.zeros_like(jx)
@@ -216,6 +281,10 @@ def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False):
         if norm < 1e-9:
             continue
         flow = stream / (norm * pitch_m)
+        if finite:
+            # Store both contributions to an interior bond at the same
+            # precision so a constant stream over a bore cancels exactly.
+            flow = flow.astype(jx.dtype)
         # Counterclockwise loop: +x on bottom, +y on right, -x on top,
         # -y on left. Adjacent plaquettes cancel on their shared edge.
         jx[:-1, :-1, retained] += flow
@@ -225,21 +294,65 @@ def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False):
         retained += 1
     for array in (coords, jx, jy):
         array.flags.writeable = False
-    return coords, jx[..., :retained], jy[..., :retained]
+    if moments is not None:
+        moments = np.pad(moments, ((0, 0), (0, 0), (0, retained-k_transport)))
+        moments.flags.writeable = False
+    return coords, jx[..., :retained], jy[..., :retained], moments
 
 
-def sheet_basis(d, foil, pitch_mm, *, chirality=1, enriched=None, coupled=False):
-    """Return coords_mm and Jx/Jy[ny,nx,mode] in A/m per unit coefficient.
-
-    Jx is located half a pitch right of its indexed grid node, Jy half a pitch
-    above. Mode 0 carries one ampere through the winding. Other modes transfer
-    current between barrels at a common pad or circulate strictly within copper.
-    The fine mesh adds radial, angular and terminal-root modes. An explicit
-    enriched flag permits a fixed-grid test of the modal approximation.
-    """
+def _lookup(d, rot_deg, pitch_mm, chirality, enriched, coupled, plated):
     if not np.isfinite(pitch_mm) or pitch_mm <= 0 or chirality not in (-1, 1):
         raise ValueError("XY pitch must be positive and chirality must be +1 or -1.")
     geom = tuple(getattr(d, f.name) for f in fields(d))
     if enriched is None:
         enriched = pitch_mm < sheet_pitch_mm(d, "standard") * (1 - 1e-8)
-    return _basis(geom, float(foil.rot_deg) % 360, float(pitch_mm), chirality, enriched, coupled)
+    return _basis(geom, float(rot_deg) % 360, float(pitch_mm), chirality, enriched,
+                  coupled, plated)
+
+
+def sheet_basis(d, foil, pitch_mm, *, chirality=1, enriched=None, coupled=False, plated=False):
+    """Return coords_mm and Jx/Jy[ny,nx,mode] in A/m per unit coefficient.
+
+    Jx is located half a pitch right of its indexed grid node, Jy half a pitch
+    above. Mode 0 carries one ampere through the winding. Other modes transfer
+    current between barrels at a common pad or circulate strictly within copper.
+    With coupled and plated both enabled, additional modes allow angular
+    variation of the injection on each drilled barrel.
+    The fine mesh adds radial, angular and terminal-root modes. An explicit
+    enriched flag permits a fixed-grid test of the modal approximation.
+    """
+    return _lookup(d, foil.rot_deg, pitch_mm, chirality, enriched, coupled, plated)[:3]
+
+
+def rim_injections(d, rot_deg, pitch_mm, chirality=1, *, enriched=None):
+    """Outward currents from each plated barrel into the sheet, A per mode.
+
+    Shape [hole, moment, mode] in the coupled plated basis. All IN holes
+    precede the OUT holes. The three moments sum crossing-bond currents
+    weighted by 1, sqrt(2) cos(theta) and sqrt(2) sin(theta) respectively,
+    with theta measured from global +x about the barrel axis.
+    """
+    if d.via_drill_mm is None:
+        raise ValueError("Rim injection moments require drilled vias.")
+    return _lookup(d, rot_deg, pitch_mm, chirality, enriched, True, True)[3]
+
+
+def contact_fractions(d, rot_deg, coords, pitch_mm, chirality):
+    """Fraction of each staggered bond outside the drilled cylinder.
+
+    The sheet current is a conserved bond flux. Its contribution to a line
+    integral ends exactly at the outer plating radius. The wall takes over
+    there. Weight magnetic moments by length, and Joule amplitudes by its
+    square root. Only the two end groups of a sheet can meet the plating.
+    """
+    x, y = np.meshgrid(coords, coords)
+    wx, wy = np.ones_like(x), np.ones_like(y)
+    for side in (-chirality, chirality):
+        angle = rot_deg + 90 + side*pm.via_pitch_deg(d)
+        for cx, cy, radius in pm._site_barrels(d, angle):
+            for a, b, w in ((x-cx, y-cy, wx), (y-cy, x-cx, wy)):
+                local = (abs(b) < radius) & (a < radius) & (a+pitch_mm > -radius)
+                reach = np.sqrt(radius**2-b[local]**2)
+                length = np.minimum(a[local]+pitch_mm, reach) - np.maximum(a[local], -reach)
+                w[local] -= np.clip(length/pitch_mm, 0., 1.)
+    return wx, wy

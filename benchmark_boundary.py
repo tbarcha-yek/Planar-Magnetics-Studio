@@ -99,7 +99,7 @@ def _jumper(design, pcb, winding_mw, solver):
     """Add the exported closure's pin and arc transport R to each board."""
     _, _, meta = pm.assemble_stack3d(design.geometry, design.plan, design.stack)
     args = (design.geometry, design.plan, meta, F_HZ, 100.)
-    parts = closure_resistances(*args, resolve_edges=(solver == "coupled"))
+    parts = closure_resistances(*args, resolve_edges=(solver in ("coupled", "plated")))
     previous = closure_resistances(*args)
     series = np.array([parts[name]["R_ohm"] for name in NAMES])
     old_series = np.array([previous[name]["R_ohm"] for name in NAMES])
@@ -162,5 +162,5 @@ def compare(mesh="standard", solver="coupled"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mesh", choices=("standard", "fine"), default="standard")
-    parser.add_argument("--solver", choices=("coupled", "horseshoe"), default="coupled")
+    parser.add_argument("--solver", choices=("coupled", "plated", "horseshoe"), default="coupled")
     compare(**vars(parser.parse_args()))

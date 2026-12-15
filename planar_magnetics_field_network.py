@@ -95,6 +95,8 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     geometric barrel resistance is used for the internal links and terminals,
     fed at the board's top face. Both exclude external pins, jumpers
     and local 3D crowding. Horseshoe and coupled include axial partial inductance.
+    Plated resolves the mean and first harmonic of current around a drilled
+    wall, its connections through the foil thickness and mutual inductances.
     Rings use annulus DC resistance with ideal interconnects and no taps.
     include_top_feed attaches a second reduction under maxwell_top_board.
 
@@ -109,8 +111,10 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         raise ValueError("frequency must be finite and positive")
     if mating not in ("catalog", "ideal"):
         raise ValueError("mating must be 'catalog' or 'ideal'")
-    if solver not in ("2d", "layers", "horseshoe", "rings", "coupled"):
-        raise ValueError("Expected 2d, layers, horseshoe, rings or coupled winding-loss solver")
+    if solver not in ("2d", "layers", "horseshoe", "rings", "coupled", "plated"):
+        raise ValueError("Expected 2d, layers, horseshoe, rings, coupled or plated winding-loss solver")
+    if solver == "plated" and d.via_drill_mm is None:
+        raise ValueError("Coupled foil + plated vias requires drilled vias with a copper wall.")
     if terminal_feed not in ("ideal", "maxwell_top"):
         raise ValueError("terminal_feed must be 'ideal' or 'maxwell_top'")
     if include_top_feed and terminal_feed != "ideal":
@@ -120,7 +124,7 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     rho = pm._rho_cu(temp_C)
     if solver == "rings" and (terminal_feed != "ideal" or include_top_feed):
         raise ValueError("Closed rings use ideal links and have no terminal vias.")
-    if solver in ("horseshoe", "coupled", "rings"):
+    if solver in ("horseshoe", "coupled", "plated", "rings"):
         if R_turn_dc is not None:
             raise ValueError("The selected solver derives DC resistance from its geometry. Omit R_turn_dc.")
     else:
@@ -137,7 +141,7 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     bounds = np.asarray(geometry.foil_z_mm)
     spacer_mm = bounds[:-1, 0] - bounds[1:, 1]
     core_mesh = None
-    if solver in ("coupled", "rings"):
+    if solver in ("coupled", "plated", "rings"):
         from planar_magnetics_core_flux import supports_core_flux
         if supports_core_flux(geometry):
             core_mesh = mesh
@@ -151,12 +155,12 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         desc = "Closed annular foils · ideal connections"
         model_parts = {"kind": desc, "gap_fringing": "axisymmetric",
                        "net_mmf": "axisymmetric core field", "mating": "physical faces"}
-    elif solver in ("horseshoe", "coupled"):
+    elif solver in ("horseshoe", "coupled", "plated"):
         def sheet_solution(top):
-            if solver == "coupled":
+            if solver in ("coupled", "plated"):
                 from planar_magnetics_coupled import solve_coupled
                 return solve_coupled(d, foils, meta, geometry, f_hz, rho*1e-3, mesh,
-                                     top=top, core_mesh=core_mesh)
+                                     top=top, core_mesh=core_mesh, plated=solver == "plated")
             from planar_magnetics_sheet_field import solve_horseshoe_foils
             return solve_horseshoe_foils(d, foils, meta, geometry, f_hz, rho*1e-3,
                                           mesh=mesh, top=top, rz=rz)
@@ -198,14 +202,19 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     if core_mesh:
         model_parts.update(net_mmf="3D core and air potential · azimuthally averaged window",
                            gap_fringing="ungapped")
-    if solver in ("coupled", "rings"):
+    if solver in ("coupled", "plated", "rings"):
         model_parts["core_3d"] = bool(core_mesh)
         if geometry.mu_r == 1.:
             model_parts.update(net_mmf="axisymmetric air field", gap_fringing="air core")
-    if solver == "coupled":
+    if solver in ("coupled", "plated"):
         desc = "Coupled foil · " + model_parts["net_mmf"]
         model_parts["kind"] = "Coupled foil"
-    if solver not in ("horseshoe", "coupled", "rings"):
+    if solver == "plated":
+        desc = "Coupled foil + plated vias · " + model_parts["net_mmf"]
+        model_parts.update(kind="Coupled foil + plated vias",
+                           barrels="axial and circumferential thin-wall currents with proximity",
+                           contacts="depth-dependent transfer through finite plated rims")
+    if solver not in ("horseshoe", "coupled", "plated", "rings"):
         turn_dc = np.full(len(foils), R_turn_dc)
     common = {
         "solver": solver,
@@ -221,7 +230,7 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         "model": desc, "note": "Positive winding current enters IN. Each diagonal is the other-ports-open condition.",
     }
 
-    if solver in ("horseshoe", "coupled"):
+    if solver in ("horseshoe", "coupled", "plated"):
         common["foil_dc_ohm"] = turn_dc.tolist()
 
     def reduce(feed):
@@ -230,7 +239,7 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         if solver == "rings":
             rate = 0.
         selected = field
-        if solver in ("horseshoe", "coupled") and feed != terminal_feed:
+        if solver in ("horseshoe", "coupled", "plated") and feed != terminal_feed:
             selected = sheet_solution(True)
         reduced = _reduce_foil_network(selected, foils, plan, turn_dc, f_hz, equal_split,
                                        loops, link_lengths, terminal_lengths, rate, feed)
@@ -312,6 +321,9 @@ def _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split, loops,
         "Fr_alone": dict(zip(names, (np.diag(total_r) / dc).tolist())),
     }
     if hasattr(field, "sheet_zones"):
+        report["branch"]["sheet_zones_ohm"] = field.sheet_zones
+        if field.barrel_gaps is not None:
+            report["branch"]["between_levels_ohm"] = field.barrel_gaps
         # Transform each regional Joule functional with the same AC branch
         # currents as the terminal model. The mirror samples overlap the slices.
         zones = {name: currents.conj().T @ grams @ currents for name, grams in field.sheet_zones.items()}

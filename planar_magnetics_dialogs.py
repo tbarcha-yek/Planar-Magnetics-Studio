@@ -481,7 +481,7 @@ def _report_data(kind, result):
                  ("Model", model["kind"]),
                  ("Model, net MMF", model["net_mmf"]),
                  ("Model, gap fringing", model["gap_fringing"])]
-        sheet_solver = solver in ("horseshoe", "coupled")
+        sheet_solver = solver in ("horseshoe", "coupled", "plated")
         if solver == "2d" or sheet_solver:
             mesh_label = "Sheet grid (x × y nodes)" if sheet_solver else "Field mesh (radial × axial cells)"
             facts.extend([(mesh_label, " × ".join(map(str, matrix["mesh_shape"]))),
@@ -495,7 +495,7 @@ def _report_data(kind, result):
                               ("Vertical current paths", model["barrels"]),
                               ("Foil region coordinates", "Local +y points toward the winding terminals"),
                               ("Opposite / facing / tips", "y < 0 / 0 to outer ring radius / beyond that radius")])
-                if solver == "coupled":
+                if solver in ("coupled", "plated"):
                     facts.extend([("Magnetic return", _coupled_core_description(model)),
                                   ("Foil currents", "In-plane and thickness modes solved together"),
                                   ("Spacer energy", "Axisymmetric reference field")])
@@ -1483,8 +1483,10 @@ class AnalysisWindow(tk.Toplevel):
                     said.append("Axisymmetric field solution at %g kHz." % (result["f_hz"] / 1e3))
                 elif result["matrix"].get("solver") == "horseshoe":
                     said.append("Horseshoe sheet estimate. Open Foil regions for the loss distribution.")
-                elif result["matrix"].get("solver") == "coupled":
+                elif result["matrix"].get("solver") in ("coupled", "plated"):
                     model = result["matrix"]["model_parts"]
+                    if result["matrix"]["solver"] == "plated":
+                        said.append("Thin-wall via estimate. Top-fed PCB includes the terminal vias.")
                     said.append(_coupled_core_description(model) + ". See Results for R and L.")
                     if not model["core_3d"]:
                         self.status_label.configure(foreground=TONES["warn"])

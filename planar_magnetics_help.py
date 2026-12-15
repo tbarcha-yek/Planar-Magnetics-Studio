@@ -102,6 +102,7 @@ TOPICS = {
         "Choosing an AC resistance model",
         "Use the same frequency, temperature and terminal conditions when comparing results.",
         (("2D field and Coupled foil", "2D field solves a radial and axial section including gap fringing. Coupled foil, the default, solves current redistribution across the shape and thickness together with the contacts. It uses a 3D return field for matching ungapped halves without a bondline and reports the fallback otherwise."),
+         ("Coupled foil + plated vias", "Use this slower estimate for drilled vias. It lets current enter through the foil thickness and crowd on one side of a thin barrel wall. It solves current along and around the wall, including the influence of nearby vias. Device terminals bypass the feed vias. Choose Top-fed PCB in Maxwell comparison to include them."),
          ("Faster and earlier models", "1D foil network solves parallel sharing and thickness diffusion with a cylindrical field. 1D layers uses equal sharing. Both omit local gap fringing. Horseshoe sheet separates the in-plane calculation from the annular field."),
          ("What to read", "Choose a sweep for a frequency trend. Coupled foil solves one frequency at a time. Fine mesh increases runtime. Open Maxwell comparison to compare terminals and winding losses.")),
         "drive"),

@@ -8,7 +8,9 @@ Select **? Help** in a design stage, analysis or export, or press **F1** in a fi
 
 **Coupled foil** is the default in **Design review → AC resistance**. It solves AC resistance and inductance together at one frequency. Select **Standard** or **Fine** under **Field mesh** and choose **Recompute** after changing inputs. The operating-point calculation, circuit exports and toolkit API retain their existing defaults.
 
-For PM_FWX_01 at 500 kHz and 100 °C, both mesh settings put the reconstructed PCB resistance entries and the boundary-lead R and L entries within 5% of the saved Maxwell values. The largest fine-mesh boundary error is 4.04%. The jumper secondary resistance falls 5.22% low on the fine mesh. Balanced PCB heat, short-circuit inductance and individual winding heat need separate checks. See the [matrix, loss and mesh comparisons](WINDING_FIELD_BENCHMARK.md).
+**Coupled foil + plated vias** is an experimental option for drilled vias in AC resistance and Harmonics & RLC. It resolves the transfer through foil thickness and current spreading around the via walls. See the [model, setup and Maxwell comparisons](PLATED_VIAS.md). The open-secondary and individual single-drive winding results still need work.
+
+For the default Coupled foil model on PM_FWX_01 at 500 kHz and 100 °C, both mesh settings put the reconstructed PCB resistance entries and the boundary-lead R and L entries within 5% of the saved Maxwell values. The largest fine-mesh boundary error is 4.04%. The jumper secondary resistance falls 5.22% low on the fine mesh. Balanced PCB heat, short-circuit inductance and individual winding heat need separate checks. See the [matrix, loss and mesh comparisons](WINDING_FIELD_BENCHMARK.md).
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 

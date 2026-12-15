@@ -5775,7 +5775,8 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
     complex currents, including dissipated power in an open winding.
 
     solver='coupled' solves planar currents and their through-thickness
-    profiles together. solver='rings' provides closed annuli with ideal
+    profiles together. solver='plated' adds finite rim transfer and cylindrical
+    wall currents for drilled vias. solver='rings' provides closed annuli with ideal
     connections for field benchmarks. Both use a static 3D return field for
     matching ungapped core halves and axisymmetric ferrite otherwise.
     solver='horseshoe' adds finite in-plane sheets and individual contact rims.
@@ -5799,7 +5800,7 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
         raise ValueError("terminal_feed must be 'ideal' or 'maxwell_top'")
     if include_top_feed and terminal_feed != "ideal":
         raise ValueError("include_top_feed requires ideal terminals on the base matrix")
-    if solver in ("2d", "layers", "horseshoe", "coupled", "rings"):
+    if solver in ("2d", "layers", "horseshoe", "coupled", "plated", "rings"):
         if legacy_options:
             raise ValueError("MMF shares and porosity overrides require solver='1d'")
         from planar_magnetics_field_network import solve_winding_matrix
@@ -5810,7 +5811,7 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
             grid_mm=grid_mm, mesh=mesh, mating=mating, solver=solver,
             terminal_feed=terminal_feed, include_top_feed=include_top_feed)
     if solver != "1d":
-        raise ValueError("solver must be '1d', 'layers', '2d', 'rings', 'coupled' or 'horseshoe'")
+        raise ValueError("solver must be '1d', 'layers', '2d', 'rings', 'coupled', 'plated' or 'horseshoe'")
     if terminal_feed != "ideal" or include_top_feed:
         raise ValueError("Top-fed terminals require the 2D field or coupled foil solver")
     return _ac_resistance_matrix_1d(
@@ -6155,7 +6156,7 @@ def acr_field_result(d, plan, stack, f_hz, temp_C=20.0, core=None, gap_mm=None,
             mat=mat, pcb_bottom_clearance_mm=pcb_bottom_clearance_mm, grid_mm=grid_mm,
             solver=solver or "2d", mesh=mesh)
     names = matrix["names"]
-    if (matrix.get("solver") not in ("2d", "layers", "horseshoe", "coupled", "rings") or solver not in (None, matrix["solver"])
+    if (matrix.get("solver") not in ("2d", "layers", "horseshoe", "coupled", "plated", "rings") or solver not in (None, matrix["solver"])
             or matrix["f_hz"] != f_hz or matrix["temp_C"] != temp_C
             or tuple(names) != tuple(w.name for w in plan.windings)):
         raise ValueError("A field report requires the matching winding matrix, frequency and temperature")
@@ -6210,14 +6211,14 @@ def render_acr_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
     depend on the drive), "sweep" (the curves drawn) and "report"
     (ac_resistance_report()).
     """
-    if solver in ("2d", "layers", "horseshoe", "coupled", "rings"):
+    if solver in ("2d", "layers", "horseshoe", "coupled", "plated", "rings"):
         from planar_magnetics_visuals import figure_acr
         res = acr_field_result(d, plan, stack, f_hz, temp_C, core, gap_mm, t_adh_um,
                                mat, pcb_bottom_clearance_mm, winding_currents, solver=solver)
         figure_acr(fig, res, None, plan, stack, winding_colors(plan), view="losses")
         return res
     if solver != "1d":
-        raise ValueError("solver must be '1d', 'layers', '2d', 'rings', 'coupled' or 'horseshoe'")
+        raise ValueError("solver must be '1d', 'layers', '2d', 'rings', 'coupled', 'plated' or 'horseshoe'")
     R_turn_dc = turn_dcr_fdm(d, stack.cu_weight, temp_C)
     where = dict(gap_mm=gap_mm, t_adh_um=t_adh_um, mat=mat,
                  pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)

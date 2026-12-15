@@ -2,6 +2,8 @@
 import math
 import numpy as np
 
+from planar_magnetics_frequency import MODELS
+
 
 def _angle(z):
     return math.degrees(np.angle(z)) if abs(z) else None
@@ -69,6 +71,9 @@ def notes_for(data):
     v, sweep, caps = data["inputs"], data["sweep"], data["caps"]
     lines = [f'{data["model"]} · {data["temperature"]:g} °C · device terminals',
              "Winding order    " + "    ".join(f"{n} {t}T" for n, t in data["turns"].items())]
+    if MODELS[v["model"]] == "plated":
+        lines.append("Link vias use a thin-wall model with current along and around each barrel. "
+                     "Device terminals bypass the terminal feed vias.")
     if sweep is None:
         loss, source = data["loss"], data["source"]
         bare = loss["P_dc_W"] + sum(r["P_field_W"] for r in loss["rows"])

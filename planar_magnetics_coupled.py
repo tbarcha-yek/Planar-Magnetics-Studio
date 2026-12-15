@@ -14,7 +14,7 @@ from planar_magnetics_field import (_field_matrix, _spacer_inductances, _MU0,
                                     _factor_context)
 from planar_magnetics_sheet_field import (_polar_grid, _spectrum, _bond_grams,
     _condense, _ZONES, HorseshoeSolution)
-from planar_magnetics_sheet_mesh import sheet_basis, sheet_pitch_mm
+from planar_magnetics_sheet_mesh import sheet_basis, sheet_pitch_mm, contact_fractions
 from planar_magnetics_barrels import barrel_network
 from planar_magnetics_return import window_edges, return_source
 from planar_magnetics_toolkit import CoilPlacement, Derived, via_cluster_offsets
@@ -87,8 +87,9 @@ def _angular_inductance(profiles, slices, grid, bounds, order,g,closed):
             # Reflect only divergence-free loops. An open pad-to-pad sheet
             # current has no physical image without its vertical return path.
             images = _plane_images(k[start], bounds[j], bounds[i], order, g)
-            block[:,closed:,:,closed:] += np.tensordot(
-                images,cache[key][:,closed:,closed:],axes=(0,0)).transpose(1,2,0,3)
+            ca, cb = (closed[i], closed[j]) if isinstance(closed, list) else (closed, closed)
+            block[:,ca:,:,cb:] += np.tensordot(
+                images,cache[key][:,ca:,cb:],axes=(0,0)).transpose(1,2,0,3)
             block = block.reshape(order*a[0].shape[1],-1)
             matrix[slices[i],slices[j]] = block
             matrix[slices[j],slices[i]] = block.T
@@ -207,7 +208,7 @@ def _meridian(g, mesh, core_mesh, grid, radial, slices, order):
     return .5*(gram+gram.T), spacers
 
 
-def _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order):
+def _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order, panels=(), cross=None):
     """Non-axisymmetric vector potential of a unit magnetizing excitation.
 
     In the axial gauge A_z=0, B_z at the midplane fixes A_phi there.
@@ -217,6 +218,7 @@ def _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order):
     from scipy.integrate import cumulative_trapezoid, trapezoid
     from scipy.interpolate import RegularGridInterpolator
     from planar_magnetics_air_return import _air_grid
+    plated = bool(panels)
     air = _air_grid(g, mesh)
     joint, ceiling = g.leg_z_mm[1]
     z = air.grid[0][air.grid[0] <= ceiling-joint+1e-10]
@@ -240,14 +242,27 @@ def _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order):
     ry,ty = polar(x,y+shift)
     ax = -y/rx*at_mid((rx,tx))
     ay = x/ry*at_mid((ry,ty))
+    if plated:
+        from planar_magnetics_plating import ring_return
+        radius = (d.via_drill_mm-d.via_plating_um*.001)/2
+        wall_h = ring_return(panels, radius, pitch, chirality, joint, at_mid, primitive,
+                             polar, order)
     result = []
+    column = 0
     nodes, w = np.polynomial.legendre.leggauss(order)
     basis = {}
     for (rot,_),(lo,hi) in zip(layers,g.foil_z_mm):
         if rot not in basis:
             foil = CoilPlacement(0, "sheet", 1, rot, 0.)
-            basis[rot] = sheet_basis(d, foil, pitch*1000, chirality=chirality, coupled=True)
+            basis[rot] = sheet_basis(d, foil, pitch*1000, chirality=chirality, coupled=True, plated=plated)
+            if plated:
+                wx, wy = contact_fractions(d, rot, coords, pitch*1000, chirality)
+                _, jx, jy = basis[rot]
+                basis[rot] = coords, jx*wx[..., None], jy*wy[..., None]
         _, jx, jy = basis[rot]
+        if plated:
+            cross[:, column] += wall_h
+            column += order*jx.shape[-1]
         values = []
         for sample in (lo+hi)/2+nodes*(hi-lo)/2:
             potential = primitive((abs(sample-joint),rc,tc))
@@ -258,7 +273,7 @@ def _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order):
     return -chirality*_MU0*pitch**2*np.concatenate(result)
 
 @lru_cache(maxsize=1)
-def _operators(dimensions, layers, g, mesh, chirality, core_mesh):
+def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=()):
     d = Derived(**dict(dimensions))
     # Start with the enriched sheet mesh to resolve rim and edge currents.
     # Refine XY, depth and the magnetic window together on the fine setting.
@@ -267,18 +282,29 @@ def _operators(dimensions, layers, g, mesh, chirality, core_mesh):
     grid = _grid(g, mesh, order, core_mesh)
     re = grid[0]
     radial_edges = re[(re*1000>=g.foil_inner_mm-1e-9)&(re*1000<=g.foil_outer_mm+1e-9)]
-    shapes = {}
+    plated = bool(panels)
+    shapes, traces = {}, {}
     profiles, grams, radial, slices = [], [], [], []
     offset = 0
     for rot,axis in layers:
         key = (rot,axis)
         if key not in shapes:
             foil = CoilPlacement(0,"sheet",1,rot,0.)
-            coords,jx,jy = sheet_basis(d,foil,pitch*1000,chirality=chirality,coupled=True)
+            coords,jx,jy = sheet_basis(d,foil,pitch*1000,chirality=chirality,coupled=True, plated=plated)
+            if plated:
+                from planar_magnetics_sheet_mesh import rim_injections
+                traces[key] = rim_injections(d, rot, pitch*1000, chirality)
             if not shapes:
                 polar = _polar_grid(coords,pitch)
+            if plated:
+                wx, wy = contact_fractions(d, rot, coords, pitch*1000, chirality)
+                heat = _bond_grams(coords, jx*np.sqrt(wx)[..., None], jy*np.sqrt(wy)[..., None],
+                                  pitch, axis, g.foil_outer_mm)
+                jx, jy = jx*wx[..., None], jy*wy[..., None]
+            else:
+                heat = _bond_grams(coords, jx, jy, pitch, axis, g.foil_outer_mm)
             shapes[key] = (_spectrum(coords,jx,jy,pitch,polar),
-                _bond_grams(coords,jx,jy,pitch,axis,g.foil_outer_mm),
+                heat,
                 _radial(coords,jx,jy,radial_edges,pitch,chirality))
         spectrum, forms, profile = shapes[key]
         profiles.append((key,spectrum))
@@ -288,25 +314,28 @@ def _operators(dimensions, layers, g, mesh, chirality, core_mesh):
         slices.append(slice(offset,end))
         offset = end
     bounds = [tuple(a) for a in np.asarray(g.foil_z_mm)*.001]
-    angular = _angular_inductance(profiles,slices,polar,bounds,order,g,2*len(via_cluster_offsets(d))-1)
+    closed = 2*len(via_cluster_offsets(d))-1
+    plating = None
+    if plated:
+        from planar_magnetics_plating import magnetic_operators
+        radius = (d.via_drill_mm - d.via_plating_um*.001)/2
+        moments = tuple(traces[key] for key in layers)
+        closed = [np.count_nonzero(m.any(axis=(0, 1))) for m in moments]
+        fields = magnetic_operators(panels, radius, profiles, slices, polar, bounds, order)
+        plating = panels, moments, fields
+    angular = _angular_inductance(profiles,slices,polar,bounds,order,g,closed)
     meridian,spacers = _meridian(g,mesh,core_mesh,grid,radial,slices,order)
     del profiles, shapes
     if core_mesh:
-        h = _return_harmonics(g,mesh,coords,pitch,layers,d,chirality,order)
+        h = _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order,
+                              panels, fields[2] if plated else None)
         ports = [s.start for s in slices]
         angular[ports,:] += h
         angular[:,ports] += h[:,None]
-    return meridian+angular,spacers,grams,slices,len(coords),order
+    return meridian+angular,spacers,grams,slices,len(coords),order,plating
 
 
-def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh):
-    layers = tuple((foil.rot_deg,meta["axes_deg"][foil.winding]) for foil in foils)
-    inductance,spacers,grams,slices,nxy,order = _operators(tuple(vars(d).items()),layers,
-                                      geometry,mesh,1 if meta["chirality"]=="CW" else -1,core_mesh)
-    thickness = np.diff(geometry.foil_z_mm,axis=1).ravel()*.001
-    rates = rho/thickness
-    planar = linalg.block_diag(*(np.kron(np.eye(order),rate*forms[:3].sum(axis=0))
-                               for rate,forms in zip(rates,grams)))
+def _axial_network(d, foils, meta, slices, top, planar, inductance, rho):
     transform,paths,lengths,owners,axial_l = barrel_network(d,foils,meta,slices,top)
     # This basis change is a permutation except for a few eliminated rim
     # currents. Keep every coefficient, but skip the zeros when transforming
@@ -318,18 +347,46 @@ def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh):
         area = np.pi*wall*(d.via_drill_mm-wall)
     via = lengths*rho*1000/area
     r = transform.T@planar@transform + paths.T@(via[:,None]*paths)
-    z = r + 2j*np.pi*f_hz*(transform.T@inductance@transform+axial_l)
+    l = transform.T@inductance@transform+axial_l
+
+    def dissipation(ac):
+        axial = paths@ac
+        barrels = {}
+        for owner in set(owners):
+            selected = np.array([o==owner for o in owners])
+            current = axial[selected]
+            barrels[owner] = current.conj().T@(via[selected,None]*current)
+        return barrels, None
+
+    return transform, r, l, dissipation
+
+
+def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh, plated=False):
+    layers = tuple((foil.rot_deg,meta["axes_deg"][foil.winding]) for foil in foils)
+    thickness = np.diff(geometry.foil_z_mm,axis=1).ravel()*.001
+    panels = ()
+    if plated:
+        from planar_magnetics_plating import assemble, wall_panels
+        panels = wall_panels(d, foils, meta, thickness[0]*1000, mesh)
+    inductance,spacers,grams,slices,nxy,order,plating = _operators(
+        tuple(vars(d).items()), layers, geometry, mesh,
+        1 if meta["chirality"]=="CW" else -1, core_mesh, panels)
+    rates = rho/thickness
+    planar = linalg.block_diag(*(np.kron(np.eye(order),rate*forms[:3].sum(axis=0))
+                               for rate,forms in zip(rates,grams)))
+    if plated:
+        transform, r, l, dissipation = assemble(
+            d, foils, meta, slices, top, order, plating, planar, inductance, rho)
+    else:
+        transform, r, l, dissipation = _axial_network(
+            d, foils, meta, slices, top, planar, inductance, rho)
+    z = r + 2j*np.pi*f_hz*l
     n = len(foils)
     ports,loops = np.arange(n),np.arange(n,len(r))
     ac = _condense(z,ports,loops)
     dc_network = r[:n]@_condense(r,ports,loops).real
     response = transform@ac
-    axial = paths@ac
-    barrels = {}
-    for owner in set(owners):
-        selected = np.array([o==owner for o in owners])
-        current = axial[selected]
-        barrels[owner] = current.conj().T@(via[selected,None]*current)
+    barrels, gaps = dissipation(ac)
     zones = {key:np.empty((n,n,n),complex) for key in _ZONES}
     dc = np.zeros(n)
     for i,(s,forms,rate) in enumerate(zip(slices,grams,rates)):
@@ -347,10 +404,10 @@ def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh):
                        atol=1.e-10, rtol=1.e-7):
         raise ArithmeticError("Coupled foil and barrel losses do not close at the ports.")
     return HorseshoeSolution(impedance, total, dc, (nxy, nxy), spacers(response),
-                             zones, dc_network, barrels)
+                             zones, dc_network, barrels, gaps)
 
 
-def solve_coupled(d, foils, meta, geometry, f_hz, rho, mesh, *, top, core_mesh):
+def solve_coupled(d, foils, meta, geometry, f_hz, rho, mesh, *, top, core_mesh, plated=False):
     """Solve at the requested frequency, reusing the geometry operators."""
     with _factor_context():
-        return _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh)
+        return _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh, plated)

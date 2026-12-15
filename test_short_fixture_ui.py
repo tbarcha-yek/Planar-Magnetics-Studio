@@ -1,8 +1,10 @@
 """Exercise the short-circuit window's worker, chart, and copied engineering tables."""
 import importlib.util
 import unittest
+from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 from matplotlib.figure import Figure
@@ -13,6 +15,7 @@ import planar_magnetics_dialogs as dialogs
 import planar_magnetics_studio as studio
 import planar_magnetics_toolkit as pm
 import planar_magnetics_visuals as visuals
+from planar_magnetics_frequency import FrequencyStudy
 
 
 class ShortFixtureViewTests(unittest.TestCase):
@@ -71,6 +74,37 @@ class ShortFixtureViewTests(unittest.TestCase):
         visuals.figure_acr(fig, single, None, self.plan, self.stack, colors, view="short")
         headings = {art.get_text() for art in fig.axes[0].texts}
         self.assertTrue({"Foils", "Link vias", "Feed vias", "Closure", "Total"}.issubset(headings))
+
+    @patch.object(pm, "ac_resistance_matrix", side_effect=RuntimeError("stop"))
+    def test_plated_choice_routes_both_windows_and_requires_drilled_vias(self, matrix):
+        design = bench.load_design(bench.TRANSFORMER)
+        label = "Coupled foil + plated vias"
+
+        def controls(d):
+            fields, worker = studio.CoilApp.show_acr(self.app_for(d))
+            study = FrequencyStudy(d.geometry, d.plan, d.stack, d.core, d.material)
+            return fields[0], worker, study
+
+        selector, worker, study = controls(design)
+        self.assertEqual(selector[2], "Coupled foil")
+        self.assertIn(label, selector[3])
+        self.assertNotIn(label + " + sweep", selector[3])
+        self.assertIn(label, study.models)
+        # Inspect the worker requests before the expensive field calculation.
+        with self.assertRaisesRegex(RuntimeError, "stop"):
+            worker({"solver": label, "f": 500, "t": 100, "I P1": 1, "I S1": 0})(Event())
+        self.assertEqual(matrix.call_args.kwargs["solver"], "plated")
+        self.assertTrue(matrix.call_args.kwargs["include_top_feed"])
+        with self.assertRaisesRegex(RuntimeError, "stop"):
+            study.solve(dict(study.defaults(500, 100), model=label, shape="Sine", rlc=False))
+        self.assertEqual(matrix.call_count, 2)
+        self.assertEqual(matrix.call_args.kwargs["solver"], "plated")
+        self.assertFalse(matrix.call_args.kwargs.get("include_top_feed", False))
+
+        solid = replace(design, geometry=replace(design.geometry, via_drill_mm=None))
+        selector, _, study = controls(solid)
+        self.assertNotIn(label, selector[3])
+        self.assertNotIn(label, study.models)
 
     @unittest.skipUnless(importlib.util.find_spec("scipy"), "Coupled foil requires SciPy")
     def test_coupled_foil_model_reports_both_port_references_and_draws_all_views(self):

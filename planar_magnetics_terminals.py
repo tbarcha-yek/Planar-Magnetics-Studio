@@ -181,7 +181,7 @@ def build_terminals(matrix, d, plan, stack, core, *, gap_mm=0., t_adh_um=0.,
     try:
         _, _, meta = pm.assemble_stack3d(d, plan, stack)
         parts = closure_resistances(d, plan, meta, f_hz, temp_C,
-                                    resolve_edges=pcb.get("solver") == "coupled")
+                                    resolve_edges=pcb.get("solver") in ("coupled", "plated"))
         if set(parts) != set(names):
             raise ValueError("Jumper ports must match the winding plan.")
         results["jumper"] = _extend(

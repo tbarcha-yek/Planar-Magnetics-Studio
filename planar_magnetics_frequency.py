@@ -7,7 +7,8 @@ import numpy as np
 import planar_magnetics_toolkit as pm
 from planar_magnetics_waveforms import read_waveforms
 
-MODELS = {"Coupled foil": "coupled", "2D field": "2d", "1D foil network": "layers"}
+MODELS = {"Coupled foil": "coupled", "Coupled foil + plated vias": "plated",
+          "2D field": "2d", "1D foil network": "layers"}
 SHAPES = {"Forward pulses": "pulse", "Flyback": "flyback",
           "DC plus ripple": "ripple", "Sine": "sine", "Current file": "file"}
 LOSS = "Harmonic loss"
@@ -42,6 +43,8 @@ class FrequencyStudy:
                              pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
         self.turns = {w.name: w.turns for w in plan.windings}
         self.names = tuple(self.turns)
+        self.models = tuple(label for label, key in MODELS.items()
+                            if key != "plated" or d.via_drill_mm is not None)
         self.primary = next(w.name for w in plan.windings if w.role == "primary")
         self.default_shape = ("DC plus ripple" if plan.kind == "inductor" else
                               "Flyback" if gap_mm else "Forward pulses")

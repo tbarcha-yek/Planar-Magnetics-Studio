@@ -2817,10 +2817,12 @@ class CoilApp(tk.Tk):
         colors = winding_colors(plan)
         # The coupled thickness solve is offered at the selected frequency only.
         choices = {}
-        for key in ("coupled", "2d", "horseshoe", "layers"):
+        for key in ("coupled", "plated", "2d", "horseshoe", "layers"):
+            if key == "plated" and d.via_drill_mm is None:
+                continue
             label = visuals.AC_FIELD_MODELS[key]
             choices[label] = key
-            if key != "coupled":
+            if key not in ("coupled", "plated"):
                 choices[label + " + sweep"] = key
         models = (*choices, "1D layers")
         fields = [("solver", "Winding-loss model", models[0], models),
@@ -2923,7 +2925,7 @@ class CoilApp(tk.Tk):
                     meta, problem = fixture_geometry()
                     if meta is not None:
                         closures = closure_resistances(d, plan, meta, freq, temp,
-                                                       resolve_edges=solver == "coupled")
+                                                       resolve_edges=solver in ("coupled", "plated"))
                         top = matrix["maxwell_top_board"]
                         comparison = shorted_copper_comparison(top, *pair, closures)
                         res["fixture_short"] = comparison
