@@ -6,6 +6,14 @@
 
 If the original exporter calculated ferrite loss from the nominal conductivity, discard its ferrite loss and field impedance. Retain the copper results. Extract this kit into a fresh folder, open the saved pair with either wall design active and run **02_export_Maxwell.py** from the new folder. Keep the solved design settings unchanged. No rebuild or solve is needed. The new run log identifies the ferrite power calculation and the source of the input impedance.
 
+## Locate secondary copper loss in saved fields
+
+Activate **PM_WALL_FINE_OFF** or **PM_WALL_OFF** in the original 500 kHz wall project. Select Global coordinates and mm, clear the field calculator stack, then run [PM_FWX_01_S1_heat.py](PM_FWX_01_S1_heat.py) from **Tools → Run Script**. This standalone diagnostic reads only the active design. It creates and removes temporary non-model boxes and field expressions without solving or saving the project.
+
+Open **summary.txt** in the new **S1_heat_…** directory beside the script. Check that whole S1 heat agrees with the same design in the 02 export. The partition check tests whether the slices sum to the whole within 2%. Mesh convergence still needs an independent check.
+
+The six copper levels include plated intersections. The full-height **Tabs+vias** value already includes all five between-level barrel slices. The body gap uses only the back and front regions, with positive values indicating more heat in Maxwell than in Studio. You can also run the script on the corresponding ON design for raw regional measurements. Only a verified OFF case with passing integration checks shows Studio comparisons.
+
 ## First experiment · 500 kHz
 
 1. Extract the entire ZIP into a fresh writable local folder such as `C:\PMtest`. Keep all helpers and the `reference` folder together. A **CHECK PATH** warning means there may be too little room for solver-generated filenames. Move the full script folder to a shorter path before building.

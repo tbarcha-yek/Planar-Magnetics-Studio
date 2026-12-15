@@ -10,6 +10,7 @@ import zipfile
 KIT = Path(__file__).resolve().parent / "maxwell_tests" / "rlc_validation"
 M = runpy.run_path(str(KIT / "_maxwell.py"))
 RUN = runpy.run_path(str(KIT / "_run.py"))
+HEAT = runpy.run_path(str(KIT / "PM_FWX_01_S1_heat.py"))
 AP = "EddyCurrentAPhiFormulation"
 
 
@@ -26,6 +27,49 @@ def blank(name, solver=AP):
     d.ValidateDesign.return_value = 1
     d.SetSolutionType.side_effect = RuntimeError("NOT a valid solution type in a 3D design.")
     return d
+
+
+class SecondaryHeatTests(unittest.TestCase):
+    def samples(self):
+        # Independent point losses in the six foils and five intervening via spans.
+        foils = (0.035, 0.429, 0.823, 1.217, 1.611, 2.005)
+        gaps = (0.232, 0.626, 1.020, 1.414, 1.808)
+        sources = [(y, z, 1.) for y in (-5., 5., 10.) for z in foils]
+        sources += [(11., z, .1) for z in gaps]
+        values = {"whole": 18.5, "repeat": 18.5}
+        for key, y0, y1, z0, z1 in HEAT["regions"]():
+            values[key] = sum(q for y, z, q in sources if y0 <= y < y1 and z0 <= z < z1)
+        return values
+
+    def test_full_height_tabs_include_gaps_once(self):
+        values = self.samples()
+        self.assertAlmostEqual(values["tabs_vias"], 6.5)
+        lines = []
+        self.assertTrue(HEAT["summarize"](values, lines.append, True))
+        self.assertIn("11.88473", "\n".join(lines))
+
+    def test_on_omits_off_comparison(self):
+        lines = []
+        self.assertTrue(HEAT["summarize"](self.samples(), lines.append, False))
+        self.assertNotIn("11.88473", "\n".join(lines))
+
+    def test_failed_closure_or_changed_field_withholds_comparison(self):
+        for key in ("L01_front", "back", "gap01_03", "repeat"):
+            with self.subTest(key=key):
+                values = self.samples()
+                values[key] += 1.
+                lines = []
+                self.assertFalse(HEAT["summarize"](values, lines.append, True))
+                self.assertNotIn("11.88473", "\n".join(lines))
+
+    def test_temporary_box_removed_on_failure(self):
+        editor = MagicMock()
+        editor.GetObjectsInGroup.side_effect = lambda group: [
+            editor.CreateBox.call_args.args[1][2]]
+        with self.assertRaisesRegex(RuntimeError, "missing field"):
+            with HEAT["mask"](editor, -14., 0., 1.970, 2.040) as name:
+                raise RuntimeError("missing field")
+        editor.Delete.assert_called_once_with(["NAME:Selections", "Selections:=", name])
 
 
 class OpenSecondarySetupTests(unittest.TestCase):
