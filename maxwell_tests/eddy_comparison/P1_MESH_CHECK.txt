@@ -1,0 +1,61 @@
+PM_FWX_01   |   Open-primary loss check   |   Maxwell 3D, AEDT 2026 R1.4
+
+Start with the saved field. No new solve is needed for step 1.
+Extract the ZIP to a writable local folder. Use Tools > Run Script for each
+Python file below. The scripts are standalone. No PyAEDT installation is needed.
+
+1. Export the original secondary-only solution
+   Open PM_FWX_01_secondary_only_*.aedt with its matching .aedtresults.
+   Activate pm_fwx_01_eddy_boundary, Global coordinates, mm and an empty
+   field calculator stack. Confirm 500 kHz, copper at 100 C, pri = 0 A
+   and sec = 1 A peak. Use the saved excitation and Setup1 LastAdaptive.
+   Run pm_fwx_01_p1_refinement.py.
+
+   Find the path to summary.txt in Message Manager. Each export creates
+   a new PM_P1_refine_* directory beside the project. Keep the summary
+   and the original files. A clear photo of the entire summary is enough.
+   If the currents cannot be read back, check them manually and include
+   that confirmation. A failed integration check needs investigation.
+
+2. Check the local mesh
+   Run pm_fwx_01_boundary_secondary_refined.py. This builds a new R1
+   project. Check P1_L02_L10_R1 under Mesh Operations. The maximum edge
+   length is 0.25 mm on the upper and lower faces of L02 and L10.
+   Verify the source values and Analyze Setup1 once. Save the new project.
+   With this new design active, run pm_fwx_01_p1_refinement.py again.
+   Keep the R1 summary and compare the two runs.
+
+3. Check stability if needed
+   Run pm_fwx_01_boundary_secondary_finer.py for an independent R2 project.
+   Check P1_L02_L10_R2 at 0.16 mm on the same four faces. Analyze Setup1
+   and save. Export with pm_fwx_01_p1_refinement.py in this R2 project.
+   Neither project builder starts a solve. The original project is preserved.
+   Each mesh keeps the original adaptive settings. No HFSS, A-Phi or
+   displacement-current case is involved. All projects use Eddy Current.
+
+How to read summary.txt
+
+P1 board excludes leads. Whole includes them. All heat is cycle-average mW.
+Original means the first 2026 R1.4 run. Studio means the released 7.25.0
+plated Fine prediction. Trial is the experimental edge-current prediction
+on Fine with eight angular harmonics. Change is relative to original Maxwell.
+Errors compare each model with the current Maxwell result. A blank error
+means a check needs attention or there is no matching prediction.
+The original P1 values were 0.992118 mW board and 1.043153 mW whole.
+
+Each foil body is inside r = 9.525 mm. The y >= 0 half faces the S1 tabs.
+For L02, L06 and L10 the last table splits the same body in two ways.
+The first three values are concentric bands (r < 5, 5 to 9, and 9 to 9.525 mm).
+The next three are slices through the 70 um copper (top 17.5, middle 35,
+bottom 17.5 um). Top is higher z. Each triplet sums to the body. Never
+add the two triplets together. L06 serves as a middle-layer control.
+
+For a mesh check compare P1 board, P1 whole, L02 and L10 bodies, their
+edge bands and the L06 control. A small energy error or good integration
+closure alone cannot establish convergence of local copper heat. Face
+refinement primarily tests in-plane resolution. Save Convergence and the
+mesh statistics if the local results keep changing.
+
+The exporter reads saved fields, creates and removes temporary non-model
+sampling masks, and writes summary.txt, raw_areas.csv, regions.csv and
+Setup1.conv when available. It does not analyze, change sources or save.

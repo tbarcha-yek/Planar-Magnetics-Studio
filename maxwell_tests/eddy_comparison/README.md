@@ -1,5 +1,13 @@
 # PM_FWX_01 Eddy Current comparison
 
+## Secondary-only P1 mesh study for AEDT 2026 R1.4
+
+Start with [the saved-field export](pm_fwx_01_p1_refinement.py) on the existing secondary-only project. The [run guide](P1_MESH_CHECK.txt) covers the two fresh projects, [R1](pm_fwx_01_boundary_secondary_refined.py) and [R2](pm_fwx_01_boundary_secondary_finer.py). They retain the original sources, setup and geometry and seed the four broad L02 and L10 faces. Neither starts a solve. Use the same exporter after each run.
+
+[Download the three standalone AEDT scripts and run guide](PM_FWX_01_P1_AEDT.zip). The exporter compares Maxwell with two frozen predictions, Studio 7.25.0 plated Fine and an experimental edge-current trial. Neither prediction changes the Maxwell solve. The earlier v7.24 diagnostic is unchanged.
+
+## Original cases
+
 Each of the three export scripts builds one Maxwell 3D Eddy Current design in AEDT 2024 R2. All three use the same ungapped ER23/3.6/13 core, 3C95_simple material, centered eleven-layer winding stack, 500 kHz frequency and 100 °C copper conductivity.
 
 | Script | Copper geometry |
