@@ -221,7 +221,7 @@ class OpenSecondarySetupTests(unittest.TestCase):
             self.assertAlmostEqual(fields[key][500000.], .01)
         self.assertNotIn("OhmicLoss", calls)
         values = {"P1": .02, "S1": .01, "mag_J": 1e-5, "pcb_E2": 60., "all_E2": 100.,
-                  "CORE_TOP": .0002, "CORE_BOT": .0002}
+                  "CORE_TOP_W": .0002, "CORE_BOT_W": .0002}
         def point(data, on=True, verified=True):
             return M["_point"]({k: {500000.:v} for k,v in data.items()}, 500000., True, on, verified)
         self.assertIn("energy_Z", point(values))
@@ -230,7 +230,55 @@ class OpenSecondarySetupTests(unittest.TestCase):
             changed["current(pri)" if key == "reported_Apk" else key] = 0.
             self.assertNotIn("energy_Z", point(changed))
         self.assertNotIn("energy_Z", point({"mag_J":1e-5,"P1":.02,"S1":.01,
-                                             "CORE_TOP":.0002,"CORE_BOT":.0002}, False, False))
+                                             "CORE_TOP_W":.0002,"CORE_BOT_W":.0002}, False, False))
+
+    def test_ferrite_uses_real_power_with_peak_phasors(self):
+        d = blank("PM_WALL_ON")
+        calc = d.GetModule.return_value
+        for raw, expected in [(0.,0.), (-1e-16,0.), (.012,.006), (-.01,None)]:
+            calc.reset_mock()
+            with patch.dict(M["integral"].__globals__, series=lambda *args: {5e5:complex(raw)}):
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError,"Invalid EJ"):
+                        M["integral"](d,"EJ","CORE_TOP")
+                else:
+                    self.assertEqual(M["integral"](d,"EJ","CORE_TOP"), {5e5:expected})
+            self.assertEqual([c.args[0] for c in calc.EnterQty.call_args_list], ["E","J"])
+            self.assertEqual([c.args[0] for c in calc.CalcOp.call_args_list],
+                             ["Conj","Dot","Real","Integrate"])
+            calc.EnterVol.assert_called_once_with("CORE_TOP")
+            calc.DeleteNamedExpr.assert_called_once()
+
+    def test_core_displacement_is_reactive_and_missing_power_is_not_zero(self):
+        for on in (False, True):
+            d = blank("PM_WALL_ON" if on else "PM_WALL_OFF")
+            ed = d.SetActiveEditor.return_value
+            ed.GetObjectsInGroup.side_effect = lambda g: [ed.CreateBox.call_args.args[1][2]]
+            def sample(design, kind, body, mask=None):
+                if body.startswith("CORE_"):
+                    return {5e5:0. if kind == "EJ" else 100.}
+                return {5e5:{"Wm":5.e-5,"J2":.01,"E2":100.}[kind]}
+            with patch.dict(M["_read_fields"].__globals__, integral=sample):
+                v = M["_read_fields"](d,d.GetName(),self.log.append)
+            def point():
+                return M["_point"](v,5e5,True,on)
+            base = point()
+            self.assertEqual(base["core_W"],0.)
+            self.assertEqual(base["energy_Z"].real,.04)
+            self.assertEqual(base["electric_J"] > 0.,on)
+            v["CORE_TOP_W"] = {5e5:.003}
+            v["CORE_BOT_W"] = {5e5:.001}
+            self.assertAlmostEqual(point()["energy_Z"].real,.048)
+            self.assertEqual(point()["energy_Z"].imag,base["energy_Z"].imag)
+            del v["CORE_TOP_W"]
+            v["CORE_TOP"] = v["CORE_BOT"] = {5e5:100.}  # Legacy E-squared data
+            v["terminalvoltage(pri)"] = {5e5:1.+2j}
+            partial = point()
+            self.assertNotIn("energy_Z",partial)
+            self.assertNotIn("core_W",partial)
+            self.assertEqual(partial["terminal_Z"],1.+2j)
+            self.assertEqual(partial["S1"],base["S1"])
+            d.Analyze.assert_not_called()
 
     def test_comparison_quarantines_unverified_results(self):
         off = dict(Cu_board_mW=25.3, S1_mean_mA=0., _review="check_displacement")

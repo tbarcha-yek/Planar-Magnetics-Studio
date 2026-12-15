@@ -447,7 +447,7 @@ def integral(d, kind, volume, mask=None):
     if kind == "OhmicLoss":
         calc.EnterQty(kind)
     else:
-        a,b = {"Wm":("B","H"), "E2":("E","E"), "J2":("J","J")}[kind]
+        a,b = {"Wm":("B","H"), "E2":("E","E"), "J2":("J","J"), "EJ":("E","J")}[kind]
         calc.EnterQty(a)
         calc.EnterQty(b)
         calc.CalcOp("Conj")
@@ -462,10 +462,13 @@ def integral(d, kind, volume, mask=None):
     calc.AddNamedExpression(name, "Fields")
     try:
         values = series(rep,name)
-        if any(z.imag or z.real < 0 for z in values.values()):
+        # Pure displacement current is in quadrature. Allow sub-pW roundoff
+        # in its real power for this 1 A peak test, never a negative loss.
+        floor = -2.e-12 if kind == "EJ" else 0.
+        if any(z.imag or z.real < floor for z in values.values()):
             raise ValueError("Invalid " + kind + " integral in " + volume)
-        scale = {"Wm":.25, "J2":.5/SIGMA, "E2":1., "OhmicLoss":1.}[kind]
-        return dict((f,z.real*scale) for f,z in values.items())
+        scale = {"Wm":.25, "J2":.5/SIGMA, "E2":1., "EJ":.5, "OhmicLoss":1.}[kind]
+        return dict((f,max(0.,z.real)*scale) for f,z in values.items())
     finally:
         calc.DeleteNamedExpr(name)
 
@@ -554,8 +557,10 @@ def _read_fields(d, label, note):
     if "_TW_" not in label:
         if on:
             get("all_E2","E2","AllObjects")
+        # The material threshold may exclude the nominal 0.2 S/m. Only
+        # in-phase current in the solved field dissipates electrical power.
         for body in ("CORE_TOP","CORE_BOT"):
-            get(body,"E2",body)
+            get(body+"_W","EJ",body)
     if not label.endswith("SWEEP") and "P1" in values:
         editor = d.SetActiveEditor("3D Modeler")
         fixture_top = GEOM["WALL_TOP_MM"] if label.startswith("PM_WALL_") else 3.45
@@ -590,8 +595,8 @@ def _point(values, f, ap, on, confirmed=True):
             r["die_W"] = 2.*omega*.002*r["board_J"]
     if not ap:
         r["core_W"] = 0.
-    elif "CORE_TOP" in r and "CORE_BOT" in r:
-        r["core_W"] = .5*.2*(r["CORE_TOP"]+r["CORE_BOT"])
+    elif "CORE_TOP_W" in r and "CORE_BOT_W" in r:
+        r["core_W"] = r["CORE_TOP_W"]+r["CORE_BOT_W"]
     if ((confirmed or on) and all(k in r for k in ("mag_J","electric_J","P1","S1","core_W","die_W"))
             and min(r["P1"],r["S1"],r["mag_J"]) > 0. and (not on or r.get("board_J",0.) > 0.)):
         p = r["P1"]+r["S1"]+r["core_W"]+r["die_W"]
@@ -688,6 +693,15 @@ def _extract(design, label, directory, note):
     points = dict((f,_point(v,f,ap,on,ok)) for f in fs)
     if not points:
         raise ValueError("No saved fields. Analyze Setup1, save, and check the .aedtresults folder.")
+    if ap:
+        if any("core_W" not in p for p in points.values()):
+            note("CHECK "+label+" missing ferrite power. Field impedance withheld at affected frequencies.")
+        else:
+            peak = max(p["core_W"] for p in points.values())
+            note("%s ferrite 0.5 Re(integral E dot conj(J)), maximum %.8g W." % (label,peak))
+            if peak > 1.e-12:
+                note("CHECK "+label+" nonzero ferrite power. Verify Material Thresholds before using field impedance. "
+                     "A 1 S/m insulator threshold excludes the nominal 0.2 S/m ferrite.")
     _response(directory,label,points,note,ok)
     if label.endswith("SWEEP"):
         return None
@@ -720,6 +734,8 @@ def _extract(design, label, directory, note):
         metrics["Pdie_mW"] = 1e3*p["die_W"]
     if "terminal_Z" in p or "energy_Z" in p:
         metrics["Zin_abs_ohm"] = abs(p.get("terminal_Z",p.get("energy_Z")))
+        note(label+" input impedance from "+("terminal V/I." if "terminal_Z" in p else
+                                           "field power and energy. No terminal V/I available."))
     rep = design.GetModule("ReportSetup")
     def read(expr):
         return _single(series(rep,expr))
