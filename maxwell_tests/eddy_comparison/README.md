@@ -52,3 +52,22 @@ R12 = (2 × Pbal − R11 − 6.25 × R22) / 5
 ```
 
 This matrix describes loss in the board copper with the fixture attached. The **Winding R** report still includes the boundary leads. The corresponding Studio calculation uses the horseshoe solver's top-fed board result (`maxwell_top_board`) and reverses the secondary current sign to match the terminal convention.
+
+## Locate the open-primary loss in the saved secondary-only case
+
+1. Open the original `PM_FWX_01_secondary_only_*.aedt` with its matching `.aedtresults` folder. Activate **pm_fwx_01_eddy_boundary**. Check **pri = 0 A**, **sec = 1 A peak**, **500 kHz** and the original **100 °C** copper. Use Global coordinates and millimetres.
+2. Leave the field calculator stack empty. Choose **Tools → Run Script** and select [pm_fwx_01_boundary_p1_heat.py](pm_fwx_01_boundary_p1_heat.py). This file runs by itself. It reads **Setup1 → LastAdaptive**, clears the calculator stack and removes its temporary non-model masks and expressions. It leaves the sources unchanged and never starts a solve or saves the project.
+3. Open **summary.txt** at the path in Message Manager. Each run gets a new `PM_P1_heat_*` folder beside the project. A photo of the full summary is enough for review. If it says **INCOMPLETE**, include the last line and any AEDT error.
+
+For the saved AEDT 2026 R1.4 case, expect **0.992118 mW** in P1 inside the PCB, **0.051035 mW** in the P1 leads and **1.043153 mW** overall. These are checks on the original solution. The script reads the saved cycle-average OhmicLoss directly in SI units and converts W to mW. It never scales field values to match earlier reports. It checks the winding currents when exposed. If source readback fails, verify the currents manually. In that case the script also requires the original project prefix and both winding totals within 2% of the saved case.
+
+### Reading the regions
+
+- **Board total** is foil bodies + tabs and pads + all via walls. The lead heat is separate. The leads still affect the magnetic field.
+- **Body** includes P1 copper inside a 9.525 mm radius. **Opposite** is the half with y ≥ 0. **Facing** is the remainder of the body. The five 70 µm layers are L02, L04, L06, L08 and L10. The tabs + vias column includes any plating at that height. **Tabs / pads** in the board table is the residual after subtracting all bodies and via walls from PCB heat.
+- **Via walls** use 24 full-height cylinders at the original drill coordinates, restricted to P1 copper. The 0.215 mm radius bore is already absent. Sites 0 and 5 are terminal vias. Sites 1 through 4 connect turns. The same wall power also splits into the top stub, four inner gaps, bottom stub and plating at foil heights. Each split describes the same copper. Add only one split.
+- **M−S** is Maxwell minus Studio in mW. Positive values identify heat that Studio underpredicts. The spreadsheet-ready `regions.csv` also reports signed error as 100 × (Studio − Maxwell) / Maxwell. Individual rows can overlap. `raw_areas.csv` contains the direct field integrals and mask dimensions. In it, all boxes extend from −14 to +14 mm in x. The optional `Setup1.conv` records the native adaptive history.
+
+The integration checks use 2% agreement and a repeat tolerance of 0.0001%. They cannot establish local mesh convergence. Check the native pass history separately. Power comparisons are suppressed on a failed partition or a mismatch with the original winding reports. For a new fixture or different temperature, regenerate the references and masks before comparing.
+
+The included reference uses **Coupled foil + plated vias**, Standard mesh, top-fed PCB, 1 A peak S1 and zero P1 terminal current. [benchmark_open_primary.py](../../benchmark_open_primary.py) reproduces the 77 reference values from Studio outside AEDT. Run `python benchmark_open_primary.py` at the repository root, or append `fine` for the refined mesh. The calculation clips each sheet current path to the circular body, integrates barrel currents over the same heights and checks the totals against Studio's winding loss. The aggregate prediction is independent of the body cut.
