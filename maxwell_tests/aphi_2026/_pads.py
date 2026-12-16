@@ -10,7 +10,7 @@ import runpy
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORTS = (("P1", "PM_W01"), ("S1", "PM_W02"))
 PEAK_A = {"P1": 0., "S1": 1.}
-OPEN_PINS = {"C4": (1, 2, 3, 4), "C1": (1,)}
+OPEN_PINS = {"C4": (1, 2, 3, 4), "C1": (1,), "C2": (1,)}
 UNIT_BOX = (-1., -1., -1., 1., 1., 1.)
 
 
@@ -95,36 +95,47 @@ def layout_spec(runtime=None, case="C"):
             raise ValueError("Port center or polarity differs from the R2 wall fixture.")
     if expected:
         raise ValueError("Missing a terminal cluster in the pad layout.")
-    # Only the excitation patches change. Removing a winding from "windings"
-    # would also remove its EDB net. Keep even the unconnected through pads.
+    # Removing a winding from "windings" would also remove its EDB net.
+    # Keep even the unconnected through pads.
     if case != "C":
         spec["port_pins"] = dict((key, OPEN_PINS[case]) for key, name in _bindings(case))
+    if case == "C2":
+        runpy.run_path(os.path.join(HERE, "_caps.py"))["add_caps"](spec)
+        # A stale _layout.inc would place the large pins on L01 at via 01.
+        # Check the actual bundled stack generator before creating an EDB.
+        copper_names = [name for item, name, signal, material in runtime["_pp_stackup"](spec)
+                        if material == "PM_Pad_Cu"]
+        if copper_names != [spec["contact_layer"]["name"]] + [item["name"] for item in copper]:
+            raise ValueError("C2 requires the matching _layout.inc. Extract the entire new ZIP.")
     return spec
 
 
-def _check_position(editor, log):
+def _check_position(editor, log, top=2.04):
     # Only call after the EDB and its proxy ports have been checked, and
     # before adding any native geometry. The envelope includes proxy geometry.
+    expected = "L11 bottom z=0 mm, L01 top z=2.04 mm"
+    if top > 2.04:
+        expected += " and S1 cap tops z=%.3f mm" % top
     try:
         box = [float(x) for x in editor.GetModelBoundingBox()]
         if len(box) != 6 or not all(abs(x) < 1.e6 for x in box) or box[5] <= box[2]:
             raise ValueError("missing layout extent")
     except Exception as exc:
-        log("CHECK layout bounds manually: global XY centered, L11 bottom 0 mm, "
-            "L01 top 2.04 mm. Bounding box unavailable (%s)." % exc)
+        log("CHECK layout bounds manually. Global XY centered, %s. Bounding box unavailable (%s)." %
+            (expected, exc))
         return
     log("Layout-only bounding box (mm): %s" % box)
     if tuple(box) == UNIT_BOX:
         # 2026.1.4 can return this cube for a layout-only design. It gives
         # no usable foil elevations. Never move or rescale the PCB from it.
         log("CHECK Maxwell returned [-1,-1,-1,1,1,1] mm. PCB placement unverified. "
-            "Use Show Layout before solving. Verify Global origin, L11 bottom z=0 mm "
-            "and L01 top z=2.04 mm. Stop if the actual foils are missing or offset.")
+            "Use Show Layout before solving. Verify Global origin, %s. "
+            "Stop if the actual conductors are missing or offset." % expected)
         return
     half = 13.701725
-    if abs(box[2]) > .01 or abs(box[5] - 2.04) > .01:
-        raise ValueError("Unexpected layout z bounds %.9g to %.9g mm, expected 0 to 2.04 mm. "
-                         "Check Global placement and units before solving C." % (box[2], box[5]))
+    if abs(box[2]) > .01 or abs(box[5] - top) > .01:
+        raise ValueError("Unexpected layout z bounds %.9g to %.9g mm, expected 0 to %.9g mm. "
+                         "Check Global placement and units before solving C." % (box[2], box[5], top))
     if any(abs(box[i]-target) > .01 for i, target in ((0, -half), (1, -half), (3, half), (4, half))):
         # A virtual component may expose copper instead of laminate bounds.
         log("CHECK Confirm the PCB outline spans +/-13.701725 mm on X and Y, "
@@ -186,10 +197,24 @@ def build(project, design, directory, log, desktop, case="C"):
         raise ValueError("Unexpected EDB port definitions.")
     log("EDB stack checked. 11 copper layers embedded in one continuous PM_Laminate, "
         "L11 bottom 0 mm, nominal L01 top 2.04 mm.")
-    log("EDB %s. 36 barrels, 0.50/0.43 mm OD/ID, 0.85 mm lands on every copper layer. "
+    log("EDB %s. 36 barrels, 0.50/0.43 mm OD/ID, 0.85 mm lands on L01 through L11. "
         "B and R2 omit the extra lands. "
         "Lossless laminate er 3.4 for displacement OFF." % path)
-    if case in OPEN_PINS:
+    top = 2.04
+    if case == "C2":
+        layer = spec["contact_layer"]
+        top = layer["z_mm"] + layer["thickness_mm"]
+        log("P1 keeps all 24 barrels and five turns, with no caps, port or ground. "
+            "S1 keeps 12 barrels. All drills limited to L01-L11. V008 stays uncapped.")
+        for side in ("in", "out"):
+            x, y = layer["centers_mm"]["S1"][side]
+            log("C2 S1 %s %s center (%.6f, %.6f) mm, diameter %.3f mm, z %.3f to %.3f mm. "
+                "One hole-free copper pad also serves as the layout pin." %
+                (side.upper(), layer["name"], x, y, spec["contact_diameter_mm"], layer["z_mm"], top))
+        log("CHECK After Generate Mesh use Boundary Display (Solver View) for IN_01 and OUT_01_ref. "
+            "Verify two broad circular top faces on V007 and V009 at z=2.140 mm. "
+            "Stop before Analyze if either is tiny, drilled, offset or disconnected.")
+    elif case in OPEN_PINS:
         log("P1 keeps 24 barrels and all five turns, with no pins, port or ground. "
             "S1 keeps 12 barrels. Active S1 top contacts (0.14 mm) on each of IN and OUT: %s."
             % ", ".join("%02d" % i for i in OPEN_PINS[case]))
@@ -198,11 +223,13 @@ def build(project, design, directory, log, desktop, case="C"):
     runtime["_pad_insert_component"](project, editor, path)
     ports = _ports(design, runtime, log, case)
     log("Imported layout ports " + " ".join("%s=%s" % (k, ports[k]) for k, name in bindings) + ".")
-    _check_position(editor, log)
+    _check_position(editor, log, top)
     geometry = runpy.run_path(os.path.join(HERE, "_r2_geometry.py"))
     geometry["core_and_region"](project, editor)
     geometry["outer_flux"](design, editor, log)
-    if case in OPEN_PINS:
+    if case == "C2":
+        log("S1 IN (+X) to OUT (-X). Each cap joins four lands on its own electrode. No leads.")
+    elif case in OPEN_PINS:
         log("S1 IN (+X) to S1 OUT (-X). P1 is unassigned. No external copper or bridge.")
     else:
         log("Proxy positives: P1 OUT and S1 IN (+X). Negative terminals at -X. "

@@ -18,7 +18,7 @@ LEADS = (-14., 14., -14., 14., 2.040, 11.820)
 TOL = .02  # accounting only, not a convergence criterion
 # Active contacts per electrode in winding order (P1, S1). Primary copper
 # stays in all cases, even when its proxy port has been removed.
-SCREEN = {"C0": (4, 4), "C4": (0, 4), "C1": (0, 1)}
+SCREEN = {"C0": (4, 4), "C4": (0, 4), "C1": (0, 1), "C2": (0, 1)}
 # T-Omega R2 photos. Reference values are used only for reporting.
 REFERENCE = {"PCB": [1.036790, 2.788085, 3.824875],
              "Leads": [.057192, .335111, .392303],
@@ -107,6 +107,38 @@ def wall_losses(d, ed):
     return out
 
 
+def cap_losses(d, ed, log, issues):
+    """Measure both C2 copper caps above L01, independent of the PCB boxes."""
+    fixture = runpy.run_path(os.path.join(HERE, "_caps.py"))
+    z0, z1 = fixture["CAP_BOTTOM"], fixture["CAP_TOP"]
+    r = fixture["CAP_RADIUS"]
+    if abs(z0 - BOARD[5]) > 1.e-8:
+        raise ValueError("The cap layer must start at the top of L01.")
+    # In this layer the only conductors are the two non-overlapping discs.
+    # The surrounding air contributes no current with displacement off.
+    caps = {}
+    for side, x, y in fixture["CAP_CENTERS"]:
+        box = (x-r, x+r, y-r, y+r, z0, z1)
+        with mask(ed, box) as zone:
+            caps[side] = power(d, zone)
+        log("S1 %s cap bounds %s mm, loss %.9g mW." % (side, box, caps[side]))
+        if not caps[side] > 0.:
+            raise ValueError("Missing S1 "+side+" cap field. Check placement and mesh.")
+    values = _row(caps["IN"], caps["OUT"])
+    try:
+        with mask(ed, BOARD[:4]+(z0, z1)) as zone:
+            control = power(d, zone)
+        error = _relative(values[2], control)
+        log("Cap sum %.9g mW. Independent cap slab %.9g mW. Difference %+.6f%%." %
+            (values[2], control, 100.*error))
+        if abs(error) > TOL:
+            issues.append("Cap sum differs from the cap slab by over 2%. Check geometry and mesh.")
+    except Exception as exc:
+        log("Cap slab cross-check failed. "+str(exc))
+        issues.append("Independent cap slab check unavailable.")
+    return values
+
+
 def partition(d, ed, directory, log):
     # Layout copper is virtual. Use the exact same masks on the native
     # fixture as a cross-check against its separately named P1, S1 solids.
@@ -164,6 +196,12 @@ def losses(d, ed, case, directory, log):
             raise
         log("Box cross-check unavailable. " + str(exc))
         issues.append("B solid integrals only. Box cross-check failed.")
+    if case == "C2":
+        try:
+            rows["Caps"] = cap_losses(d, ed, log, issues)
+        except Exception as exc:
+            log("Cap integration failed. "+str(exc))
+            issues.append("Cap losses unavailable. PCB loss excludes both caps. See run_log.txt.")
     return rows, issues
 
 
@@ -260,14 +298,24 @@ def _contacts(values, contact, case, signals, lines, issues):
 
 
 def _screen_summary(d, case, signals, title, rows, issues, log):
+    feed = {"C1": "S1 contact 01 on each end", "C2": "One centered contact per S1 copper cap"}
     lines = [title+"   |   "+SOLUTION,
              case+"   A-Phi targets   500 kHz   100 C   displacement OFF   S1 1 A peak",
              ("P1 0 A, four contacts per electrode" if case == "C0" else "P1 copper, no port") +
-             ("   |   S1 contact 01 on each end" if case == "C1" else "   |   S1 four contacts per electrode"),
+             "   |   "+feed.get(case, "S1 four contacts per electrode"),
              "Field-only screening, 4-7 passes requested. Verify pass and convergence separately."]
+    label = "PCB + caps" if case == "C2" else "PCB"
+    total = None
     if rows:
         lines.extend(["PCB loss (mW)         P1           S1          Total",
                       "70 boxes   "+(" %12.6f"*3)%tuple(rows["PCB"])])
+        if case != "C2":
+            total = rows["PCB"][2]
+        elif "Caps" in rows:
+            total = rows["PCB"][2] + rows["Caps"][2]
+            lines.extend(["S1 caps (mW)          IN          OUT          Total",
+                          "Two caps   "+(" %12.6f"*3)%tuple(rows["Caps"]),
+                          "PCB + caps   %.9g mW" % total])
     native, terminal = None, None
     history = []
     try:
@@ -297,12 +345,17 @@ def _screen_summary(d, case, signals, title, rows, issues, log):
     if native is None:
         issues.append("Native Solid Loss unavailable. Check Solutions > Loss at 500 kHz.")
     else:
-        for name, measured in (("PCB", rows["PCB"][2] if rows else None), ("Terminal", terminal)):
+        for name, measured in ((label, total), ("Terminal", terminal)):
             if measured is not None:
                 delta = _relative(measured, native)
                 lines.append("%s vs native Solid Loss   %+.4f%%" % (name, 100.*delta))
                 if abs(delta) > TOL:
                     issues.append(name+" power differs from native Solid Loss by over 2%.")
+    if case == "C2" and total is not None and terminal is not None:
+        delta = _relative(terminal, total)
+        lines.append("Terminal vs PCB + caps   %+.4f%%" % (100.*delta))
+        if abs(delta) > TOL:
+            issues.append("Terminal power differs from PCB + caps by over 2%.")
     lines.extend("CHECK "+s for s in issues)
     lines.append("See run_log.txt for individual contact phasors and setup checks.")
     return lines, native

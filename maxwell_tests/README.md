@@ -2,6 +2,8 @@
 
 ## PM_FWX_01 secondary-only A-Phi comparison (AEDT 2026 R1)
 
+**C2 after C1.** Run `09_build_C2_caps.py` from the updated kit for one short copper cap on each S1 electrode with P1 open. Inspect both terminal footprints in Solver View after meshing. Run `03_export_active.py` after the solve for separate PCB and cap losses. [C2 setup and checks](aphi_2026/README.md)
+
 [Download the A-Phi kit](aphi_2026/PM_FWX_01_APhi_2026.zip) and follow the [run guide](aphi_2026/README.md). For the open-primary test, start with 05 (C4), then use 06 (C1). Both keep the primary copper without any primary port and limit adaptive refinement to seven passes. Script 07 (C0) is an optional control with the original pin groups. For the full matrix comparisons, start with 01 (B, four leads) and then run 02 (C, direct PCB contacts). All builders stop before solving. Use 03 to export each saved solution.
 
 ## Open-secondary RLC validation

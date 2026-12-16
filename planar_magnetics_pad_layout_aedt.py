@@ -58,8 +58,11 @@ def _pp_layer_handle(layer):
 
 
 def _pp_stackup(spec):
-    """Yield actual EDB strata; only winding strata are electrical padstack layers."""
+    """Yield actual EDB strata, with optional contact metal above the PCB."""
     embedded = "core_slabs" in spec
+    if "contact_layer" in spec:
+        layer = spec["contact_layer"]
+        yield layer, layer["name"], True, "PM_Pad_Cu"
     for item in spec["layers"]:
         signal = item["signal"]
         if signal or not embedded:
@@ -83,7 +86,7 @@ def _pp_edb_layers(edb, layout, spec):
         layer = cell.StackupLayer(name, kind, val(item["thickness_mm"] * .001),
                                   val(item["z_mm"] * .001), material)
         if signal:
-            fill = "PM_Pad_Vacuum" if embedded else "PM_Pad_Diel"
+            fill = "PM_Pad_Vacuum" if embedded or item is spec.get("contact_layer") else "PM_Pad_Diel"
             _pp_edb_check(layer.SetFillMaterial(fill), "fill for " + name)
         _pp_edb_check(layers.AddStackupLayerAtElevation(layer), "stack layer " + name)
         _pp_layer_handle(layer)
@@ -99,9 +102,9 @@ def _pp_edb_layers(edb, layout, spec):
             signals.append(layer)
         if abs(float(layer.GetLowerElevation()) - .001 * item["z_mm"]) > 1.e-9:
             raise RuntimeError("Imported elevation differs for " + name)
-        if embedded:
+        if embedded or "contact_layer" in spec:
             top = .001 * (item["z_mm"] + item["thickness_mm"])
-            if abs(float(layer.GetUpperElevation()) - top) > 1.e-9 or layer.GetMaterial() != material:
+            if not abs(float(layer.GetUpperElevation()) - top) <= 1.e-9 or layer.GetMaterial() != material:
                 raise RuntimeError("Imported thickness or material differs for " + name)
     return signals
 
@@ -116,7 +119,9 @@ def _pp_edb_materials(edb, db, spec):
         mu_r = spec["core_mu_r"]
         if not spec["core_slabs"] or not (mu_r > 0. and mu_r < float("inf")):
             raise ValueError("Embedded ferrite requires core geometry and a positive finite permeability.")
-        materials.extend([("PM_Pad_Ferrite", 0., 1., mu_r), ("PM_Pad_Vacuum", 0., 1., 1.)])
+        materials.append(("PM_Pad_Ferrite", 0., 1., mu_r))
+    if "core_slabs" in spec or "contact_layer" in spec:
+        materials.append(("PM_Pad_Vacuum", 0., 1., 1.))
     for name, sigma, er, mu in materials:
         material = _pp_edb_object(definition.MaterialDef.Create(db, name), name)
         for prop, magnitude in ((properties.Conductivity, sigma), (properties.Permittivity, er),
@@ -157,20 +162,38 @@ def _pp_edb_padstack(edb, db, name, layers, diameter_mm, hole_mm=None, plating=N
     return pad
 
 
+def _pp_check_range(instance, top, bottom, name):
+    ok, first, last = instance.GetLayerRange()
+    if not ok or set([first.GetName(), last.GetName()]) != set([top.GetName(), bottom.GetName()]):
+        raise RuntimeError("Unexpected padstack layer range for " + name)
+
+
 def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
-    """Use the through barrels for conduction. Put port pins on top copper only."""
+    """Keep drills within the PCB. Put each port pin on one copper layer."""
     from System.Collections.Generic import List
     val, cell = edb.Utility.Value, edb.Cell
+    cap = spec.get("contact_layer")
+    placement = signals[0]
+    if cap is not None:
+        if placement.GetName() != cap["name"] or len(signals) < 2:
+            raise ValueError("Missing top contact metal or PCB copper layers.")
+        # The hole-free regular pad itself forms a finite-thickness cap.
+        # It must never become a land or drill layer of the PCB padstack.
+        signals = signals[1:]
     top, bottom = signals[0], signals[-1]
+    bounded = cap is not None or "core_slabs" in spec
     barrel_def = _pp_edb_padstack(edb, db, "PM_Through", signals, spec["land_diameter_mm"],
-                                  spec["drill_mm"], spec["plating_percent"], "core_slabs" in spec)
-    contact_def = _pp_edb_padstack(edb, db, "PM_TopContact", [top], spec["contact_diameter_mm"])
+                                  spec["drill_mm"], spec["plating_percent"], bounded)
+    contact_def = _pp_edb_padstack(edb, db, "PM_TopContact", [placement], spec["contact_diameter_mm"])
     ports = dict(spec["windings"])
     # An optional map selects one-based contact numbers on both electrodes.
     # Keep every net, foil and through pad, even on windings without a port.
     selected = spec.get("port_pins")
     if selected is not None and (not selected or not set(selected).issubset(ports)):
         raise ValueError("Expected port pins on known windings.")
+    if cap is not None and (not selected or set(selected) != set(cap["centers_mm"]) or
+                            any(tuple(numbers) != (1,) for numbers in selected.values())):
+        raise ValueError("Each capped electrode requires exactly one centered pin.")
     pins = {}
     pad_instance = cell.Primitive.PadstackInstance
     cmp_def = _pp_edb_object(edb.Definition.ComponentDef.Create(db, "PM_TerminalLands", None),
@@ -183,21 +206,23 @@ def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
             name = "V%03d_%02d" % (site_no + 1, index + 1)
             barrel = _pp_edb_object(pad_instance.Create(layout, nets[winding], name, barrel_def, point, val(0.),
                                                        top, bottom, None, None), name)
-            if "core_slabs" in spec:
-                ok, first, last = barrel.GetLayerRange()
-                if not ok or set([first.GetName(), last.GetName()]) != set([top.GetName(), bottom.GetName()]):
-                    raise RuntimeError("Via layer range differs from the original PCB for " + name)
+            if bounded:
+                _pp_check_range(barrel, top, bottom, name)
             if kind == "link":
                 continue
             if selected is not None and index + 1 not in selected.get(winding, ()):
                 continue
-            # Place each zero-height feed inside an existing surface annulus. It cannot
-            # introduce copper outside the pad, fill its bore or feed a hidden foil.
-            x_contact = x + spec["contact_offset_mm"]
-            pt = edb.Geometry.PointData(val(.001 * x_contact), val(.001 * y))
+            if cap is None:
+                x_contact, y_contact = x + spec["contact_offset_mm"], y
+            else:
+                # 01 labels the one cluster contact, independent of via 01.
+                x_contact, y_contact = cap["centers_mm"][winding][kind]
+            pt = edb.Geometry.PointData(val(.001 * x_contact), val(.001 * y_contact))
             name = "%s_%s_%02d" % (ports[winding], kind.upper(), index + 1)
             pin = _pp_edb_object(pad_instance.Create(layout, nets[winding], name, contact_def, pt,
-                                                     val(0.), top, top, None, None), name)
+                                                     val(0.), placement, placement, None, None), name)
+            if cap is not None:
+                _pp_check_range(pin, placement, placement, name)
             _pp_edb_check(pin.SetIsLayoutPin(True), "surface pin " + name)
             _pp_edb_object(edb.Definition.ComponentDefPin.Create(cmp_def, name), "definition pin " + name)
             all_pins.append(pin)
@@ -207,7 +232,7 @@ def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
     for pin in all_pins:
         _pp_edb_check(component.AddMember(pin), "terminal land " + pin.GetName())
     _pp_edb_check(component.SetComponentType(edb.Definition.ComponentType.Other), "terminal component type")
-    _pp_edb_check(component.SetPlacementLayer(top), "top-side port placement")
+    _pp_edb_check(component.SetPlacementLayer(placement), "top-side port placement")
 
     bindings = [pair for pair in spec["windings"] if selected is None or pair[0] in selected]
     for winding, port_name in bindings:

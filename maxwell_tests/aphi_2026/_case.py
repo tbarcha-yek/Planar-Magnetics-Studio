@@ -12,9 +12,10 @@ import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LABELS = {"B": "PM_B_Wall_R2", "C": "PM_C_Pads",
-          "C4": "PM_C4_OpenP1", "C1": "PM_C1_OpenP1", "C0": "PM_C0_Grouped"}
+          "C4": "PM_C4_OpenP1", "C1": "PM_C1_OpenP1", "C0": "PM_C0_Grouped",
+          "C2": "PM_C2_Caps_OpenP1"}
 # C0 repeats the original pin groups using the same light setup as C4 and C1.
-SCREEN = ("C4", "C1", "C0")
+SCREEN = ("C4", "C1", "C0", "C2")
 FORMULATION = "AC Magnetic APhi"
 FREQ = 500000
 
@@ -212,7 +213,7 @@ def case_driver(case):
 
 def driver_options(case):
     # B and the original C driver both have a working default configuration.
-    return {"case": case} if case in ("C4", "C1") else {}
+    return {"case": case} if case in ("C4", "C1", "C2") else {}
 
 
 def report_sources(case, ports):
@@ -275,7 +276,7 @@ def build(desktop, case, directory, log):
         raise RuntimeError("Native validation failed. Inspect Message Manager before any solve.")
     if case in SCREEN:
         primary = "P1 grouped at 0 A" if case == "C0" else "P1 copper with NO port or ground"
-        contacts = "01 only" if case == "C1" else "01-04"
+        contacts = {"C1": "01 only", "C2": "one broad cap pin"}.get(case, "01-04")
         log("Validated "+label+". No solve started. Verify "+primary+", S1 1 A peak, contacts "+
             contacts+" per end, displacement OFF and PM_OuterFlux. Check Setup1 for 500 kHz, "
             "Solve Fields Only and 7 maximum passes. Skip Matrix1. Resolve checks and generate "

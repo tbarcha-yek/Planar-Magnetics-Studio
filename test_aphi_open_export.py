@@ -18,7 +18,7 @@ class Reports:
         self.freq = 500000
         self.data = {"SolidLoss": .004}
         for port in source_ports(case):
-            count = 1 if case == "C1" else 4
+            count = 1 if case in ("C1", "C2") else 4
             secondary = port.endswith("W02")
             for n in range(1, count+1):
                 current = 1./count if secondary else 0.

@@ -1,6 +1,26 @@
 # PM_FWX_01 · AC Magnetic A-Phi · AEDT 2026 R1.4
 
-**For the open-primary experiment, start with 05 and then run 06.** Each builder creates a new project and a fresh layout database. You start the solve. Keep the saved Case C and T-Omega R2 projects intact.
+**If you already ran C1, go straight to 09 for C2.** Each builder creates a new project and a fresh layout database. You start the solve. Keep the previous projects and their layout databases intact.
+
+## C2 · Two short copper caps on the secondary
+
+Use **Tools → Run Script** in AEDT 2026 R1.4 with Maxwell 3D and HFSS 3D Layout available. Extract the whole ZIP into a new short writable folder such as `C:\FWX\caps`. Keep the helpers together, including `_layout.inc`.
+
+1. Run **`09_build_C2_caps.py`**. Look for `PM_C2_Caps_OpenP1` and the new `runs\C2_*\run_log.txt`. P1 retains its copper, with no caps, excitation or reference. S1 has one `PM_W02` proxy, **1 A peak total at 0°** with an ideal ground return. Verify global displacement current off, PM_OuterFlux, insulating ferrite and **Setup1** at 500 kHz. Use Solve Fields Only with 4–7 passes, 20% refinement and a 1% energy target. Skip Matrix1.
+2. Use **Show Layout** to inspect L01 and `PM_S1_Caps`. The two solid copper discs should sit directly on the four lands at each end. The middle cluster V008 remains uncovered. All 36 holes stop at the PCB surfaces. The caps cover the openings from above and leave the bores inside the PCB hollow.
+3. Right-click **Setup1 → Generate Mesh**. Check for errors and skipped pads. In **Maxwell 3D → [Boundary Display (Solver View)](https://ansyshelp.ansys.com/public/views/secured/electronics/v261/en/subsystems/maxwell/content/Modeler/VisualizationforLayoutComponentsinHFSS3D.htm)**, show the two individual terminal assignments. Look at both the top and side views. The intended assignment is one broad circular area on each cap top. **Stop before Analyze** if a terminal is tiny, offset, on a sidewall or at the PCB surface, if a bore passes through a cap, or if either cap is disconnected. Save the two views and the build log in that case.
+4. Once the checks pass, analyze **Setup1**, save the project, clear the Fields Calculator stack and run **`03_export_active.py` from this same kit**. Open `runs\export_*\summary.txt`. Keep the convergence table, `board_boxes.csv` and `run_log.txt`. Keep `PM_Windings.aedb` with the project.
+
+| S1 terminal suffix | Via cluster | Global center (X, Y) in mm | Top Z in mm |
+| --- | --- | --- | --- |
+| `PM_W02_IN_01` | V007 | (+2.581950, 10.745890) | 2.140 |
+| `PM_W02_OUT_01_ref` | V009 | (−2.581950, 10.745890) | 2.140 |
+
+In C2, `01` labels one centered pad covering the cluster. Each hole-free pad on the extra signal layer forms a **1.955 mm diameter × 0.100 mm high** cap and serves as the layout pin. The cap uses the same 100 °C copper conductivity as the board (44.1301281 MS/m). This is a copper contact experiment. A real solder joint may have a different shape and conductivity. The EDB pad size alone cannot confirm the meshed terminal area.
+
+**Compare C2 with C1 using the PCB row.** The 70 PCB boxes end at z = 2.040 mm. Separate integrations from z = 2.040 to 2.140 mm give IN and OUT cap losses. The exporter checks their sum against the full cap layer and compares **PCB + caps** to native Solid Loss and terminal power. Review any CHECK entries and the last few loss values by pass. Good power balance and energy convergence alone do not establish loss convergence.
+
+C2 changes both the contact area and the physical connection between the four lands at each end. The OUT cap in particular ties the four V009 lands together on top. Changes in measured PCB heat can reflect that new path as well as redistribution at the feed. Use **Export Via Current** on V007, V008 and V009 to investigate any remaining imbalance.
 
 ## Quick test of the terminal connections
 
@@ -10,9 +30,10 @@ Use **Tools → Run Script** in AEDT 2026 R1.4. Extract the whole ZIP into a new
 | --- | --- | --- | --- | --- |
 | 1 | `05_build_C4_open.py` | `PM_C4_OpenP1` | No port, reference or pin groups | Original four, 01–04 |
 | 2 | `06_build_C1_single.py` | `PM_C1_OpenP1` | Same open primary as C4 | Only 01 on IN and 01 on OUT |
+| 3 | `09_build_C2_caps.py` | `PM_C2_Caps_OpenP1` | Same open primary as C4 | One solid centered copper cap per end |
 | Optional control | `07_build_C0_control.py` | `PM_C0_Grouped` | Original two four-pin groups, 0 A and ideal ground | Original four, 01–04 |
 
-The three setups use **Solve Fields Only**, 4–7 adaptive passes, 20% refinement per pass, a 1% energy target and one converged pass. They skip Matrix1. These limits reduce expected work and do not guarantee completion time or loss convergence. The original 01 and 02 launchers retain the full settings.
+All four setups use **Solve Fields Only**, 4–7 adaptive passes, 20% refinement per pass, a 1% energy target and one converged pass. They skip Matrix1. These limits reduce expected work and do not guarantee completion time or loss convergence. The original 01 and 02 launchers retain the full settings.
 
 1. Run the builder. Check the new project's `run_log.txt`. In C4 and C1, **Excitations** should show one proxy for `PM_W02`. The P1 net and its 24 plated barrels must still be present. S1 uses 1 A peak at 0° and an ideal ground return. All cases use 500 kHz and copper conductivity 44.1301281 MS/m for 100 °C.
 2. Check global displacement current OFF, the insulating ferrite threshold, `PM_OuterFlux` and **Setup1** settings above. Use [the layout checks below](#case-c-layout-and-mesh) for placement and **Generate Mesh**. Skip extra local refinement for these tests. Stop if any pad is skipped or placement or meshing fails.
@@ -88,7 +109,7 @@ Count **eight signals and eight grounds**. The full first signal is typically `P
 
 ### Case C layout and mesh
 
-**If Maxwell reports a box from −1 to +1 mm on every axis**, the build treats it as an unavailable placement measurement. Verify the expected proxy ports (one in C4 and C1, two in C and C0) and the EDB layer checks. The script never moves or rescales the layout from that reading.
+**If Maxwell reports a box from −1 to +1 mm on every axis**, the build treats it as an unavailable placement measurement. Verify the expected proxy ports (one in C4, C1 and C2, two in C and C0) and the EDB layer checks. The script never moves or rescales the layout from that reading.
 
 1. In the layout component's **General** properties verify Global as the handle and target coordinate system, with zero position offset.
 2. Right-click the component → **Show Layout**. Use **Object Attributes → Layer** to display L11 and L01. Snap to the lower face of L11 and the upper face of L01 in Global mm. Verify z = 0 and 2.04 mm respectively. Check that the apertures line up with the core.

@@ -32,6 +32,8 @@ class KitTests(TestCase):
             for fixture in ("B", "C"):
                 self.assertTrue(callable(driver["case_driver"](fixture)["build"]))
             self.assertEqual(driver["case_driver"]("C")["layout_spec"](), _pads.layout_spec())
+            self.assertEqual(driver["case_driver"]("C2")["layout_spec"](case="C2"),
+                             _pads.layout_spec(case="C2"))
             self.assertTrue(callable(driver["load"]("_export")["export"]))
 
     def test_setup_and_matrix(self):
@@ -99,6 +101,7 @@ class KitTests(TestCase):
         run = runpy.run_path
         for case, launcher, pins in (("C4", "05_build_C4_open.py", (1, 2, 3, 4)),
                                      ("C1", "06_build_C1_single.py", (1,)),
+                                     ("C2", "09_build_C2_caps.py", (1,)),
                                      ("C0", "07_build_C0_control.py", None)):
             with self.subTest(case=case), TemporaryDirectory() as folder:
                 with ZipFile(build_kit.ARCHIVE) as archive:
@@ -117,7 +120,8 @@ class KitTests(TestCase):
                 ed.GetModelUnits.return_value = "mm"
                 ed.GetActiveCoordinateSystem.return_value = "Global"
                 ed.GetFaceIDs.return_value = [1, 2, 3, 4, 5, 6]
-                ed.GetModelBoundingBox.return_value = [-13.701725]*2+[0, 13.701725, 13.701725, 2.04]
+                top = 2.14 if case == "C2" else 2.04
+                ed.GetModelBoundingBox.return_value = [-13.701725]*2+[0, 13.701725, 13.701725, top]
                 b, setup, tree = MagicMock(), MagicMock(), MagicMock()
                 d.GetModule.side_effect = {"BoundarySetup": b, "AnalysisSetup": setup,
                                            "ReportSetup": Reports(case)}.__getitem__
@@ -135,6 +139,10 @@ class KitTests(TestCase):
 
                 def create_layout(desktop, path, spec):
                     self.assertEqual(spec.get("port_pins"), {"S1": pins} if pins else None)
+                    self.assertEqual("contact_layer" in spec, case == "C2")
+                    if case == "C2":
+                        self.assertEqual(spec["contact_layer"]["name"], "PM_S1_Caps")
+                        self.assertEqual(spec["contact_diameter_mm"], 1.955)
                     return "PCB.aedb", [p for p in spec["windings"] if not pins or p[0] == "S1"]
 
                 def load(path, *args, **kwargs):
@@ -159,6 +167,11 @@ class KitTests(TestCase):
                 project.Save.assert_called_once()
                 runs = Path(folder) / "runs"
                 self.assertEqual(len(list(runs.glob(case + "_*/run_log.txt"))), 1)
+                if case == "C2":
+                    log = next(runs.glob("C2_*/run_log.txt")).read_text()
+                    self.assertIn("Boundary Display (Solver View)", log)
+                    self.assertIn("V008 stays uncapped", log)
+                    self.assertNotIn("0.14 mm", log)
                 result = next(runs.glob("export_*/summary.txt")).read_text()
                 self.assertIn(kit.LABELS[case], result)
                 self.assertIn("Native Solid Loss   4 mW", result)
