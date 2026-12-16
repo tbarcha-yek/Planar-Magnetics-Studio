@@ -1,5 +1,9 @@
 # Maxwell transformer tests
 
+## PM_FWX_01 secondary-only A-Phi comparison (AEDT 2026 R1)
+
+[Download both cases and the shared exporter](aphi_2026/PM_FWX_01_APhi_2026.zip) and follow the [run guide](aphi_2026/README.md). Start with B, the four-lead R2 fixture. Then run C with direct PCB contacts. Both use P1 at 0 A and S1 at 1 A peak at 500 kHz. The builders stop before the solve.
+
 ## Open-secondary RLC validation
 
 [Download the PM_FWX_01 test package](rlc_validation/PM_FWX_01_AEDT_RLC_Validation.zip) and extract it to a writable folder. Follow the [500 kHz comparison guide](rlc_validation/README.md). **Maxwell 3D is sufficient for scripts 01–05.** Scripts 11–13 provide an optional HFSS cross-check.

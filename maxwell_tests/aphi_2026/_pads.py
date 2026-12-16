@@ -1,0 +1,147 @@
+# -*- coding: utf-8 -*-
+"""Case C: single-cell EDB with top contacts. Called by the A-Phi launcher."""
+from __future__ import print_function
+
+import copy
+import os
+import runpy
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PORTS = (("P1", "PM_W01"), ("S1", "PM_W02"))
+PEAK_A = {"P1": 0., "S1": 1.}
+
+
+def _runtime():
+    # The portable kit carries only the layout part of the Studio export.
+    # In the repo, load the existing export under a non-main name. Its
+    # four-solve launcher must never run as part of this single-drive case.
+    path = os.path.join(HERE, "_layout.inc")
+    if not os.path.isfile(path):
+        path = os.path.join(os.path.dirname(HERE), "pm_fwx_01_pad_ports.py")
+    if not os.path.isfile(path):
+        raise IOError("Missing EDB helpers. Extract the full A-Phi kit before running C.")
+    return runpy.run_path(path, run_name="_pm_layout_source")
+
+
+def layout_spec(runtime=None):
+    """Use the exact R2 barrel OD and orient the EDB pin groups like the wall sources."""
+    if runtime is None:
+        runtime = _runtime()
+    spec = copy.deepcopy(runtime["PAD_MODEL"]["layout"])
+    spec.update(runtime["LEGACY_BARREL_CONTACTS"])
+    if ([tuple(item) for item in spec["windings"]] != list(PORTS) or
+            abs(spec["sigma_S_m"] - 44130128.1) > .01 or
+            abs(spec["er"] - 3.4) > 1.e-9 or len(spec["cutouts"]) != 3):
+        raise ValueError("Unexpected PM_FWX_01 layout, winding order or material.")
+    spec["sigma_S_m"] = 44130128.1
+    layers = [x for x in spec["layers"] if x["signal"]]
+    if len(layers) != 11 or len(spec["foils"]) != 11 or len(spec["sites"]) != 9:
+        raise ValueError("Expected 11 copper levels and nine via clusters.")
+    for i, layer in enumerate(layers):
+        if (layer["name"] != "L%02d" % (i + 1) or
+                abs(layer["z_mm"] - (10-i)*.197) > 1.e-8 or
+                abs(layer["thickness_mm"] - .070) > 1.e-8):
+            raise ValueError("Wrong copper thickness or elevation on " + layer["name"])
+    bore = spec["drill_mm"] * (1. - spec["plating_percent"]/100.)
+    offset, radius = spec["contact_offset_mm"], spec["contact_diameter_mm"] / 2.
+    if (abs(spec["land_diameter_mm"] - .5) > 1.e-9 or
+            abs(spec["drill_mm"] - .5) > 1.e-9 or abs(bore - .43) > 1.e-9 or
+            radius <= 0. or offset - radius <= .215 or offset + radius >= .250):
+        raise ValueError("The contact must fit on the 35 um barrel wall without enlarging it.")
+
+    # The layout generator uses 'in' for its positive electrode. R2's
+    # positive terminals are P1 OUT and S1 IN, both on the +X side.
+    expected = {("P1", "in"): (6.144233, -9.186350), ("P1", "out"): (-6.144233, -9.186350),
+                ("S1", "in"): (2.581950, 10.745890), ("S1", "out"): (-2.581950, 10.745890)}
+    for site in spec["sites"]:
+        if len(site["barrels"]) != 4:
+            raise ValueError("Each R2 via cluster must include four plated holes.")
+        if site["kind"] == "link":
+            continue
+        if site["winding"] == "P1":
+            site["kind"] = {"in": "out", "out": "in"}[site["kind"]]
+        xy = expected.pop((site["winding"], site["kind"]))
+        if any(abs(sum(axis)/4. - ref) > 1.e-6 for axis, ref in zip(zip(*site["barrels"]), xy)):
+            raise ValueError("Port center or polarity differs from the R2 wall fixture.")
+    if expected:
+        raise ValueError("Missing a terminal cluster in the pad layout.")
+    return spec
+
+
+def _check_position(editor, log):
+    # The PCB must be the only geometry at this stage. Some releases do
+    # not expose a usable bounding box for an imported layout component.
+    try:
+        box = [float(x) for x in editor.GetModelBoundingBox()]
+        if len(box) != 6 or not all(abs(x) < 1.e6 for x in box) or box[5] <= box[2]:
+            raise ValueError("missing layout extent")
+    except Exception as exc:
+        log("CHECK layout bounds manually: global XY centered, L11 bottom 0 mm, "
+            "L01 top 2.04 mm. Bounding box unavailable (%s)." % exc)
+        return
+    log("Layout-only bounding box (mm): %s" % box)
+    half = 13.701725
+    if abs(box[2]) > .01 or abs(box[5] - 2.04) > .01:
+        raise ValueError("Check Global placement, EDB heights and units before solving case C.")
+    if any(abs(abs(box[i])-half) > .01 for i in (0, 1, 3, 4)):
+        # A virtual component may expose copper instead of laminate bounds.
+        log("CHECK Confirm the PCB outline spans +/-13.701725 mm on X and Y, "
+            "centered at Global (0,0). See layout bounds in run_log.txt.")
+
+
+def check_ports(design, log, runtime=None):
+    """Read back the two imported proxy ports without changing a saved design."""
+    if runtime is None:
+        runtime = _runtime()
+    tree = design.GetChildObject("Excitations")
+    try:
+        ports = runtime["_pad_proxy_names"](design, PORTS)
+    except Exception:
+        log("CHECK proxy definitions. Actual excitation names: %s" % list(tree.GetChildNames()))
+        raise
+    read = runtime["_pad_read_si"]
+    for key, definition in PORTS:
+        node = tree.GetChildObject(ports[key])
+        props = list(node.GetPropNames())
+        if (str(node.GetPropValue("Excitation Type")).strip().lower() != "current" or
+                str(node.GetPropValue("Negative Terminal")).strip().lower() != "ideal ground"):
+            raise ValueError("Expected Current and Ideal Ground on " + ports[key])
+        current = read(node.GetPropValue("Current"), "A")
+        if not abs(current - PEAK_A[key]) <= 1.e-10:
+            raise ValueError("Unexpected peak current on " + ports[key])
+        phases = [p for p in props if str(p).strip().lower() in
+                  ("phase", "current phase", "phase angle")]
+        for p in phases:
+            if not abs(read(node.GetPropValue(p), "deg")) <= 1.e-9:
+                raise ValueError("Nonzero phase on " + ports[key])
+        if not phases:
+            log("CHECK 0 deg manually. No phase property exposed for " + ports[key])
+        log("%s %s = %s, %g A peak, Ideal Ground." % (key, definition, ports[key], current))
+    return ports
+
+
+def build(project, design, directory, log, desktop):
+    """Build on a fresh mm design. The caller owns the setup and validation."""
+    runtime = _runtime()
+    spec = layout_spec(runtime)
+    editor = design.SetActiveEditor("3D Modeler")
+    if editor.GetModelUnits() != "mm" or editor.GetActiveCoordinateSystem() != "Global":
+        raise ValueError("Case C requires Global coordinates in mm.")
+    log("C: creating 11-layer PCB. Keep PM_Windings.aedb with the project. "
+        "Requires HFSS 3D Layout and Maxwell 3D.")
+    path, bindings = runtime["build_pad_layout"](desktop, directory, spec)
+    log("EDB %s. 36 barrels, 0.50/0.43 mm OD/ID. Four top contacts per electrode. "
+        "Lossless laminate er 3.4 for displacement OFF." % path)
+    runtime["_pad_insert_component"](project, editor, path)
+    _check_position(editor, log)
+    runpy.run_path(os.path.join(HERE, "_r2_geometry.py"))["core_and_region"](project, editor)
+    log("Proxy positives: P1 OUT and S1 IN (+X). Negative terminals at -X. "
+        "No external copper, no bridge. P1 is a zero-current port.")
+    ports = runtime["_pad_proxy_names"](design, bindings)
+    runtime["_pad_set_drives"](design, ports, dict((k, ("Current", v)) for k, v in PEAK_A.items()))
+    ports = check_ports(design, log, runtime)
+    log("CHECK imported port directions, layer alignment and layout mesh. "
+        "R2 native face IDs cannot seed the layout. Refine P1 on L02/L10 in "
+        "3D Layout for the 0.16 mm mesh comparison.")
+    return {"ports": ports, "grounds": {}}

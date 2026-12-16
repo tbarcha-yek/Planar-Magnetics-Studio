@@ -1,0 +1,255 @@
+# -*- coding: utf-8 -*-
+"""Native Maxwell AC Magnetic A-Phi. No Analyze commands in this kit."""
+from __future__ import print_function
+import io
+import math
+import os
+import re
+import runpy
+import tempfile
+import traceback
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LABELS = {"B": "PM_B_Wall_R2", "C": "PM_C_Pads"}
+FORMULATION = "AC Magnetic APhi"
+FREQ = 500000
+
+
+def load(name):
+    # AEDT reuses the interpreter, so avoid importing an older copy from sys.path.
+    return runpy.run_path(os.path.join(HERE, name + ".py"))
+
+
+def aphi(d):
+    if not d or d.GetDesignType() != "Maxwell 3D":
+        return False
+    text = (u"%s" % d.GetSolutionType()).lower().replace(u"\u03c6", "phi").replace(u"\u03d5", "phi")
+    return re.sub("[^a-z]", "", text) in ("acmagneticaphi", "acmagneticaphiformulation",
+                                         "eddycurrentaphi", "eddycurrentaphiformulation")
+
+
+def blank(d):
+    ed = d.SetActiveEditor("3D Modeler")
+    return (not any(list(ed.GetObjectsInGroup(g) or []) for g in ("Solids", "Sheets", "Lines"))
+            and not list(d.GetModule("BoundarySetup").GetExcitations() or [])
+            and not list(d.GetModule("AnalysisSetup").GetSetups() or []))
+
+
+def new_design(desktop, label, log):
+    # A known-empty template can bypass release-specific solution type aliases.
+    source = None
+    try:
+        old = desktop.GetActiveProject()
+        active = old.GetActiveDesign() if old else None
+        if aphi(active) and blank(active):
+            source = old, active.GetName().split(";")[-1]
+    except Exception as exc:
+        log("No usable blank template. " + str(exc))
+    if source:
+        source[0].CopyDesign(source[1])
+    project = desktop.NewProject()
+    if source:
+        project.Paste()
+        names = [s.split(";")[-1] for s in (project.GetTopDesignList() or [])]
+        if len(names) != 1:
+            raise RuntimeError("Expected exactly one copied blank design in the new project.")
+        d = project.SetActiveDesign(names[0])
+        if names[0] != label:
+            d.RenameDesignInstance(names[0], label)
+    else:
+        try:
+            project.InsertDesign("Maxwell 3D", label, "AC Magnetic", "")
+            project.SetActiveDesign(label).SetSolutionType(FORMULATION)
+        except Exception as exc:
+            raise RuntimeError("Design creation failed. Activate a blank AC Magnetic A-Phi design and retry. "
+                               + str(exc))
+    d = project.SetActiveDesign(label)
+    if not aphi(d) or not blank(d):
+        raise RuntimeError("Could not verify an empty Maxwell 3D AC Magnetic A-Phi design. "
+                           "Activate a blank A-Phi design and retry.")
+    log(u"Native formulation = %s" % d.GetSolutionType())
+    d.SetActiveEditor("3D Modeler").SetModelUnits(
+        ["NAME:Units Parameter", "Units:=", "mm", "Rescale:=", False])
+    try:
+        d.SetConductivityThreshold(1.e30, 1.)
+        log("Requested material thresholds 1e30 and 1 S/m. Ferrite conductivity 0.2 S/m.")
+    except Exception as exc:
+        log("CHECK Design Settings > Material Thresholds. Set 1e30 and 1 S/m. " + str(exc))
+    return project, d
+
+
+def terminals(case, ports):
+    """P1 then S1. Proxy ports expose a pair of separate matrix terminals."""
+    if len(ports) != 2 or set(ports) != set(("P1", "S1")) or not all(ports.values()):
+        raise ValueError("Expected exactly two winding names.")
+    names = [str(ports[k]) for k in ("P1", "S1")]
+    if len(set(names)) != 2:
+        raise ValueError("Duplicate winding port.")
+    if case == "B":
+        return names, ["pri_ref", "sec_ref"]
+    if case != "C":
+        raise ValueError("Unknown fixture.")
+    return [p+"_Pos" for p in names], [p+"_Neg" for p in names]
+
+
+def assign_matrix(d, signals, grounds):
+    # Maxwell Scripting Guide 2026 R1, AssignMatrix, AC Magnetic A-Phi.
+    # Use one copy of each physical path. The turns are drawn in the geometry.
+    entries = [["NAME:MatrixEntry", "Source:=", name, "NumberOfTurns:=", "1"]
+               for name in signals]
+    d.GetModule("MaxwellParameterSetup").AssignMatrix([
+        "NAME:Matrix1",
+        ["NAME:RLMatrix", ["NAME:MatrixEntry"] + entries,
+         ["NAME:MatrixGroup"], "GroundSources:=", ",".join(grounds)],
+        ["NAME:GCMatrix", ["NAME:MatrixEntry"], ["NAME:MatrixGroup"], "GroundSources:=", ""]])
+
+
+def configure(d, signals, grounds, log):
+    # Eddy currents are automatic in AC A-Phi. Displacement is a domain flag.
+    d.GetModule("BoundarySetup").SetEddyEffect(
+        ["NAME:Eddy Effect Setting", ["NAME:EddyEffectVector", "Displacement Current:=", False]])
+    d.GetModule("AnalysisSetup").InsertSetup(FORMULATION, [
+        "NAME:Setup1", "Enabled:=", True, ["NAME:MeshLink", "ImportMesh:=", False],
+        "MaximumPasses:=", 15, "MinimumPasses:=", 5, "MinimumConvergedPasses:=", 2,
+        "PercentRefinement:=", 30, "SolveFieldOnly:=", False, "PercentError:=", 0.5,
+        "SolveMatrixAtLast:=", True, "UseNonLinearIterNum:=", False,
+        "NonLinearResidual:=", 0.0001, "Frequency:=", "%dHz" % FREQ,
+        "HasSweepSetup:=", False, "SaveAllFields:=", True])
+    log("Matrix1 RL signals P1,S1 = %s. Grounds = %s." % (signals, grounds))
+    try:
+        assign_matrix(d, signals, grounds)
+    except Exception as exc:
+        log("CHECK Matrix1 assignment failed. " + str(exc))
+        log("CHECK Set Parameters > Assign > Matrix manually BEFORE solving. Use the RL signals "
+            + str(signals) + " and grounds " + str(grounds) + ". Leave GC empty. Validate again.")
+
+
+def check(d, case, log):
+    if not aphi(d) or d.GetName().split(";")[-1] != LABELS[case]:
+        raise ValueError("Activate the unmodified PM_B_Wall_R2 or PM_C_Pads AC Magnetic A-Phi design.")
+    ed = d.SetActiveEditor("3D Modeler")
+    if ed.GetActiveCoordinateSystem() != "Global" or str(ed.GetModelUnits()).lower() != "mm":
+        raise ValueError("Use Global coordinates and mm.")
+    if "Setup1" not in list(d.GetModule("AnalysisSetup").GetSetups() or []):
+        raise ValueError("Missing Setup1.")
+    try:
+        setup = d.GetChildObject("Analysis").GetChildObject("Setup1")
+        if "Frequency" not in list(setup.GetPropNames() or []):
+            raise ValueError("Frequency not exposed.")
+        hz = float(setup.GetPropSIValue("Frequency"))
+        if math.isnan(hz):
+            raise ValueError("Frequency not available.")
+    except Exception:
+        log("CHECK Verify Setup1 is 500 kHz. Frequency readback unavailable.")
+    else:
+        if not abs(hz-FREQ) < 0.01:
+            raise ValueError("Expected 500 kHz. Found %s Hz." % hz)
+    solids = set(ed.GetObjectsInGroup("Solids") or [])
+    known = set(("CORE_TOP", "CORE_BOT", "Region"))
+    if case == "B":
+        known.update(("P1", "S1", "PCB"))
+    if ((case == "B" and solids != known) or not known.issubset(solids)
+            or (case == "C" and solids.intersection(("P1", "S1", "PCB")))):
+        raise ValueError("Unexpected geometry. Verify the active project and the supplied fixture.")
+    boundary = d.GetModule("BoundarySetup")
+    missing = []
+    for name in sorted(known):
+        try:
+            state = str(boundary.GetDisplacementCurrent(name)).strip().lower()
+        except Exception:
+            state = ""
+        if state in ("true", "1", "-1"):
+            raise ValueError("Displacement current reads ON for "+name+". This comparison requires OFF.")
+        if state not in ("false", "0"):
+            missing.append(name)
+    if missing:
+        log("CHECK Verify global displacement OFF. No readback on "+", ".join(missing))
+    else:
+        log("Displacement reads OFF on "+", ".join(sorted(known)))
+    return ed
+
+
+def case_driver(case):
+    return load("_boundary" if case == "B" else "_pads")
+
+
+def build(desktop, case, directory, log):
+    label = LABELS[case]
+    project, design = new_design(desktop, label, log)
+    path = os.path.join(directory, "FWX_" + case + "_" + uuid.uuid4().hex[:8] + ".aedt")
+    project.SaveAs(path, False)
+    log("New project " + path)
+    driver = case_driver(case)
+    args = (project, design, directory, log)
+    if case == "C":
+        args += (desktop,)
+    data = driver["build"](*args)
+    signals, grounds = terminals(case, data["ports"])
+    if case == "B" and grounds != [data["grounds"][k] for k in ("P1", "S1")]:
+        raise ValueError("Unexpected wall voltage references.")
+    configure(design, signals, grounds, log)
+    project.Save()
+    check(design, case, log)
+    if driver["check_ports"](design, log) != data["ports"]:
+        raise ValueError("Excitations changed during setup.")
+    if int(design.ValidateDesign()) != 1:
+        try:
+            for msg in desktop.GetMessages(project.GetName(), label, 2) or []:
+                log(u"AEDT: %s" % msg)
+        except Exception as exc:
+            log("Message readback unavailable. " + str(exc))
+        raise RuntimeError("Native validation failed. Inspect Message Manager before any solve.")
+    log("Validated "+label+". No solve started. Inspect Matrix1 RL, displacement OFF, "
+        "P1 0 A, S1 1 A peak and the mesh before analyzing Setup1.")
+
+
+def export(desktop, directory, log):
+    project = desktop.GetActiveProject()
+    design = project.GetActiveDesign() if project else None
+    label = design.GetName().split(";")[-1] if design else ""
+    matches = [case for case in LABELS if LABELS[case] == label]
+    if not matches:
+        raise ValueError("Activate the saved PM_B_Wall_R2 or PM_C_Pads design.")
+    case = matches[0]
+    ed = check(design, case, log)
+    ports = case_driver(case)["check_ports"](design, log)
+    signals, grounds = terminals(case, ports)
+    log("Expected Matrix1 signal names %s, grounds %s." % (signals, grounds))
+    title = "%s / %s" % (project.GetName(), label)
+    load("_export")["export"](design, ed, case, signals, title, directory, log)
+
+
+def run(desktop, action):
+    root = os.path.join(HERE, "runs")
+    if not os.path.isdir(root):
+        os.makedirs(root)
+    directory = tempfile.mkdtemp(prefix=action+"_", dir=root)
+    path = os.path.join(directory, "run_log.txt")
+
+    def log(msg):
+        with io.open(path, "a", encoding="utf-8") as f:
+            f.write(u"%s\n" % msg)
+        if msg.startswith(("CHECK", "Validated", "Results", "Matrix1 RL")):
+            desktop.AddMessage("", "", 1 if msg.startswith("CHECK") else 0, msg)
+
+    desktop.AddMessage("", "", 0, "PM_FWX_01 A-Phi folder " + directory)
+    try:
+        version = str(desktop.GetVersion())
+        log("PM_FWX_01 "+action+" | AEDT "+version+" | 500 kHz, 100 C, P1 0 A, S1 1 A peak")
+        year = re.search(r"(20\d\d)\b", version)
+        if year and int(year.group(1)) < 2026:
+            raise ValueError("Use AEDT 2026 R1 or later for this kit.")
+        if action in LABELS:
+            if len(directory) > 130:
+                log("CHECK Long path. Prefer a short writable path such as C:\\FWX before solving.")
+            build(desktop, action, directory, log)
+        elif action == "export":
+            export(desktop, directory, log)
+        else:
+            raise ValueError("Unknown A-Phi action.")
+    except Exception:
+        log(traceback.format_exc())
+        desktop.AddMessage("", "", 2, "Incomplete "+action+". See "+path)
+        raise
+    return directory
