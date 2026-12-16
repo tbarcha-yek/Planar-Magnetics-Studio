@@ -1,4 +1,6 @@
 """Replay the EDB contact calls and the Maxwell import without an AEDT install."""
+import json
+import runpy
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -47,7 +49,13 @@ class OpenPorts(TestCase):
         group = cell.Hierarchy.PinGroup
         group.Create.side_effect = lambda layout, name, pins: edb_object(name)
         terminal = cell.Terminal.PinGroupTerminal
-        terminal.Create.side_effect = lambda layout, net, name, g, ref: edb_object(name)
+        self.port_terms = {}
+
+        def create_terminal(layout, net, name, g, ref):
+            self.port_terms[name] = edb_object(name)
+            return self.port_terms[name]
+
+        terminal.Create.side_effect = create_terminal
         layers = [edb_object(name) for _, name, _, mat in self.runtime["_pp_stackup"](spec)
                   if mat == "PM_Pad_Cu"]
         modules = {"System": SimpleNamespace(Array={float: list}),
@@ -95,6 +103,26 @@ class OpenPorts(TestCase):
             self.assertAlmostEqual(pt[1], .010745890, places=12)
         self.assertEqual(terminals, [("S1", "PM_W02", "PM_W02_in", False),
                                      ("S1", "PM_W02_Ref", "PM_W02_out", True)])
+
+    def test_packaged_c2r_swaps_roles_at_fixed_c2_pins(self):
+        spec = pads.layout_spec(self.runtime, "C2")
+        _, instances, groups, _ = self._contacts(spec)
+        with TemporaryDirectory() as folder, ZipFile(build_kit.ARCHIVE) as archive:
+            script = archive.extract("10_build_C2R_swap.py", folder)
+            self.runtime = runpy.run_path(script)
+        swap = self.runtime["C2_MODEL"]
+        self.assertEqual(swap, json.loads(json.dumps(spec)))
+        bindings, actual, contacts, terminals = self._contacts(swap)
+        self.assertEqual(list(map(tuple, bindings)), [("S1", "PM_W02")])
+        self.assertEqual(actual, instances)
+        self.assertEqual(contacts, groups)
+        self.assertEqual(terminals, [("S1", "PM_W02_Ref", "PM_W02_in", True),
+                                     ("S1", "PM_W02", "PM_W02_out", False)])
+        source, ref = self.port_terms["PM_W02"], self.port_terms["PM_W02_Ref"]
+        source.SetReferenceTerminal.assert_called_once_with(ref)
+        source.SetImpedance.assert_called_once_with(50.)
+        ref.SetReferenceTerminal.assert_not_called()
+        self.contact.SetHoleParameters.assert_not_called()
 
     def test_c2_wrong_range_or_extra_pin_fails(self):
         spec = pads.layout_spec(self.runtime, "C2")

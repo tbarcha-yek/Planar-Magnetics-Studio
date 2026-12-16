@@ -2,6 +2,20 @@
 
 **If you already ran C1, go straight to 09 for C2.** Each builder creates a new project and a fresh layout database. You start the solve. Keep the previous projects and their layout databases intact.
 
+## C2R · Check unequal terminal footprints before solving
+
+If C2 shows unequal terminal patches, run **`10_build_C2R_swap.py`** with **Tools → Run Script**. This standalone script creates `PM_C2R_Swap_OpenP1` in a separate project. It keeps the C2 copper, pin names and positions fixed and swaps the S1 source and reference. P1 stays open.
+
+1. Open **Maxwell 3D → Boundary Display (Solver View)**. Maxwell generates the initial mesh if needed. Skip Analyze and the exporter for this check.
+2. Show the two individual terminals on `PM_S1_Caps`. Compare the same top view in both projects with +X to the right. Use pin names and positions to identify the terminals, since colors can change.
+
+| Physical site | C2 | C2R |
+| --- | --- | --- |
+| Left, V009 | `OUT_01_ref` | `OUT_01` |
+| Right, V007 | `IN_01` | `IN_01_ref` |
+
+If the small patch moves from V007 to V009, it follows the source role. If it stays on V007, investigate local geometry and meshing. The highlights show initial assignments. Current density and loss require a field solution.
+
 ## C2 · Two short copper caps on the secondary
 
 Use **Tools → Run Script** in AEDT 2026 R1.4 with Maxwell 3D and HFSS 3D Layout available. Extract the whole ZIP into a new short writable folder such as `C:\FWX\caps`. Keep the helpers together, including `_layout.inc`.
