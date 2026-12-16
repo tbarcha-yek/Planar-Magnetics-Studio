@@ -22,7 +22,17 @@ Run **`11_build_C2P_pins.py`** from a writable folder using **Tools → Run Scri
 
 Use **09 (C2)** as the baseline. Both cases keep P1 open, all 36 vias, both copper caps, a 1 A peak source at 0° on V007 and an Ideal Ground reference on V009. Leave the direction unchanged.
 
-Open **Maxwell 3D → Boundary Display (Solver View)** and show the two individual S1 terminals. Compare both footprints with C2 from +Z with +X to the right. Record whether the small patch on V007 or the larger patch on V009 changes when the pin groups are removed. This check needs only the initial mesh. Skip Analyze and the exporter.
+Open **Maxwell 3D → Boundary Display (Solver View)** and show the two individual S1 terminals. Compare both footprints with C2 from +Z with +X to the right. Record whether the small patch on V007 or the larger patch on V009 changes when the pin groups are removed. This check needs only the initial mesh. Keep a side view as well to distinguish a contact on the curved rim from a contact on the top face.
+
+### Export a saved C2P solution
+
+For a loss diagnostic, use the original C2P drive and save the completed **Setup1** solution. If C2P is already solving, let it finish. You can download [12_export_C2P.py](12_export_C2P.py) on its own and use the existing solution.
+
+1. Activate `PM_C2P_Pins_OpenP1`. Use Global coordinates and mm. Clear the Fields Calculator stack.
+2. Use **Tools → Run Script** to run **`12_export_C2P.py`** from a writable folder. It reads the saved 500 kHz fields and checks the individual `T1` and `T1_Ref` reports. It creates and removes temporary non-model boxes and calculator expressions without starting a solve or saving the project.
+3. Open `runs\export_C2P_*\summary.txt` beside the script. The PCB row excludes the caps. Compare PCB plus both caps with native Solid Loss and terminal power. Review any CHECK entries in the summary and `run_log.txt`. Keep `board_boxes.csv` and the convergence table for comparison.
+
+Script 03 handles the earlier designs. Use script 12 for C2P only. If the contacts cover the rims, interpret the results as a test of that feed geometry.
 
 ## C2 · Two short copper caps on the secondary
 
