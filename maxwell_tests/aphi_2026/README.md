@@ -9,6 +9,15 @@ Run **B first**, then C. Each builder creates and validates a new project. You s
 | 1 | `01_build_B_boundary.py` | `PM_B_Wall_R2` uses four 9.78 mm copper leads ending on the vacuum wall. Compare A-Phi with T-Omega R2. |
 | 2 | `02_build_C_pads.py` | `PM_C_Pads` uses a layout component with contacts directly on the PCB. Compare with B to investigate the fixture. |
 | After **each** solve | `03_export_active.py` | Read the active saved solution, check matrix power against integrated loss and write a compact `summary.txt`. |
+| Optional, saved C | [04_check_C_saved.py](04_check_C_saved.py) | Inspect native reports after an interrupted solve or unexpected loss. Runs standalone. |
+
+## Checking a saved Case C solution
+
+1. Keep the saved `PM_C_Pads` design active and leave Setup1 unchanged. To compare with the field export, copy **only** `04_check_C_saved.py` into the matching `runs\export_*` folder beside `summary.txt` and `board_boxes.csv`. The diagnostic can also run by itself in any writable folder.
+2. Choose **Tools → Run Script** and run that copy. The script reads existing reports without starting a solve, changing the project or using the Fields Calculator.
+3. Open `native_check.txt` in the new `C_check_*` folder beside the script. Look for native Solid Loss, available pass history, the four-pin current sums and terminal power. `details.txt` records report values, units and unavailable quantities.
+
+For this secondary-only drive, the four complex input currents should sum to approximately 0 A on P1 and 1 A peak on S1. Each return group should balance its input. Confirm the pass and frequency in **Solutions → Loss** before comparing with 03. Matching total losses check the export scale. Winding allocation, mesh convergence and the complete RL matrix still need separate checks. The sampled contact diagonals cannot replace a missing matrix.
 
 ## Run sequence
 

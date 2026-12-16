@@ -4,7 +4,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
 ARCHIVE = HERE / "PM_FWX_01_APhi_2026.zip"
-FILES = ("01_build_B_boundary.py", "02_build_C_pads.py", "03_export_active.py",
+FILES = ("01_build_B_boundary.py", "02_build_C_pads.py", "03_export_active.py", "04_check_C_saved.py",
          "_case.py", "_boundary.py", "_r2_geometry.py", "_pads.py",
          "_export.py", "_read_matrix.py", "_parallel.py", "_zones.py", "README.md")
 
