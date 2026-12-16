@@ -166,7 +166,8 @@ def losses(d, ed, case, directory, log):
 
 def summary(case, title, signals, rows, matrix, issues):
     lines = [title+"   |   "+SOLUTION, "Target 500 kHz   100 C   P1 0 A   S1 1 A peak   A-Phi   displacement OFF",
-             "B: four R2 leads" if case == "B" else "C: PCB pad ports, no leads",
+             "B: four R2 leads" if case == "B" else
+             "C: PCB pad ports, no leads. Verify 0.85 mm lands. B/R2 omit the extra lands.",
              ("Matrix1 P1, S1 = "+", ".join(signals)) if case == "B" else
              "Matrix1 expected: 4 IN signals per winding, all OUT_ref grounded"]
     if matrix:

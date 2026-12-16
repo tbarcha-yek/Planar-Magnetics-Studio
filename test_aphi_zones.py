@@ -63,15 +63,18 @@ class LayoutLossZones(unittest.TestCase):
                     # Other-winding masks must miss both disk and tab half-plane.
                     self.assertLess(max(sign * y0, sign * y1), 0., name)
                     self.assertGreater(math.hypot(max(0., x0, -x1), max(0., y0, -y1)),
-                                       9.525001, name)
+                                       9.525001 + .04, name)
 
     def test_all_barrels_and_pad_contacts_across_adjacent_layers(self):
         spec = self.layout
         r = .5 * spec["land_diameter_mm"]
-        self.assertEqual(r, .250)
-        self.assertEqual(.5 * spec["drill_mm"], r)
+        self.assertEqual(r, .425)
+        self.assertLess(.5 * spec["drill_mm"],
+                        spec["contact_offset_mm"] - .5 * spec["contact_diameter_mm"])
         self.assertLess(spec["contact_offset_mm"] + .5 * spec["contact_diameter_mm"], r)
         self.assertEqual(sum(len(s["barrels"]) for s in spec["sites"]), 36)
+        for (x, y), (u, v) in combinations([xy for s in spec["sites"] for xy in s["barrels"]], 2):
+            self.assertGreater(math.hypot(x-u, y-v), 2*r)
         for site in spec["sites"]:
             for x, y in site["barrels"]:
                 # A barrel can straddle two neighbouring boxes with the
@@ -80,4 +83,4 @@ class LayoutLossZones(unittest.TestCase):
                 for name, owner, (x0, x1, y0, y1, _, _) in self.boxes:
                     if owner != site["winding"]:
                         distance = math.hypot(max(0., x0-x, x-x1), max(0., y0-y, y-y1))
-                        self.assertGreater(distance, r, msg=(name, site["winding"], x, y))
+                        self.assertGreater(distance, r + .04, msg=(name, site["winding"], x, y))

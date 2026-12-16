@@ -1,6 +1,8 @@
 """Case C invariants. No AEDT installation required."""
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -29,8 +31,10 @@ class PadTests(TestCase):
                 self.assertTrue(callable(runtime[key]))
             self.assertEqual(pads.layout_spec(runtime), self.spec)
 
-    def test_r2_copper(self):
-        self.assertEqual(self.spec["land_diameter_mm"], .5)
+    def test_r2_foils_and_barrels_with_artwork_lands(self):
+        self.assertEqual(self.spec["land_diameter_mm"], .85)
+        self.assertAlmostEqual(self.spec["contact_diameter_mm"], .14)
+        self.assertAlmostEqual(self.spec["contact_offset_mm"], .3375)
         self.assertEqual(self.spec["drill_mm"], .5)
         self.assertAlmostEqual(self.spec["plating_percent"], 14.)
         self.assertEqual(len(native._SITES), len(self.spec["sites"]))
@@ -56,6 +60,61 @@ class PadTests(TestCase):
                 for a, b in zip(ref, actual):
                     self.assertAlmostEqual(float(a), b, places=8)
         self.assertEqual(pads.layout_spec(self.runtime), self.spec)
+
+    def test_edb_stack_has_one_continuous_laminate(self):
+        layout = self.runtime["PAD_MODEL"]["layout"]
+        self.assertEqual(len(layout["layers"]), 21)
+        strata = list(self.runtime["_pp_stackup"](self.spec))
+        dielectric = [(item, name, mat) for item, name, signal, mat in strata if not signal]
+        self.assertEqual(len(dielectric), 1)
+        sheet, name, mat = dielectric[0]
+        self.assertEqual((name, mat), ("PM_Laminate", "PM_Pad_Diel"))
+        self.assertAlmostEqual(sheet["z_mm"], 0.)
+        self.assertAlmostEqual(sheet["thickness_mm"], 2.04)
+        self.assertEqual(self.spec["cutouts"], layout["cutouts"])
+        self.assertEqual(self.spec["outline"], layout["outline"])
+        copper = [item for item, name, signal, mat in strata if signal and mat == "PM_Pad_Cu"]
+        self.assertEqual(copper, layout["layers"][::2])
+        for upper, lower in zip(copper, copper[1:]):
+            self.assertAlmostEqual(upper["z_mm"] - lower["z_mm"] - lower["thickness_mm"], .127)
+
+    def test_invalid_lands_barrels_and_contacts_fail_before_import(self):
+        layout = self.runtime["PAD_MODEL"]["layout"]
+        for override in (self.runtime["LEGACY_BARREL_CONTACTS"], {"land_diameter_mm": .49},
+                         {"contact_offset_mm": .25}, {"contact_diameter_mm": .20},
+                         {"drill_mm": .51}, {"plating_percent": 0}):
+            with self.subTest(override=override), patch.dict(layout, override):
+                with self.assertRaisesRegex(ValueError, "annular"):
+                    pads.layout_spec(self.runtime)
+
+    def test_edb_through_pad_calls_in_metres(self):
+        # Replay the captured helper up to the first padstack instance.
+        edb = Mock()
+        edb.Utility.Value = float
+        through, contact = Mock(), Mock()
+        edb.Definition.PadstackDefData.Create.side_effect = [through, contact]
+        edb.Definition.PadstackDef.Create.return_value.IsNull.return_value = False
+        edb.Definition.ComponentDef.Create.return_value.IsNull.return_value = False
+        edb.Cell.Primitive.PadstackInstance.Create.side_effect = StopIteration
+        signals = []
+        for layer in self.spec["layers"]:
+            if layer["signal"]:
+                signal = Mock()
+                signal.GetName.return_value = layer["name"]
+                signals.append(signal)
+        modules = {"System": SimpleNamespace(Array={float: list}),
+                   "System.Collections.Generic": SimpleNamespace(List=list)}
+        with patch.dict(sys.modules, modules), self.assertRaises(StopIteration):
+            self.runtime["_pp_edb_contacts"](edb, None, None, self.spec, signals, dict(pads.PORTS))
+        self.assertAlmostEqual(through.SetHoleParameters.call_args.args[1][0], .00050)
+        self.assertAlmostEqual(through.SetHolePlatingPercentage.call_args.args[0], 14.)
+        through.SetHoleRange.assert_called_once_with(edb.Definition.PadstackHoleRange.Through)
+        for data, expected, diameter in ((through, signals, .00085), (contact, signals[:1], .00014)):
+            calls = data.SetPadParameters.call_args_list
+            self.assertEqual([c.args[0] for c in calls], [s.GetName() for s in expected])
+            for c in calls:
+                self.assertAlmostEqual(c.args[3][0], diameter)
+        contact.SetHoleParameters.assert_not_called()
 
     def test_stack_checks_include_dielectric_and_copper(self):
         for index, prop in ((0, "thickness_mm"), (3, "z_mm"), (5, "thickness_mm"), (20, "z_mm")):
@@ -90,6 +149,10 @@ class PadTests(TestCase):
         editor.GetModelUnits.return_value = "mm"
         editor.GetActiveCoordinateSystem.return_value = "Global"
         editor.GetModelBoundingBox.return_value = box
+        faces = [31, 32, 33, 34, 35, 36]
+        editor.GetFaceIDs.return_value = list(map(str, faces))
+        boundary = design.GetModule.return_value
+        boundary.GetAssignment.return_value = list(reversed(faces))
         nodes = {"layout_" + name: Port({"Definition Port Name": name,
                                          "Excitation Type": "Voltage",
                                          "Negative Terminal": "Floating", "Phase": "15deg"})
@@ -118,6 +181,9 @@ class PadTests(TestCase):
         self.assertEqual(secondary["Phase"], "0deg")
         self.assertEqual(secondary["Negative Terminal"], "Ideal Ground")
         editor.CreateRegion.assert_called_once()
+        editor.GetFaceIDs.assert_called_once_with("Region")
+        boundary.AssignFluxTangential.assert_called_once_with(["NAME:PM_OuterFlux", "Faces:=", faces])
+        boundary.GetAssignment.assert_called_once_with("PM_OuterFlux")
         editor.CreateCylinder.assert_called()  # core poles only
         self.assertEqual(editor.CreateCylinder.call_count, 2)
         design.Analyze.assert_not_called()

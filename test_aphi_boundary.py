@@ -48,7 +48,12 @@ class BoundaryTest(unittest.TestCase):
         self.mesh.GetAssignment.return_value = [5, 6, 7, 8]
         self.editor = self.design.SetActiveEditor.return_value
         self.editor.GetObjectsInGroup.return_value = ["P1", "S1", "PCB", "CORE_BOT", "CORE_TOP", "Region"]
-        self.editor.GetFaceIDs.side_effect = {"P1": [1, 2, 5, 6, 7, 8], "S1": [3, 4]}.__getitem__
+        self.reg = [9, 10, 11, 12, 13, 14]
+        self.editor.GetFaceIDs.side_effect = {"P1": [1, 2, 5, 6, 7, 8], "S1": [3, 4],
+                                             "Region": self.reg}.__getitem__
+        self.assigned = {"pri": ["2"], "pri_ref": ["1"], "sec": ["3"], "sec_ref": ["4"],
+                         "PM_OuterFlux": self.reg[:]}
+        self.boundary.GetAssignment.side_effect = self.assigned.__getitem__
         self.editor.GetFaceByPosition.side_effect = face
         self.nodes = {}
         names = []
@@ -68,6 +73,11 @@ class BoundaryTest(unittest.TestCase):
     def test_source_directions_and_mesh(self):
         self.assertEqual(self.build(), {"ports": {"P1": "pri", "S1": "sec"},
                                        "grounds": {"P1": "pri_ref", "S1": "sec_ref"}})
+        self.boundary.AssignFluxTangential.assert_called_once_with(
+            ["NAME:PM_OuterFlux", "Faces:=", self.reg])
+        self.assertEqual(self.boundary.method_calls[0][0], "AssignFluxTangential")
+        self.assertEqual({c.args[0] for c in self.boundary.GetAssignment.call_args_list},
+                         set(self.assigned))
         for method, expected in (
                 (self.boundary.AssignCurrent, [("pri", 2, "0A"), ("sec", 3, "1A")]),
                 (self.boundary.AssignVoltage, [("pri_ref", 1, "0V"), ("sec_ref", 4, "0V")])):
@@ -98,6 +108,21 @@ class BoundaryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.build()
         self.boundary.AssignCurrent.assert_not_called()
+
+    def test_invalid_region_must_not_capture_a_lead(self):
+        for faces in ([1, 10, 11, 12, 13, 14], [9, 9, 11, 12, 13, 14],
+                      [9, 10, 11, 12, 13], [9, 10, 11, 12, 13, 0], []):
+            self.reg[:] = faces
+            with self.subTest(faces=faces), self.assertRaisesRegex(ValueError, "Region faces"):
+                self.build()
+        self.boundary.AssignFluxTangential.assert_not_called()
+
+    def test_boundary_readback_rejects_misassigned_faces(self):
+        for name, ids in self.assigned.items():
+            ids.append(99)
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, name):
+                self.build()
+            ids.pop()
 
     def test_mesh_assignment_mismatch(self):
         self.mesh.GetAssignment.return_value = [5, 6, 7]

@@ -26,11 +26,10 @@ def _runtime():
 
 
 def layout_spec(runtime=None):
-    """Use the exact R2 barrel OD and orient the EDB pin groups like the wall sources."""
+    """Keep the Studio PCB lands, R2 barrel OD and wall-source polarity."""
     if runtime is None:
         runtime = _runtime()
     spec = copy.deepcopy(runtime["PAD_MODEL"]["layout"])
-    spec.update(runtime["LEGACY_BARREL_CONTACTS"])
     if ([tuple(item) for item in spec["windings"]] != list(PORTS) or
             abs(spec["sigma_S_m"] - 44130128.1) > .01 or
             abs(spec["er"] - 3.4) > 1.e-9 or len(spec["cutouts"]) != 3):
@@ -50,12 +49,26 @@ def layout_spec(runtime=None):
                 not abs(layer["z_mm"] - top) < 1.e-8 or
                 not abs(layer["thickness_mm"] - thickness) < 1.e-8):
             raise ValueError("Wrong layer order, thickness or elevation at " + name)
-    bore = spec["drill_mm"] * (1. - spec["plating_percent"]/100.)
+    # In Overlapping mode the dielectric must be continuous even where
+    # signal layers exist. D01..D10 alone would leave nine 70 um gaps.
+    # Only the EDB representation changes. Keep the routed profile, holes
+    # and all eleven copper thicknesses and elevations from the physical stack.
+    copper = [item for item in spec["layers"] if item["signal"]]
+    z0 = copper[-1]["z_mm"]
+    z1 = copper[0]["z_mm"] + copper[0]["thickness_mm"]
+    spec["layers"] = copper + [dict(name="PM_Laminate", signal=False,
+                                    z_mm=z0, thickness_mm=z1-z0)]
+
+    # The bare-barrel override makes the EDB land equal to the drill.
+    # Use the original PCB artwork and keep each pin clear of the drill.
+    drill, land = spec["drill_mm"], spec["land_diameter_mm"]
+    bore = drill * (1. - spec["plating_percent"]/100.)
     offset, radius = spec["contact_offset_mm"], spec["contact_diameter_mm"] / 2.
-    if (abs(spec["land_diameter_mm"] - .5) > 1.e-9 or
-            abs(spec["drill_mm"] - .5) > 1.e-9 or abs(bore - .43) > 1.e-9 or
-            radius <= 0. or offset - radius <= .215 or offset + radius >= .250):
-        raise ValueError("The contact must fit on the 35 um barrel wall without enlarging it.")
+    if not (abs(land - .85) < 1.e-9 and abs(drill - .50) < 1.e-9 and
+            abs(bore - .43) < 1.e-9 and abs(offset - .3375) < 1.e-9 and
+            abs(radius - .070) < 1.e-9 and drill/2. < offset-radius < offset+radius < land/2.):
+        raise ValueError("Expected 0.85 mm lands, 0.50/0.43 mm barrels and 0.14 mm top contacts "
+                         "entirely on the annular lands.")
 
     # The layout generator uses 'in' for its positive electrode. R2's
     # positive terminals are P1 OUT and S1 IN, both on the +X side.
@@ -154,14 +167,18 @@ def build(project, design, directory, log, desktop):
     path, bindings = runtime["build_pad_layout"](desktop, directory, spec)
     if tuple(tuple(p) for p in bindings) != PORTS:
         raise ValueError("Unexpected EDB port definitions.")
-    log("EDB stack checked. 21 layers, L11 bottom 0 mm, nominal L01 top 2.04 mm.")
-    log("EDB %s. 36 barrels, 0.50/0.43 mm OD/ID. Four top contacts per electrode. "
+    log("EDB stack checked. 11 copper layers embedded in one continuous PM_Laminate, "
+        "L11 bottom 0 mm, nominal L01 top 2.04 mm.")
+    log("EDB %s. 36 barrels, 0.50/0.43 mm OD/ID, 0.85 mm lands on every copper layer. "
+        "Four 0.14 mm top contacts per electrode. B and R2 omit the extra lands. "
         "Lossless laminate er 3.4 for displacement OFF." % path)
     runtime["_pad_insert_component"](project, editor, path)
     ports = _ports(design, runtime, log)
     log("Imported layout ports P1=%s S1=%s." % (ports["P1"], ports["S1"]))
     _check_position(editor, log)
-    runpy.run_path(os.path.join(HERE, "_r2_geometry.py"))["core_and_region"](project, editor)
+    geometry = runpy.run_path(os.path.join(HERE, "_r2_geometry.py"))
+    geometry["core_and_region"](project, editor)
+    geometry["outer_flux"](design, editor, log)
     log("Proxy positives: P1 OUT and S1 IN (+X). Negative terminals at -X. "
         "No external copper, no bridge. P1 is a zero-current port.")
     runtime["_pad_set_drives"](design, ports, dict((k, ("Current", v)) for k, v in PEAK_A.items()))

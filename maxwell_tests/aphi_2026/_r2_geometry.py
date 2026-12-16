@@ -346,6 +346,30 @@ def _region(oEditor):
         ["NAME:Attributes", "Name:=", "Region", "Flags:=", "Wireframe#", "Color:=", "(255 255 255)", "Transparency:=", 1, "PartCoordinateSystem:=", "Global", "UDMId:=", "", "MaterialValue:=", "\"vacuum\"", "SurfaceMaterialValue:=", "\"\"", "SolveInside:=", True, "ShellElement:=", False, "ShellElementThickness:=", "0mm", "IsMaterialEditable:=", True, "UseMaterialAppearance:=", False, "IsLightweight:=", False])
 
 
+def check_faces(boundary, name, faces, log):
+    """AEDT 2026 returns the face IDs as strings on some installations."""
+    try:
+        actual = [int(i) for i in boundary.GetAssignment(name)]
+    except Exception as exc:
+        log("CHECK %s on faces %s in Boundary Display. Readback unavailable: %s" %
+            (name, faces, exc))
+        return
+    if sorted(actual) != sorted(faces):
+        raise RuntimeError("%s faces %s differ from expected %s." % (name, actual, faces))
+
+
+def outer_flux(design, editor, log, lead_faces=()):
+    """Match the R2 flux condition using only the six vacuum Region faces."""
+    faces = [int(fid) for fid in (editor.GetFaceIDs("Region") or [])]
+    if (len(faces) != 6 or len(set(faces)) != 6 or min(faces) <= 0 or
+            set(faces).intersection(lead_faces)):
+        raise ValueError("Expected six distinct exterior Region faces clear of terminal IDs: %s" % faces)
+    boundary = design.GetModule("BoundarySetup")
+    boundary.AssignFluxTangential(["NAME:PM_OuterFlux", "Faces:=", faces])
+    log("PM_OuterFlux: Flux Tangential assigned to Region faces %s." % faces)
+    check_faces(boundary, "PM_OuterFlux", faces, log)
+
+
 def core_and_region(oProject, oEditor):
     """Case C. The layout component already supplies all PCB materials and geometry."""
     _ferrite(oProject)

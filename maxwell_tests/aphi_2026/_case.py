@@ -231,8 +231,10 @@ def build(desktop, case, directory, log):
         log("CHECK "+label+" passed design validation but Matrix1 is unconfirmed. "
             "Do not analyze until Matrix1 and the other checks are resolved.")
         return
-    log("Validated "+label+". No solve started. Resolve CHECK messages. Inspect Matrix1 RL, displacement OFF, "
-        "P1 0 A, S1 1 A peak and the mesh before analyzing Setup1.")
+    log("Validated "+label+". No solve started. Resolve CHECK messages. Inspect Matrix1 RL, PM_OuterFlux, "
+        "displacement OFF, P1 0 A and S1 1 A peak. "+(
+            "Right-click Setup1 > Generate Mesh before Analyze. Check the layout for mesh errors or skipped pads."
+            if case == "C" else "Verify all four lead caps in Boundary Display before Analyze."))
 
 
 def export(desktop, directory, log):

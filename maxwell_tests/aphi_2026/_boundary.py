@@ -110,6 +110,8 @@ def build(project, design, directory, log):
     if set(editor.GetObjectsInGroup("Solids") or []) != expected:
         raise ValueError("Check R2 solid names and Boolean operations.")
     ids = _wall_faces(editor)
+    # Apply the enclosing boundary before the four local lead cap sources.
+    GEOM["outer_flux"](design, editor, log, ids.values())
     boundary = design.GetModule("BoundarySetup")
     grounds = {}
     for winding, name, signal, ret, amps in SOURCES:
@@ -124,6 +126,10 @@ def build(project, design, directory, log):
                                 "Point out of terminal:=", False])
         log("%s %d A peak inward on %s (+X, face %d). %s 0 V on %s (-X, face %d)." %
             (name, amps, signal, ids[signal], grounds[winding], ret, ids[ret]))
+    for winding, name, signal, ret, amps in SOURCES:
+        GEOM["check_faces"](boundary, name, [ids[signal]], log)
+        GEOM["check_faces"](boundary, grounds[winding], [ids[ret]], log)
+    log("Inspect Boundary Display in Solver View. Check the four local lead caps on the +Z wall.")
     ports = check_ports(design, log)
     _refine(design, editor, set(ids.values()), log)
     return {"ports": ports, "grounds": grounds}
