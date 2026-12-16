@@ -2,7 +2,7 @@
 
 Run **B first**, then C. Each builder creates and validates a new project. You start the solve. Keep the original T-Omega R2 project as the reference.
 
-**Retrying the AEDT 2026.1.4 Case C build** — Extract the updated ZIP into a fresh folder. Leave the incomplete C project unsolved. Run `02_build_C_pads.py` again. A previously validated B with the intended material thresholds can be kept.
+**Already built Case C but AssignMatrix failed?** Keep the existing `PM_C_Pads` design if it has both ports, the core, Region and Setup1. Follow [Case C matrix setup](#case-c-matrix-setup) below before analyzing. Use the updated 03 exporter from a freshly extracted ZIP after the solve. Only rebuild an incomplete project, for example one that stopped before creating the core and Setup1.
 
 | Step | Tools → Run Script | Design and purpose |
 | --- | --- | --- |
@@ -30,8 +30,21 @@ Both designs use 500 kHz and copper conductivity 44.1301281 MS/m at nominal 100 
 | C | Proxy for `PM_W01`, positive terminal | Proxy for `PM_W02`, positive terminal | Both negative terminals set to Ideal Ground |
 
 - Verify **AC Magnetic A-Phi**, global **displacement current off**, and Design Settings → Material Thresholds at 1e30 and 1 S/m. The builders preserve those settings because AEDT 2026.1.4 rejected the threshold write. With those values, the 0.2 S/m ferrite is treated as insulating. The T-Omega R2 setup used per-object flags with dielectric displacement off and copper flags on. The A-Phi option is global.
-- Check **Parameters → Matrix1 → RL** before solving. Select the two signals in P1 then S1 order, one copy of each path. Ground the matching two returns. In C use the imported positive and negative terminal names, usually ending in `_Pos` and `_Neg`. Exact expected names appear in the log. Leave GC empty. If assignment fails, use **Parameters → Assign → Matrix** to create or correct Matrix1 and validate again.
+- Check **Parameters → Matrix1 → RL** before solving. In B select `pri` and `sec` as Signal and their two references as Ground. In C use the individual pins below. An overall design validation can succeed even when Matrix1 is missing.
 - Both setups request 5 to 15 passes, 30% refinement, 0.5% energy targets and two converged passes. Keep the saved **Setup1 : LastAdaptive** fields and original source values.
+
+### Case C matrix setup
+
+Edit the existing **Matrix1** or create it under **Parameters → Assign → Matrix**. The 2026.1.4 RL tab for this layout lists 16 contacts. Match the endings even if AEDT reorders the table. Check one box per row.
+
+| Pin name ending | Signal | Ground |
+| --- | --- | --- |
+| `PM_W01_IN_01` through `PM_W01_IN_04` | Yes | No |
+| `PM_W02_IN_01` through `PM_W02_IN_04` | Yes | No |
+| `PM_W01_OUT_01_ref` through `PM_W01_OUT_04_ref` | No | Yes |
+| `PM_W02_OUT_01_ref` through `PM_W02_OUT_04_ref` | No | Yes |
+
+Count **eight signals and eight grounds**. The full first signal is typically `PM_PCB1_PM_W01_PM_Lands_PM_W01_IN_01`. The builder uses the actual proxy prefix. These EDB IN pins already match the +X polarity of B, including P1 OUT. Keep the two nominal proxy currents unchanged. Leave GC unused if allowed. Click OK, reopen Matrix1 to verify the selections, check placement and validate again. If AEDT rejects this selection or the terminal list differs, stop before solving and capture the Matrix window and message. Do not pick one pin per winding to force a smaller matrix.
 
 ### Case C layout and mesh
 
@@ -48,6 +61,8 @@ C uses Maxwell 3D and **HFSS 3D Layout**. Maxwell performs the AC solve. Confirm
 The B face IDs do not exist on virtual layout copper. **C starts with adaptive meshing only.** For a refined C comparison, right-click the component → Edit Layout, add an HFSS setup for mesh controls, assign a length operation to P1 on L02 and L10 targeting 0.16 mm, save the layout and check the updated component and proxy drives in Maxwell. No separate HFSS solve is needed. Record mesh settings and check the change in P1 PCB loss after refinement. A B-to-C difference can include contact representation and mesh effects as well as removal of lead fields.
 
 ## Reading the export
+
+Case C expects an 8×8 RL result for the eight signal contacts. The exporter saves all 64 R and L pairs in `matrix_contacts.csv` before reducing them to a 2×2 winding matrix. It forms complex impedance at 500 kHz. For each unit winding drive it enforces equal voltage on the four input contacts of each winding and constrains their current sum to the commanded winding current. The returns are already grounded. This allows unequal complex pin currents. Missing, ambiguous or singular contact data trigger a diagnostic. Keep the full-precision tables with labels if automated readback fails.
 
 - Signed R in mΩ and L in µH are reported in 11, 12, 21, 22 order. B includes the leads in its matrix. Compare board copper separately. Subtracting lead heat from a matrix entry cannot reproduce C.
 - Copper power is the volume integral of the squared magnitude of peak J divided by twice the copper conductivity. B uses the named P1 and S1 solids and splits them at z = 2.04 mm. Both cases also integrate 70 disjoint board boxes to separate foil levels and through barrels. See `board_boxes.csv` for the bounds and powers. Use only the unchanged supplied geometry. Confirm the box method reproduces B's named solids before trusting C's split.

@@ -34,15 +34,19 @@ class KitTests(TestCase):
             self.assertTrue(callable(driver["load"]("_export")["export"]))
 
     def test_setup_and_matrix(self):
-        for fixture, signals, grounds in (
-                ("B", ["pri", "sec"], ["pri_ref", "sec_ref"]),
-                ("C", ["pri_Pos", "sec_Pos"], ["pri_Neg", "sec_Neg"])):
-            ports = {"S1": "sec", "P1": "pri"}
+        # AEDT 2026.1.4 displays each member of PM_Lands in Matrix1.
+        stems = ["PM_PCB1_PM_W01_PM_Lands_PM_W01", "PM_PCB1_PM_W02_PM_Lands_PM_W02"]
+        inputs = [s + "_IN_" + i for s in stems for i in ("01", "02", "03", "04")]
+        returns = [s + "_OUT_" + i + "_ref" for s in stems for i in ("01", "02", "03", "04")]
+        for fixture, ports, signals, grounds in (
+                ("B", {"S1": "sec", "P1": "pri"}, ["pri", "sec"], ["pri_ref", "sec_ref"]),
+                ("C", {"S1": "PM_PCB1_PM_W02", "P1": "PM_PCB1_PM_W01"}, inputs, returns)):
             self.assertEqual(kit.terminals(fixture, ports), (signals, grounds))
             d = MagicMock()
             mod = d.GetModule.return_value
+            d.GetChildObject.return_value.GetChildNames.return_value = ["Matrix1"]
             messages = []
-            kit.configure(d, signals, grounds, messages.append)
+            self.assertTrue(kit.configure(d, signals, grounds, messages.append))
             mod.SetEddyEffect.assert_called_once_with(
                 ["NAME:Eddy Effect Setting", ["NAME:EddyEffectVector", "Displacement Current:=", False]])
             mode, args = mod.InsertSetup.call_args.args
@@ -60,11 +64,25 @@ class KitTests(TestCase):
             self.assertEqual(rl[-1], ",".join(grounds))
             self.assertEqual(gc[1], ["NAME:MatrixEntry"])
             self.assertFalse(any(m.startswith("CHECK") for m in messages))
+            d.GetChildObject.return_value.GetChildNames.return_value = []
+            self.assertFalse(kit.configure(d, signals, grounds, messages.append))
+            self.assertTrue(any("Matrix1 absent" in m for m in messages))
             mod.AssignMatrix.side_effect = RuntimeError("no API")
-            kit.configure(d, signals, grounds, messages.append)
+            self.assertFalse(kit.configure(d, signals, grounds, messages.append))
             self.assertTrue(any("BEFORE solving" in m for m in messages))
         with self.assertRaises(ValueError):
             kit.terminals("C", {"P1": "same", "S1": "same"})
+        with self.assertRaises(ValueError):
+            kit.assign_matrix(d, inputs, returns[:4])
+
+    def test_pin_names_match_the_edb_pin_generator(self):
+        runtime = _pads._runtime()
+        spec = _pads.layout_spec(runtime)
+        self.assertEqual([len(s["barrels"]) for s in spec["sites"] if s["kind"] != "link"], [4]*4)
+        signals, grounds = kit.terminals("C", {"S1": "Board7_PM_W02", "P1": "Board7_PM_W01"})
+        self.assertEqual(signals[3], "Board7_PM_W01_PM_Lands_PM_W01_IN_04")
+        self.assertEqual(grounds[4], "Board7_PM_W02_PM_Lands_PM_W02_OUT_01_ref")
+        self.assertEqual(len(set(signals+grounds)), 16)
 
     def test_design_guard_and_frequency(self):
         desktop = MagicMock()

@@ -79,7 +79,7 @@ def new_design(desktop, label, log):
 
 
 def terminals(case, ports):
-    """P1 then S1. Proxy ports expose a pair of separate matrix terminals."""
+    """Matrix rows in winding order, then contact order within each winding."""
     if len(ports) != 2 or set(ports) != set(("P1", "S1")) or not all(ports.values()):
         raise ValueError("Expected exactly two winding names.")
     names = [str(ports[k]) for k in ("P1", "S1")]
@@ -89,12 +89,24 @@ def terminals(case, ports):
         return names, ["pri_ref", "sec_ref"]
     if case != "C":
         raise ValueError("Unknown fixture.")
-    return [p+"_Pos" for p in names], [p+"_Neg" for p in names]
+    # The proxy tree has two drives. The 2026.1.4 RL tab exposes the EDB
+    # component and pin names separately for each of their four terminals.
+    # _pp_edb_contacts creates PM_Lands and PM_W0n_IN/OUT_01..04.
+    signals, grounds = [], []
+    for k, definition in load("_pads")["PORTS"]:
+        stem = str(ports[k]) + "_PM_Lands_" + definition
+        for i in range(1, 5):
+            signals.append(stem + "_IN_%02d" % i)
+            grounds.append(stem + "_OUT_%02d_ref" % i)
+    return signals, grounds
 
 
 def assign_matrix(d, signals, grounds):
     # Maxwell Scripting Guide 2026 R1, AssignMatrix, AC Magnetic A-Phi.
     # Use one copy of each physical path. The turns are drawn in the geometry.
+    if (len(signals) not in (2, 8) or len(signals) != len(grounds)
+            or len(set(signals+grounds)) != 2*len(signals)):
+        raise ValueError("Invalid Matrix1 signal or ground list.")
     entries = [["NAME:MatrixEntry", "Source:=", name, "NumberOfTurns:=", "1"]
                for name in signals]
     d.GetModule("MaxwellParameterSetup").AssignMatrix([
@@ -115,13 +127,29 @@ def configure(d, signals, grounds, log):
         "SolveMatrixAtLast:=", True, "UseNonLinearIterNum:=", False,
         "NonLinearResidual:=", 0.0001, "Frequency:=", "%dHz" % FREQ,
         "HasSweepSetup:=", False, "SaveAllFields:=", True])
-    log("Matrix1 RL signals P1,S1 = %s. Grounds = %s." % (signals, grounds))
+    if len(signals) == 8:
+        log("Matrix1 RL expects 8 IN signals and 8 OUT_ref grounds. Four contacts per winding.")
+        for s, g in zip(signals, grounds):
+            log("RL Signal %s   Ground %s" % (s, g))
+    else:
+        log("Matrix1 RL signals P1,S1 = %s. Grounds = %s." % (signals, grounds))
     try:
         assign_matrix(d, signals, grounds)
     except Exception as exc:
         log("CHECK Matrix1 assignment failed. " + str(exc))
-        log("CHECK Set Parameters > Assign > Matrix manually BEFORE solving. Use the RL signals "
-            + str(signals) + " and grounds " + str(grounds) + ". Leave GC empty. Validate again.")
+        log("CHECK Create or edit Matrix1 under Parameters BEFORE solving. Use the RL signals "
+            "and grounds in run_log.txt. Leave GC unused if allowed. Validate again.")
+        return False
+    try:
+        parameters = list(d.GetChildObject("Parameters").GetChildNames() or [])
+    except Exception:
+        log("CHECK Matrix1 readback unavailable. Inspect Parameters > Matrix1 > RL before solving.")
+        return False
+    if "Matrix1" not in parameters:
+        log("CHECK Matrix1 absent from Parameters readback. Confirm assignment before solving.")
+        return False
+    log("Matrix1 found under Parameters. Check Signal and Ground selections in the RL tab.")
+    return True
 
 
 def check(d, case, log):
@@ -187,7 +215,7 @@ def build(desktop, case, directory, log):
     signals, grounds = terminals(case, data["ports"])
     if case == "B" and grounds != [data["grounds"][k] for k in ("P1", "S1")]:
         raise ValueError("Unexpected wall voltage references.")
-    configure(design, signals, grounds, log)
+    matrix_found = configure(design, signals, grounds, log)
     project.Save()
     check(design, case, log)
     if driver["check_ports"](design, log) != data["ports"]:
@@ -199,6 +227,10 @@ def build(desktop, case, directory, log):
         except Exception as exc:
             log("Message readback unavailable. " + str(exc))
         raise RuntimeError("Native validation failed. Inspect Message Manager before any solve.")
+    if not matrix_found:
+        log("CHECK "+label+" passed design validation but Matrix1 is unconfirmed. "
+            "Do not analyze until Matrix1 and the other checks are resolved.")
+        return
     log("Validated "+label+". No solve started. Resolve CHECK messages. Inspect Matrix1 RL, displacement OFF, "
         "P1 0 A, S1 1 A peak and the mesh before analyzing Setup1.")
 

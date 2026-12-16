@@ -167,9 +167,12 @@ def losses(d, ed, case, directory, log):
 def summary(case, title, signals, rows, matrix, issues):
     lines = [title+"   |   "+SOLUTION, "Target 500 kHz   100 C   P1 0 A   S1 1 A peak   A-Phi   displacement OFF",
              "B: four R2 leads" if case == "B" else "C: PCB pad ports, no leads",
-             "Matrix1 P1, S1 = "+", ".join(signals)]
+             ("Matrix1 P1, S1 = "+", ".join(signals)) if case == "B" else
+             "Matrix1 expected: 4 IN signals per winding, all OUT_ref grounded"]
     if matrix:
         r, l = matrix
+        if case == "C":
+            lines.append("8x8 contact Z reduced to P1, S1 at equal pin voltages. See matrix_contacts.csv.")
         lines += ["                 11             12             21             22",
                   "R mOhm  "+(" %13.6f"*4)%tuple(r), "L uH    "+(" %13.6f"*4)%tuple(l)]
         for label, vals in (("R", r), ("L", l)):
@@ -212,7 +215,7 @@ def export(d, ed, case, signals, title, directory, log):
     except Exception as exc:
         log("CHECK Keep a convergence screenshot. " + str(exc))
     try:
-        matrix = READ(d, signals, log)
+        matrix = READ(d, signals, log, directory)
     except Exception as exc:
         matrix = None
         log("CHECK " + str(exc))
