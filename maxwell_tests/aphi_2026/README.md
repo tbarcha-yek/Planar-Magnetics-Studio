@@ -22,6 +22,12 @@ The three setups use **Solve Fields Only**, 4–7 adaptive passes, 20% refinemen
 
 **Interpretation.** All 11 foil patterns, 36 plated barrels, 0.85 mm lands and the core stay fixed. C4 removes both P1 pin groups while preserving the S1 feed. C1 then removes only the extra S1 contact assignments. The remaining S1 copper can still share current. Compare C4 with C1 to isolate the secondary feed. Use C0 versus C4 to isolate primary grouping under the same adaptive settings. Different excitations can produce different meshes. The old Case C result used finer settings, so a comparison to that result alone is preliminary. Single-contact feeding changes local crowding. These tests diagnose the fixture and do not establish 5% agreement or a winding matrix.
 
+## Locating loss around the two C1 contacts
+
+With the saved `PM_C1_OpenP1` design active, select Global coordinates and mm, clear the Fields Calculator stack, and run [08_check_C1_contacts.py](08_check_C1_contacts.py) through **Tools → Run Script**. Keep it beside `03_export_active.py` in the extracted kit. It reads the saved 500 kHz fields without starting another solve or saving changes to the project.
+
+Open `runs\contact_*\contacts.txt` in the folder shown in Message Manager. The report compares each active S1 contact with the corresponding unexcited 02 land. The 0.15, 0.30 and 0.60 mm squares overlap, so read each column separately. The error column checks whether the 0.30 mm square plus the independently integrated remainder reproduces the original strip loss. These windows include winding copper. Subtracting them would discard real losses. See `windows.csv` for all bounds and `run_log.txt` for setup checks.
+
 ## Original B and C matrix tests
 
 For the original matrix comparison, run **B first**, then C. No screening run requires a prior B or C solve.
