@@ -28,7 +28,7 @@ class OpenPorts(TestCase):
         self.runtime = pads._runtime()
         self.baseline = pads.layout_spec(self.runtime)
 
-    def _contacts(self, spec, wrong_layer=None):
+    def _contacts(self, spec, wrong_layer=None, wrong_terminal_layer=None):
         edb = Mock()
         edb.Utility.Value = float
         edb.Geometry.PointData.side_effect = lambda x, y: (x, y)
@@ -55,7 +55,15 @@ class OpenPorts(TestCase):
             self.port_terms[name] = edb_object(name)
             return self.port_terms[name]
 
+        def create_direct(layout, net, name, pin, layer, ref):
+            term = self.port_terms[name] = edb_object(name)
+            reported = edb_object("L01") if name == wrong_terminal_layer else layer
+            term.GetParameters.return_value = True, pin, reported
+            return term
+
         terminal.Create.side_effect = create_terminal
+        self.direct = cell.Terminal.PadstackInstanceTerminal.Create
+        self.direct.side_effect = create_direct
         layers = [edb_object(name) for _, name, _, mat in self.runtime["_pp_stackup"](spec)
                   if mat == "PM_Pad_Cu"]
         modules = {"System": SimpleNamespace(Array={float: list}),
@@ -123,6 +131,31 @@ class OpenPorts(TestCase):
         source.SetImpedance.assert_called_once_with(50.)
         ref.SetReferenceTerminal.assert_not_called()
         self.contact.SetHoleParameters.assert_not_called()
+
+    def test_packaged_c2p_uses_direct_terminals_on_the_original_caps(self):
+        spec = pads.layout_spec(self.runtime, "C2")
+        _, original, _, _ = self._contacts(spec)
+        with TemporaryDirectory() as folder, ZipFile(build_kit.ARCHIVE) as archive:
+            self.runtime = runpy.run_path(archive.extract("11_build_C2P_pins.py", folder))
+        model = self.runtime["C2_MODEL"]
+        self.assertEqual(model, json.loads(json.dumps(spec)))
+        bindings, actual, groups, grouped_terms = self._contacts(model)
+        self.assertEqual(list(map(tuple, bindings)), [("S1", "PM_W02")])
+        self.assertEqual(actual, original)
+        self.assertEqual((groups, grouped_terms), ({}, []))
+        direct = [(net, name, pin.GetName(), layer.GetName(), ref)
+                  for _, net, name, pin, layer, ref in (c.args for c in self.direct.call_args_list)]
+        self.assertEqual(direct, [
+            ("S1", "PM_W02", "PM_W02_IN_01", "PM_S1_Caps", False),
+            ("S1", "PM_W02_Ref", "PM_W02_OUT_01", "PM_S1_Caps", True)])
+        source, ref = self.port_terms["PM_W02"], self.port_terms["PM_W02_Ref"]
+        source.SetReferenceTerminal.assert_called_once_with(ref)
+        ref.SetReferenceTerminal.assert_not_called()
+        for term in (source, ref):
+            term.SetIsCircuitPort.assert_called_once_with(True)
+        for name in ("PM_W02", "PM_W02_Ref"):
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "layer readback failed"):
+                self._contacts(model, wrong_terminal_layer=name)
 
     def test_c2_wrong_range_or_extra_pin_fails(self):
         spec = pads.layout_spec(self.runtime, "C2")

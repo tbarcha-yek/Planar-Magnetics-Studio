@@ -16,6 +16,14 @@ If C2 shows unequal terminal patches, run **`10_build_C2R_swap.py`** with **Tool
 
 If the small patch moves from V007 to V009, it follows the source role. If it stays on V007, investigate local geometry and meshing. The highlights show initial assignments. Current density and loss require a field solution.
 
+## C2P · Compare individual pins with the single-pin groups in C2
+
+Run **`11_build_C2P_pins.py`** from a writable folder using **Tools → Run Script**. This standalone script creates a new `PM_C2P_Pins_OpenP1` project. Each S1 circuit-port terminal connects directly to a cap pin. The build log in `runs\C2P_*\run_log.txt` records the pin and layer checks.
+
+Use **09 (C2)** as the baseline. Both cases keep P1 open, all 36 vias, both copper caps, a 1 A peak source at 0° on V007 and an Ideal Ground reference on V009. Leave the direction unchanged.
+
+Open **Maxwell 3D → Boundary Display (Solver View)** and show the two individual S1 terminals. Compare both footprints with C2 from +Z with +X to the right. Record whether the small patch on V007 or the larger patch on V009 changes when the pin groups are removed. This check needs only the initial mesh. Skip Analyze and the exporter.
+
 ## C2 · Two short copper caps on the secondary
 
 Use **Tools → Run Script** in AEDT 2026 R1.4 with Maxwell 3D and HFSS 3D Layout available. Extract the whole ZIP into a new short writable folder such as `C:\FWX\caps`. Keep the helpers together, including `_layout.inc`.
