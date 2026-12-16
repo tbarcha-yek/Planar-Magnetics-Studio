@@ -16,6 +16,9 @@ SIGMA = 44130128.1
 BOARD = (-14., 14., -14., 14., 0., 2.040)
 LEADS = (-14., 14., -14., 14., 2.040, 11.820)
 TOL = .02  # accounting only, not a convergence criterion
+# Active contacts per electrode in winding order (P1, S1). Primary copper
+# stays in all cases, even when its proxy port has been removed.
+SCREEN = {"C0": (4, 4), "C4": (0, 4), "C1": (0, 1)}
 # T-Omega R2 photos. Reference values are used only for reporting.
 REFERENCE = {"PCB": [1.036790, 2.788085, 3.824875],
              "Leads": [.057192, .335111, .392303],
@@ -148,7 +151,7 @@ def losses(d, ed, case, directory, log):
                 issues.append(key+" slab split differs from whole.")
     try:
         board, control = partition(d, ed, directory, log)
-        if case == "C":
+        if case != "B":
             rows["PCB"] = board
         errors = [_relative(board[2], control)]
         if case == "B":
@@ -157,7 +160,7 @@ def losses(d, ed, case, directory, log):
         if max(map(abs, errors)) > TOL:
             issues.append("Box closure exceeds 2%. Review board_boxes.csv.")
     except Exception as exc:
-        if case == "C":
+        if case != "B":
             raise
         log("Box cross-check unavailable. " + str(exc))
         issues.append("B solid integrals only. Box cross-check failed.")
@@ -209,18 +212,115 @@ def summary(case, title, signals, rows, matrix, issues):
     return lines
 
 
+def _contacts(values, contact, case, signals, lines, issues):
+    """Use only the individual terminals for the actual imported proxy names."""
+    active = [(key, n) for key, n in zip(("P1", "S1"), SCREEN[case]) if n]
+    if len(signals) != len(active):
+        issues.append("Unexpected number of active proxy ports.")
+        return None
+    pins = {}
+    for (tag, expr), z in values.items():
+        if tag not in ("A", "V") or "(" not in expr or not expr.endswith(")"):
+            continue
+        name = expr.split("(", 1)[1][:-1].strip().lower()
+        if not contact.search(name):
+            continue  # Overall proxy totals would double count their members.
+        if (tag, name) in pins:
+            issues.append("Ambiguous terminal data for " + name)
+            return None
+        pins[tag, name] = z
+    expected = set()
+    for (key, n), port in zip(active, signals):
+        stem = str(port).lower() + "_pm_lands_pm_w0" + ("1" if key == "P1" else "2")
+        for side, sign in (("IN", 1.), ("OUT", -1.)):
+            names = [stem + "_%s_%02d%s" % (side.lower(), i, "_ref" if side == "OUT" else "")
+                     for i in range(1, n+1)]
+            expected.update(names)
+            if not all(("A", name) in pins for name in names):
+                issues.append("Missing " + key + " " + side + " contact current data.")
+                continue
+            currents = [pins["A", name] for name in names]
+            net = sum(currents)
+            lines.append("%s %-3s   sum %+.7g %+.7gj A   max |pin| %.7g A" %
+                         (key, side, net.real, net.imag, max(map(abs, currents))))
+            if abs(net - (sign if key == "S1" else 0.)) > TOL:
+                issues.append(key + " " + side + " phasor sum differs from target by over 0.02 A.")
+    if any(name not in expected for tag, name in pins):
+        issues.append("Unexpected contacts. Verify the active design and port groups.")
+        return None
+    if not all(("V", name) in pins for name in expected):
+        issues.append("Incomplete contact voltages. Terminal power unavailable.")
+        return None
+    if not all(("A", name) in pins for name in expected):
+        return None
+    # Opposing pin powers may be orders of magnitude larger than their total.
+    mw = 500. * math.fsum((pins["V", name]*pins["A", name].conjugate()).real for name in expected)
+    lines.append("All active contacts, 0.5 Re sum(V conj(I))   %.9g mW" % mw)
+    return mw
+
+
+def _screen_summary(d, case, signals, title, rows, issues, log):
+    lines = [title+"   |   "+SOLUTION,
+             case+"   A-Phi targets   500 kHz   100 C   displacement OFF   S1 1 A peak",
+             ("P1 0 A, four contacts per electrode" if case == "C0" else "P1 copper, no port") +
+             ("   |   S1 contact 01 on each end" if case == "C1" else "   |   S1 four contacts per electrode"),
+             "Field-only screening, 4-7 passes requested. Verify pass and convergence separately."]
+    if rows:
+        lines.extend(["PCB loss (mW)         P1           S1          Total",
+                      "70 boxes   "+(" %12.6f"*3)%tuple(rows["PCB"])])
+    native, terminal = None, None
+    history = []
+    try:
+        # Import only the saved-report helpers. Never run the Case C launcher
+        # or request a matrix context for these field-only setups.
+        reader = runpy.run_path(os.path.join(HERE, "04_check_C_saved.py"), run_name="_saved_reports")
+        report = d.GetModule("ReportSetup")
+        ctx = reader["PLAIN"]
+        values = reader["read_context"](report, SOLUTION, ctx, log)
+        z = reader["solid"](values)
+        if reader["valid_loss"](z):
+            native = 1000.*z.real
+            lines.append("Native Solid Loss   %.9g mW" % native)
+        terminal = _contacts(values, reader["CONTACT"], case, signals, lines, issues)
+        names = report.GetAvailableSolutions(reader["KIND"]) or []
+        sol = next((s for s in names if reader["simple"](s) == "setup1adaptivepass"), None)
+        if sol:
+            series = reader["solid"](reader["read_context"](report, sol, ctx, log)) or {}
+            history = ["%d = %.8g" % (p, 1000.*series[p].real) for p in sorted(series)
+                       if reader["valid_loss"](series[p])]
+    except Exception as exc:
+        log("Saved report read interrupted. "+str(exc))
+    if history:
+        lines.append("Solid Loss by pass (mW)   "+"   ".join(history))
+    else:
+        lines.append("Pass history unavailable. Check Solutions > Loss.")
+    if native is None:
+        issues.append("Native Solid Loss unavailable. Check Solutions > Loss at 500 kHz.")
+    else:
+        for name, measured in (("PCB", rows["PCB"][2] if rows else None), ("Terminal", terminal)):
+            if measured is not None:
+                delta = _relative(measured, native)
+                lines.append("%s vs native Solid Loss   %+.4f%%" % (name, 100.*delta))
+                if abs(delta) > TOL:
+                    issues.append(name+" power differs from native Solid Loss by over 2%.")
+    lines.extend("CHECK "+s for s in issues)
+    lines.append("See run_log.txt for individual contact phasors and setup checks.")
+    return lines, native
+
+
 def export(d, ed, case, signals, title, directory, log):
     issues = []
     try:
         d.ExportConvergence("Setup1", "", os.path.join(directory, "Setup1.conv"))
     except Exception as exc:
         log("CHECK Keep a convergence screenshot. " + str(exc))
-    try:
-        matrix = READ(d, signals, log, directory)
-    except Exception as exc:
-        matrix = None
-        log("CHECK " + str(exc))
-        issues.append("Matrix report unavailable.")
+    matrix, native = None, None
+    if case not in SCREEN:
+        try:
+            matrix = READ(d, signals, log, directory)
+        except Exception as exc:
+            log("CHECK " + str(exc))
+            issues.append("Matrix report unavailable.")
     try:
         rows, warnings = losses(d, ed, case, directory, log)
         issues.extend(warnings)
@@ -228,10 +328,15 @@ def export(d, ed, case, signals, title, directory, log):
         log("CHECK Copper integration failed. " + str(exc))
         issues.append("No validated copper split. See run_log.txt.")
         rows = {}
-    lines = summary(case, title, signals, rows, matrix, issues)
+    if case in SCREEN:
+        lines, native = _screen_summary(d, case, signals, title, rows, issues, log)
+    else:
+        lines = summary(case, title, signals, rows, matrix, issues)
     path = os.path.join(directory, "summary.txt")
     with io.open(path, "w", encoding="utf-8") as f:
         f.write(u"\n".join(lines)+u"\n")
-    if not matrix and not rows:
+    if case in SCREEN and native is None and not rows:
+        raise RuntimeError("No PCB or native loss available. Verify saved 500 kHz fields and run_log.txt.")
+    if case not in SCREEN and not matrix and not rows:
         raise RuntimeError("No matrix or copper data. Check saved 500 kHz fields, Matrix1 and run_log.txt.")
     log(("CHECK Partial or flagged results " if issues else "Results ") + path)

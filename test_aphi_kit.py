@@ -2,6 +2,7 @@
 import ast
 from pathlib import Path
 import runpy
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -74,6 +75,96 @@ class KitTests(TestCase):
             kit.terminals("C", {"P1": "same", "S1": "same"})
         with self.assertRaises(ValueError):
             kit.assign_matrix(d, inputs, returns[:4])
+
+    def test_screen_cap_readback(self):
+        d = MagicMock()
+        setup = d.GetChildObject.return_value.GetChildObject.return_value
+        setup.GetPropNames.return_value = ["Maximum Number of Passes"]
+        messages = []
+        setup.GetPropValue.return_value = "15"
+        with self.assertRaisesRegex(ValueError, "at most 7"):
+            kit.check_screen_limit(d, messages.append)
+        setup.GetPropValue.return_value = 7
+        kit.check_screen_limit(d, messages.append)
+        self.assertIn("read back as 7", messages[-1])
+        setup.GetPropNames.return_value = []
+        kit.check_screen_limit(d, messages.append)
+        self.assertTrue(messages[-1].startswith("CHECK"))
+
+    def test_packaged_screen_launchers_and_export(self):
+        """Run the unpacked entry points on a fake desktop with no matrix API."""
+        from test_aphi_open_export import Reports, source_ports
+        from test_aphi_pads import Port
+
+        run = runpy.run_path
+        for case, launcher, pins in (("C4", "05_build_C4_open.py", (1, 2, 3, 4)),
+                                     ("C1", "06_build_C1_single.py", (1,)),
+                                     ("C0", "07_build_C0_control.py", None)):
+            with self.subTest(case=case), TemporaryDirectory() as folder:
+                with ZipFile(build_kit.ARCHIVE) as archive:
+                    archive.extractall(folder)
+                desktop, project, d, ed = (MagicMock() for _ in range(4))
+                desktop.GetVersion.return_value = "2026.1.4"
+                desktop.GetActiveProject.side_effect = [None, project]
+                desktop.NewProject.return_value = project
+                project.SetActiveDesign.return_value = project.GetActiveDesign.return_value = d
+                project.GetName.return_value = "Synthetic"
+                d.GetName.return_value = kit.LABELS[case]
+                d.GetDesignType.return_value = "Maxwell 3D"
+                d.GetSolutionType.return_value = "AC Magnetic APhi"
+                d.ValidateDesign.return_value = 1
+                d.SetActiveEditor.return_value = ed
+                ed.GetModelUnits.return_value = "mm"
+                ed.GetActiveCoordinateSystem.return_value = "Global"
+                ed.GetFaceIDs.return_value = [1, 2, 3, 4, 5, 6]
+                ed.GetModelBoundingBox.return_value = [-13.701725]*2+[0, 13.701725, 13.701725, 2.04]
+                b, setup, tree = MagicMock(), MagicMock(), MagicMock()
+                d.GetModule.side_effect = {"BoundarySetup": b, "AnalysisSetup": setup,
+                                           "ReportSetup": Reports(case)}.__getitem__
+                b.GetAssignment.return_value = ed.GetFaceIDs.return_value
+                b.GetDisplacementCurrent.return_value = False
+                setup.GetSetups.side_effect = lambda: ["Setup1"] if setup.InsertSetup.called else []
+                ed.GetObjectsInGroup.side_effect = lambda key: (
+                    ["CORE_TOP", "CORE_BOT", "Region"] if ed.CreateRegion.called else [])
+                nodes = {key: Port({"Definition Port Name": key[-6:], "Phase": "0deg",
+                                    "Excitation Type": "Current", "Negative Terminal": "Ideal Ground"})
+                         for key in source_ports(case)}
+                tree.GetChildNames.side_effect = nodes.keys
+                tree.GetChildObject.side_effect = nodes.__getitem__
+                d.GetChildObject.side_effect = {"Excitations": tree}.__getitem__
+
+                def create_layout(desktop, path, spec):
+                    self.assertEqual(spec.get("port_pins"), {"S1": pins} if pins else None)
+                    return "PCB.aedb", [p for p in spec["windings"] if not pins or p[0] == "S1"]
+
+                def load(path, *args, **kwargs):
+                    env = run(path, *args, **kwargs)
+                    if Path(path).name == "_layout.inc":
+                        env.update(build_pad_layout=create_layout, _pad_insert_component=MagicMock())
+                    return env
+
+                with patch.dict(sys.modules, {"ScriptEnv": MagicMock()}), patch("runpy.run_path", load):
+                    for script in (launcher, "03_export_active.py"):
+                        run(str(Path(folder)/script), {"oDesktop": desktop}, run_name="__main__")
+                args = setup.InsertSetup.call_args.args[1]
+                for key, value in (("MaximumPasses", 7), ("MinimumPasses", 4),
+                                   ("MinimumConvergedPasses", 1), ("PercentRefinement", 20),
+                                   ("PercentError", 1.), ("Frequency", "500000Hz"),
+                                   ("SolveFieldOnly", True), ("SolveMatrixAtLast", False)):
+                    self.assertEqual(args[args.index(key + ":=")+1], value)
+                b.SetEddyEffect.assert_called_once_with(
+                    ["NAME:Eddy Effect Setting", ["NAME:EddyEffectVector", "Displacement Current:=", False]])
+                d.Analyze.assert_not_called()
+                d.AnalyzeAll.assert_not_called()
+                project.Save.assert_called_once()
+                runs = Path(folder) / "runs"
+                self.assertEqual(len(list(runs.glob(case + "_*/run_log.txt"))), 1)
+                result = next(runs.glob("export_*/summary.txt")).read_text()
+                self.assertIn(kit.LABELS[case], result)
+                self.assertIn("Native Solid Loss   4 mW", result)
+                self.assertIn("No validated copper split", result)  # No FieldsReporter in this mock
+                self.assertNotIn("Matrix1", result)
+                self.assertNotIn("Missing S1", result)
 
     def test_pin_names_match_the_edb_pin_generator(self):
         runtime = _pads._runtime()

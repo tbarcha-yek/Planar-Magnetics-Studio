@@ -11,7 +11,10 @@ import traceback
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LABELS = {"B": "PM_B_Wall_R2", "C": "PM_C_Pads"}
+LABELS = {"B": "PM_B_Wall_R2", "C": "PM_C_Pads",
+          "C4": "PM_C4_OpenP1", "C1": "PM_C1_OpenP1", "C0": "PM_C0_Grouped"}
+# C0 repeats the original pin groups using the same light setup as C4 and C1.
+SCREEN = ("C4", "C1", "C0")
 FORMULATION = "AC Magnetic APhi"
 FREQ = 500000
 
@@ -116,17 +119,23 @@ def assign_matrix(d, signals, grounds):
         ["NAME:GCMatrix", ["NAME:MatrixEntry"], ["NAME:MatrixGroup"], "GroundSources:=", ""]])
 
 
-def configure(d, signals, grounds, log):
+def configure(d, signals, grounds, log, screen=False):
     # Eddy currents are automatic in AC A-Phi. Displacement is a domain flag.
     d.GetModule("BoundarySetup").SetEddyEffect(
         ["NAME:Eddy Effect Setting", ["NAME:EddyEffectVector", "Displacement Current:=", False]])
     d.GetModule("AnalysisSetup").InsertSetup(FORMULATION, [
         "NAME:Setup1", "Enabled:=", True, ["NAME:MeshLink", "ImportMesh:=", False],
-        "MaximumPasses:=", 15, "MinimumPasses:=", 5, "MinimumConvergedPasses:=", 2,
-        "PercentRefinement:=", 30, "SolveFieldOnly:=", False, "PercentError:=", 0.5,
-        "SolveMatrixAtLast:=", True, "UseNonLinearIterNum:=", False,
+        "MaximumPasses:=", 7 if screen else 15, "MinimumPasses:=", 4 if screen else 5,
+        "MinimumConvergedPasses:=", 1 if screen else 2,
+        "PercentRefinement:=", 20 if screen else 30, "SolveFieldOnly:=", screen,
+        "PercentError:=", 1.0 if screen else 0.5,
+        "SolveMatrixAtLast:=", not screen, "UseNonLinearIterNum:=", False,
         "NonLinearResidual:=", 0.0001, "Frequency:=", "%dHz" % FREQ,
         "HasSweepSetup:=", False, "SaveAllFields:=", True])
+    if screen:
+        log("Contact screening only. Setup1 requests fields only, 4-7 passes, 20% refinement, "
+            "1% energy target and one converged pass. No RL or GC extraction.")
+        return True
     if len(signals) == 8:
         log("Matrix1 RL expects 8 IN signals and 8 OUT_ref grounds. Four contacts per winding.")
         for s, g in zip(signals, grounds):
@@ -154,7 +163,7 @@ def configure(d, signals, grounds, log):
 
 def check(d, case, log):
     if not aphi(d) or d.GetName().split(";")[-1] != LABELS[case]:
-        raise ValueError("Activate the unmodified PM_B_Wall_R2 or PM_C_Pads AC Magnetic A-Phi design.")
+        raise ValueError("Activate the unmodified "+LABELS[case]+" AC Magnetic A-Phi design.")
     ed = d.SetActiveEditor("3D Modeler")
     if ed.GetActiveCoordinateSystem() != "Global" or str(ed.GetModelUnits()).lower() != "mm":
         raise ValueError("Use Global coordinates and mm.")
@@ -177,7 +186,7 @@ def check(d, case, log):
     if case == "B":
         known.update(("P1", "S1", "PCB"))
     if ((case == "B" and solids != known) or not known.issubset(solids)
-            or (case == "C" and solids.intersection(("P1", "S1", "PCB")))):
+            or (case != "B" and solids.intersection(("P1", "S1", "PCB")))):
         raise ValueError("Unexpected geometry. Verify the active project and the supplied fixture.")
     boundary = d.GetModule("BoundarySetup")
     missing = []
@@ -201,6 +210,40 @@ def case_driver(case):
     return load("_boundary" if case == "B" else "_pads")
 
 
+def driver_options(case):
+    # B and the original C driver both have a working default configuration.
+    return {"case": case} if case in ("C4", "C1") else {}
+
+
+def report_sources(case, ports):
+    """Field-only checks use the actual proxy names, never matrix signal names."""
+    if case not in SCREEN:
+        return terminals(case, ports)
+    keys = ("P1", "S1") if case == "C0" else ("S1",)
+    if (set(ports) != set(keys) or not all(ports.values()) or
+            len(set(ports.values())) != len(keys)):
+        raise ValueError("Unexpected proxy ports for "+case+". Check the layout excitations.")
+    return [str(ports[key]) for key in keys], []
+
+
+def check_screen_limit(design, log):
+    """Check the requested cap on a new build when AEDT exposes the property."""
+    try:
+        setup = design.GetChildObject("Analysis").GetChildObject("Setup1")
+        prop = next(p for p in setup.GetPropNames()
+                    if re.sub("[^a-z]", "", str(p).lower()) in
+                    ("maximumpasses", "maximumnumberofpasses", "maxpasses"))
+        limit = float(setup.GetPropValue(prop))
+        if not 0 < limit < float("inf"):
+            raise ValueError("Invalid pass limit readback.")
+    except Exception:
+        log("CHECK Maximum pass count not readable. Verify Setup1 has at most 7 passes before Analyze.")
+        return
+    if limit > 7:
+        raise ValueError("Setup1 allows %g passes. Expected at most 7. Stop before Analyze." % limit)
+    log("Setup1 maximum pass count read back as %g." % limit)
+
+
 def build(desktop, case, directory, log):
     label = LABELS[case]
     project, design = new_design(desktop, label, log)
@@ -209,16 +252,19 @@ def build(desktop, case, directory, log):
     log("New project " + path)
     driver = case_driver(case)
     args = (project, design, directory, log)
-    if case == "C":
+    if case != "B":
         args += (desktop,)
-    data = driver["build"](*args)
-    signals, grounds = terminals(case, data["ports"])
+    options = driver_options(case)
+    data = driver["build"](*args, **options)
+    signals, grounds = report_sources(case, data["ports"])
     if case == "B" and grounds != [data["grounds"][k] for k in ("P1", "S1")]:
         raise ValueError("Unexpected wall voltage references.")
-    matrix_found = configure(design, signals, grounds, log)
+    configured = configure(design, signals, grounds, log, screen=case in SCREEN)
     project.Save()
     check(design, case, log)
-    if driver["check_ports"](design, log) != data["ports"]:
+    if case in SCREEN:
+        check_screen_limit(design, log)
+    if driver["check_ports"](design, log, **options) != data["ports"]:
         raise ValueError("Excitations changed during setup.")
     if int(design.ValidateDesign()) != 1:
         try:
@@ -227,7 +273,15 @@ def build(desktop, case, directory, log):
         except Exception as exc:
             log("Message readback unavailable. " + str(exc))
         raise RuntimeError("Native validation failed. Inspect Message Manager before any solve.")
-    if not matrix_found:
+    if case in SCREEN:
+        primary = "P1 grouped at 0 A" if case == "C0" else "P1 copper with NO port or ground"
+        contacts = "01 only" if case == "C1" else "01-04"
+        log("Validated "+label+". No solve started. Verify "+primary+", S1 1 A peak, contacts "+
+            contacts+" per end, displacement OFF and PM_OuterFlux. Check Setup1 for 500 kHz, "
+            "Solve Fields Only and 7 maximum passes. Skip Matrix1. Resolve checks and generate "
+            "mesh before Analyze. Save, then run 03_export_active.py.")
+        return
+    if not configured:
         log("CHECK "+label+" passed design validation but Matrix1 is unconfirmed. "
             "Do not analyze until Matrix1 and the other checks are resolved.")
         return
@@ -243,12 +297,15 @@ def export(desktop, directory, log):
     label = design.GetName().split(";")[-1] if design else ""
     matches = [case for case in LABELS if LABELS[case] == label]
     if not matches:
-        raise ValueError("Activate the saved PM_B_Wall_R2 or PM_C_Pads design.")
+        raise ValueError("Activate a saved design from the PM_FWX_01 A-Phi kit.")
     case = matches[0]
     ed = check(design, case, log)
-    ports = case_driver(case)["check_ports"](design, log)
-    signals, grounds = terminals(case, ports)
-    log("Expected Matrix1 signal names %s, grounds %s." % (signals, grounds))
+    ports = case_driver(case)["check_ports"](design, log, **driver_options(case))
+    signals, grounds = report_sources(case, ports)
+    if case in SCREEN:
+        log("%s field-only proxies %s." % (case, signals))
+    else:
+        log("Expected Matrix1 signal names %s, grounds %s." % (signals, grounds))
     title = "%s / %s" % (project.GetName(), label)
     load("_export")["export"](design, ed, case, signals, title, directory, log)
 
@@ -269,7 +326,7 @@ def run(desktop, action):
     desktop.AddMessage("", "", 0, "PM_FWX_01 A-Phi folder " + directory)
     try:
         version = str(desktop.GetVersion())
-        log("PM_FWX_01 "+action+" | AEDT "+version+" | 500 kHz, 100 C, P1 0 A, S1 1 A peak")
+        log("PM_FWX_01 "+action+" | AEDT "+version+" | 500 kHz, 100 C, S1 1 A peak")
         year = re.search(r"(20\d\d)\b", version)
         if year and int(year.group(1)) < 2026:
             raise ValueError("Use AEDT 2026 R1 or later for this kit.")

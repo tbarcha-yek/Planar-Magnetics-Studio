@@ -221,6 +221,11 @@ def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
                                   spec["drill_mm"], spec["plating_percent"], "core_slabs" in spec)
     contact_def = _pp_edb_padstack(edb, db, "PM_TopContact", [top], spec["contact_diameter_mm"])
     ports = dict(spec["windings"])
+    # An optional map selects one-based contact numbers on both electrodes.
+    # Keep every net, foil and through pad, even on windings without a port.
+    selected = spec.get("port_pins")
+    if selected is not None and (not selected or not set(selected).issubset(ports)):
+        raise ValueError("Expected port pins on known windings.")
     pins = {}
     pad_instance = cell.Primitive.PadstackInstance
     cmp_def = _pp_edb_object(edb.Definition.ComponentDef.Create(db, "PM_TerminalLands", None),
@@ -238,6 +243,8 @@ def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
                 if not ok or set([first.GetName(), last.GetName()]) != set([top.GetName(), bottom.GetName()]):
                     raise RuntimeError("Via layer range differs from the original PCB for " + name)
             if kind == "link":
+                continue
+            if selected is not None and index + 1 not in selected.get(winding, ()):
                 continue
             # Place each zero-height feed inside an existing surface annulus. It cannot
             # introduce copper outside the pad, fill its bore or feed a hidden foil.
@@ -257,11 +264,15 @@ def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
     _pp_edb_check(component.SetComponentType(edb.Definition.ComponentType.Other), "terminal component type")
     _pp_edb_check(component.SetPlacementLayer(top), "top-side port placement")
 
-    for winding, port_name in spec["windings"]:
+    bindings = [pair for pair in spec["windings"] if selected is None or pair[0] in selected]
+    for winding, port_name in bindings:
         terms = []
         for kind, is_reference in (("in", False), ("out", True)):
+            contacts = pins.get((winding, kind), [])
+            if not contacts or (selected is not None and len(contacts) != len(selected[winding])):
+                raise ValueError("Missing or duplicate contacts on " + port_name + "_" + kind)
             members = List[pad_instance]()
-            for pin in pins[(winding, kind)]:
+            for pin in contacts:
                 members.Add(pin)
             group = _pp_edb_object(cell.Hierarchy.PinGroup.Create(layout, port_name + "_" + kind, members),
                                    winding + " " + kind + " pad cluster")
@@ -275,6 +286,7 @@ def _pp_edb_contacts(edb, db, layout, spec, signals, nets):
         _pp_edb_check(terms[0].SetReferenceTerminal(terms[1]), port_name + " reference")
         # Reference impedance is layout metadata. Applied I/V is set in Maxwell.
         _pp_edb_check(terms[0].SetImpedance(val(50.)), port_name + " reference impedance")
+    return bindings
 
 
 def _pp_drill_discs(edb, sites, diameter_mm):
@@ -403,7 +415,7 @@ def _pp_insulator_net_assignment(edb, layout, isolated, shapes):
 
 
 def build_pad_layout(desktop, directory, spec):
-    """Return an on-disk single-cell EDB and the positive circuit port of each winding."""
+    """Return an on-disk single-cell EDB and only its assigned circuit ports."""
     import clr
     import sys
     from System import Tuple, Double, Boolean
@@ -454,13 +466,13 @@ def build_pad_layout(desktop, directory, spec):
             _pp_edb_object(edb.Cell.Primitive.Polygon.Create(layout, foil["layer"], nets[foil["winding"]],
                                                             _pp_edb_contour(edb, foil["contour"])),
                            foil["layer"] + " " + foil["winding"] + " copper")
-        _pp_edb_contacts(edb, db, layout, spec, signals, nets)
+        bindings = _pp_edb_contacts(edb, db, layout, spec, signals, nets)
         _pp_edb_check(db.Save(), "finished pad-port database")
     finally:
         db.Close()
     if not os.path.isfile(os.path.join(path, "edb.def")):
         raise RuntimeError("Missing edb.def after saving " + path)
-    return path, spec["windings"]
+    return path, bindings
 
 
 # -*- coding: utf-8 -*-

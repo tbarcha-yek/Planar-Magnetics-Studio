@@ -10,7 +10,16 @@ import runpy
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORTS = (("P1", "PM_W01"), ("S1", "PM_W02"))
 PEAK_A = {"P1": 0., "S1": 1.}
+OPEN_PINS = {"C4": (1, 2, 3, 4), "C1": (1,)}
 UNIT_BOX = (-1., -1., -1., 1., 1., 1.)
+
+
+def _bindings(case):
+    if case == "C":
+        return PORTS
+    if case in OPEN_PINS:
+        return PORTS[1:]
+    raise ValueError("Unknown PCB pad case " + str(case))
 
 
 def _runtime():
@@ -25,7 +34,7 @@ def _runtime():
     return runpy.run_path(path, run_name="_pm_layout_source")
 
 
-def layout_spec(runtime=None):
+def layout_spec(runtime=None, case="C"):
     """Keep the Studio PCB lands, R2 barrel OD and wall-source polarity."""
     if runtime is None:
         runtime = _runtime()
@@ -86,11 +95,15 @@ def layout_spec(runtime=None):
             raise ValueError("Port center or polarity differs from the R2 wall fixture.")
     if expected:
         raise ValueError("Missing a terminal cluster in the pad layout.")
+    # Only the excitation patches change. Removing a winding from "windings"
+    # would also remove its EDB net. Keep even the unconnected through pads.
+    if case != "C":
+        spec["port_pins"] = dict((key, OPEN_PINS[case]) for key, name in _bindings(case))
     return spec
 
 
 def _check_position(editor, log):
-    # Only call after the EDB and both proxy ports have been checked, and
+    # Only call after the EDB and its proxy ports have been checked, and
     # before adding any native geometry. The envelope includes proxy geometry.
     try:
         box = [float(x) for x in editor.GetModelBoundingBox()]
@@ -118,24 +131,28 @@ def _check_position(editor, log):
             "centered at Global (0,0). See layout bounds in run_log.txt.")
 
 
-def _ports(design, runtime, log):
+def _ports(design, runtime, log, case):
+    bindings = _bindings(case)
+    tree = design.GetChildObject("Excitations")
     try:
-        return runtime["_pad_proxy_names"](design, PORTS)
+        ports = runtime["_pad_proxy_names"](design, bindings)
+        if case in OPEN_PINS and set(tree.GetChildNames() or []) != set(ports.values()):
+            raise ValueError("Only the S1 proxy may be present with an unconnected P1.")
+        return ports
     except Exception:
-        tree = design.GetChildObject("Excitations")
-        log("CHECK layout import. Expected PM_W01 and PM_W02. Actual excitations: %s. "
-            "Do not solve without both ports." % list(tree.GetChildNames() or []))
+        log("CHECK layout import. Expected %s. Actual excitations: %s. "
+            "Stop before solving." % ([name for key, name in bindings], list(tree.GetChildNames() or [])))
         raise
 
 
-def check_ports(design, log, runtime=None):
-    """Read back the two imported proxy ports without changing a saved design."""
+def check_ports(design, log, runtime=None, case="C"):
+    """Read back the expected proxy ports without changing a saved design."""
     if runtime is None:
         runtime = _runtime()
     tree = design.GetChildObject("Excitations")
-    ports = _ports(design, runtime, log)
+    ports = _ports(design, runtime, log, case)
     read = runtime["_pad_read_si"]
-    for key, definition in PORTS:
+    for key, definition in _bindings(case):
         node = tree.GetChildObject(ports[key])
         props = list(node.GetPropNames())
         if (str(node.GetPropValue("Excitation Type")).strip().lower() != "current" or
@@ -155,35 +172,43 @@ def check_ports(design, log, runtime=None):
     return ports
 
 
-def build(project, design, directory, log, desktop):
+def build(project, design, directory, log, desktop, case="C"):
     """Build on a fresh mm design. The caller owns the setup and validation."""
     runtime = _runtime()
-    spec = layout_spec(runtime)
+    spec = layout_spec(runtime, case)
     editor = design.SetActiveEditor("3D Modeler")
     if editor.GetModelUnits() != "mm" or editor.GetActiveCoordinateSystem() != "Global":
         raise ValueError("Case C requires Global coordinates in mm.")
-    log("C: creating 11-layer PCB. Keep PM_Windings.aedb with the project. "
+    log(case + ": creating 11-layer PCB. Keep PM_Windings.aedb with the project. "
         "Requires HFSS 3D Layout and Maxwell 3D.")
     path, bindings = runtime["build_pad_layout"](desktop, directory, spec)
-    if tuple(tuple(p) for p in bindings) != PORTS:
+    if tuple(tuple(p) for p in bindings) != _bindings(case):
         raise ValueError("Unexpected EDB port definitions.")
     log("EDB stack checked. 11 copper layers embedded in one continuous PM_Laminate, "
         "L11 bottom 0 mm, nominal L01 top 2.04 mm.")
     log("EDB %s. 36 barrels, 0.50/0.43 mm OD/ID, 0.85 mm lands on every copper layer. "
-        "Four 0.14 mm top contacts per electrode. B and R2 omit the extra lands. "
+        "B and R2 omit the extra lands. "
         "Lossless laminate er 3.4 for displacement OFF." % path)
+    if case in OPEN_PINS:
+        log("P1 keeps 24 barrels and all five turns, with no pins, port or ground. "
+            "S1 keeps 12 barrels. Active S1 top contacts (0.14 mm) on each of IN and OUT: %s."
+            % ", ".join("%02d" % i for i in OPEN_PINS[case]))
+    else:
+        log("Four 0.14 mm top contacts per electrode.")
     runtime["_pad_insert_component"](project, editor, path)
-    ports = _ports(design, runtime, log)
-    log("Imported layout ports P1=%s S1=%s." % (ports["P1"], ports["S1"]))
+    ports = _ports(design, runtime, log, case)
+    log("Imported layout ports " + " ".join("%s=%s" % (k, ports[k]) for k, name in bindings) + ".")
     _check_position(editor, log)
     geometry = runpy.run_path(os.path.join(HERE, "_r2_geometry.py"))
     geometry["core_and_region"](project, editor)
     geometry["outer_flux"](design, editor, log)
-    log("Proxy positives: P1 OUT and S1 IN (+X). Negative terminals at -X. "
-        "No external copper, no bridge. P1 is a zero-current port.")
-    runtime["_pad_set_drives"](design, ports, dict((k, ("Current", v)) for k, v in PEAK_A.items()))
-    ports = check_ports(design, log, runtime)
+    if case in OPEN_PINS:
+        log("S1 IN (+X) to S1 OUT (-X). P1 is unassigned. No external copper or bridge.")
+    else:
+        log("Proxy positives: P1 OUT and S1 IN (+X). Negative terminals at -X. "
+            "No external copper, no bridge. P1 is a zero-current port.")
+    runtime["_pad_set_drives"](design, ports, dict((k, ("Current", PEAK_A[k])) for k in ports))
+    ports = check_ports(design, log, runtime, case)
     log("CHECK imported port directions, layer alignment and layout mesh. "
-        "R2 native face IDs cannot seed the layout. Refine P1 on L02/L10 in "
-        "3D Layout for the 0.16 mm mesh comparison.")
+        "R2 native face IDs do not transfer to the layout.")
     return {"ports": ports, "grounds": {}}

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Run on either saved PM_FWX_01 A-Phi case with the field stack clear.
+"""Run on any saved PM_FWX_01 A-Phi case with the field stack clear.
 Use Tools > Run Script in AEDT 2026 R1 with the other kit files beside this one.
 """
 import os

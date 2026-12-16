@@ -1,6 +1,30 @@
 # PM_FWX_01 · AC Magnetic A-Phi · AEDT 2026 R1.4
 
-Run **B first**, then C. Each builder creates and validates a new project. You start the solve. Keep the original T-Omega R2 project as the reference.
+**For the open-primary experiment, start with 05 and then run 06.** Each builder creates a new project and a fresh layout database. You start the solve. Keep the saved Case C and T-Omega R2 projects intact.
+
+## Quick test of the terminal connections
+
+Use **Tools → Run Script** in AEDT 2026 R1.4. Extract the whole ZIP into a new short writable folder such as `C:\FWX\screen`. Leave all helpers together, including `_layout.inc`. Run one case at a time.
+
+| Order | Script | Design | Primary | Secondary contacts at each end |
+| --- | --- | --- | --- | --- |
+| 1 | `05_build_C4_open.py` | `PM_C4_OpenP1` | No port, reference or pin groups | Original four, 01–04 |
+| 2 | `06_build_C1_single.py` | `PM_C1_OpenP1` | Same open primary as C4 | Only 01 on IN and 01 on OUT |
+| Optional control | `07_build_C0_control.py` | `PM_C0_Grouped` | Original two four-pin groups, 0 A and ideal ground | Original four, 01–04 |
+
+The three setups use **Solve Fields Only**, 4–7 adaptive passes, 20% refinement per pass, a 1% energy target and one converged pass. They skip Matrix1. These limits reduce expected work and do not guarantee completion time or loss convergence. The original 01 and 02 launchers retain the full settings.
+
+1. Run the builder. Check the new project's `run_log.txt`. In C4 and C1, **Excitations** should show one proxy for `PM_W02`. The P1 net and its 24 plated barrels must still be present. S1 uses 1 A peak at 0° and an ideal ground return. All cases use 500 kHz and copper conductivity 44.1301281 MS/m for 100 °C.
+2. Check global displacement current OFF, the insulating ferrite threshold, `PM_OuterFlux` and **Setup1** settings above. Use [the layout checks below](#case-c-layout-and-mesh) for placement and **Generate Mesh**. Skip extra local refinement for these tests. Stop if any pad is skipped or placement or meshing fails.
+3. Analyze **Setup1** and save. Keep its `PM_Windings.aedb` with the project. Record the last completed pass, tetrahedra and **Solutions → Loss → Solid Loss**. An interrupted run or a pass limit can leave usable diagnostic data without a converged solution.
+4. With that design active and the Fields Calculator stack clear, run **`03_export_active.py`** from this kit. Open `runs\export_*\summary.txt` for P1, S1 and total PCB loss in mW, native loss and available terminal checks. Keep `board_boxes.csv`, `Setup1.conv` if available, and `run_log.txt` for details. Check the solution and any warnings before comparing. The standalone 04 reader is for the original C only.
+5. For a barrel check, use **Maxwell 3D → Export Layout Field Data → [Export Via Current](https://ansyshelp.ansys.com/public/views/secured/electronics/v261/en/subsystems/maxwell/content/Maxwell/ExportViaCurrent.htm)** on Setup1 LastAdaptive, 500 kHz, A, threshold 0, mm. Save a separate JSON per case. Compare the four complex currents in V001 between L01 and L02, and V006 between L09 and L10. Local eddy currents can remain after removing the P1 port.
+
+**Interpretation.** All 11 foil patterns, 36 plated barrels, 0.85 mm lands and the core stay fixed. C4 removes both P1 pin groups while preserving the S1 feed. C1 then removes only the extra S1 contact assignments. The remaining S1 copper can still share current. Compare C4 with C1 to isolate the secondary feed. Use C0 versus C4 to isolate primary grouping under the same adaptive settings. Different excitations can produce different meshes. The old Case C result used finer settings, so a comparison to that result alone is preliminary. Single-contact feeding changes local crowding. These tests diagnose the fixture and do not establish 5% agreement or a winding matrix.
+
+## Original B and C matrix tests
+
+For the original matrix comparison, run **B first**, then C. No screening run requires a prior B or C solve.
 
 **Recovering from the D01/D02 or PM_Through message?** Extract this ZIP into a fresh folder and run **02_build_C_pads.py** there. This creates a new project and a new `PM_Windings.aedb`. Editing Matrix1 or running 03 cannot repair the old EDB. Look for **one continuous PM_Laminate** and **0.85 mm lands** in the new run log. Verify the [16 matrix contacts](#case-c-matrix-setup), then use **Setup1 → Generate Mesh** before Analyze. Preserve earlier projects. If B used the default outer condition, rerun 01 before using B for a quantitative comparison with this C.
 
@@ -19,7 +43,7 @@ Run **B first**, then C. Each builder creates and validates a new project. You s
 
 For this secondary-only drive, the four complex input currents should sum to approximately 0 A on P1 and 1 A peak on S1. Each return group should balance its input. Confirm the pass and frequency in **Solutions → Loss** before comparing with 03. Matching total losses check the export scale. Winding allocation, mesh convergence and the complete RL matrix still need separate checks. The sampled contact diagonals cannot replace a missing matrix.
 
-## Run sequence
+## Original B and C run sequence
 
 1. Extract the **whole ZIP** to a short writable directory, for example `C:\FWX\APhi`. Keep the helpers together, including `_layout.inc`. Use AEDT's embedded IronPython for the numbered launchers. No external Python packages are needed.
 2. Run 01. The message window gives the path under `runs\B_*`. If AEDT cannot create the solution type, make a new, empty Maxwell 3D design, select **AC Magnetic → A-Phi**, leave it active and rerun 01. The script copies a blank A-Phi design into a fresh project when available. It never converts the original R2 project.
@@ -29,7 +53,7 @@ For this secondary-only drive, the four complex input currents should sum to app
 
 For each case, capture the **summary.txt** and **Convergence** table. If automatic matrix reporting is unavailable, also capture the two tables in **Setup1 → Solutions → Matrix → Matrix1** with row names and units. For a build or export error, capture the first AEDT error and the last lines of the corresponding `run_log.txt`. A partial export retains available results and flags missing checks.
 
-## Before solving
+## Before solving B or C
 
 Both designs use 500 kHz and copper conductivity 44.1301281 MS/m at nominal 100 °C. The geometry already contains the 5 primary turns and 2 secondary turns with three parallel foils per secondary turn. Leave the current sources at **0°**, with **P1 at 0 A** and **S1 at 1 A peak**. The 0 A port constrains net primary current while allowing induced currents in copper. No jumper is used.
 
@@ -58,7 +82,7 @@ Count **eight signals and eight grounds**. The full first signal is typically `P
 
 ### Case C layout and mesh
 
-**If Maxwell reports a box from −1 to +1 mm on every axis**, the build treats it as an unavailable placement measurement. Both imported ports must still be present and the EDB layer checks must pass. The script never moves or rescales the layout from that reading.
+**If Maxwell reports a box from −1 to +1 mm on every axis**, the build treats it as an unavailable placement measurement. Verify the expected proxy ports (one in C4 and C1, two in C and C0) and the EDB layer checks. The script never moves or rescales the layout from that reading.
 
 1. In the layout component's **General** properties verify Global as the handle and target coordinate system, with zero position offset.
 2. Right-click the component → **Show Layout**. Use **Object Attributes → Layer** to display L11 and L01. Snap to the lower face of L11 and the upper face of L01 in Global mm. Verify z = 0 and 2.04 mm respectively. Check that the apertures line up with the core.
@@ -73,7 +97,7 @@ C uses Maxwell 3D and **HFSS 3D Layout**. Maxwell performs the AC solve. The [ov
 
 The B face IDs do not exist on virtual layout copper. **C starts with adaptive meshing only.** For a refined C comparison, right-click the component → Edit Layout, add an HFSS setup for mesh controls, assign a length operation to P1 on L02 and L10 targeting 0.16 mm, save the layout and check the updated component and proxy drives in Maxwell. No separate HFSS solve is needed. Record mesh settings and check the change in P1 PCB loss after refinement. A B-to-C difference can include the lands, contact representation and mesh effects as well as removal of lead fields.
 
-## Reading the export
+## Reading the original B and C matrix export
 
 Case C expects an 8×8 RL result for the eight signal contacts. The exporter saves all 64 R and L pairs in `matrix_contacts.csv` before reducing them to a 2×2 winding matrix. It forms complex impedance at 500 kHz. For each unit winding drive it enforces equal voltage on the four input contacts of each winding and constrains their current sum to the commanded winding current. The returns are already grounded. This allows unequal complex pin currents. Missing, ambiguous or singular contact data trigger a diagnostic. Keep the full-precision tables with labels if automated readback fails.
 
