@@ -71,11 +71,10 @@ def new_design(desktop, label, log):
     log(u"Native formulation = %s" % d.GetSolutionType())
     d.SetActiveEditor("3D Modeler").SetModelUnits(
         ["NAME:Units Parameter", "Units:=", "mm", "Rescale:=", False])
-    try:
-        d.SetConductivityThreshold(1.e30, 1.)
-        log("Requested material thresholds 1e30 and 1 S/m. Ferrite conductivity 0.2 S/m.")
-    except Exception as exc:
-        log("CHECK Design Settings > Material Thresholds. Set 1e30 and 1 S/m. " + str(exc))
+    # 2026.1.4 rejected the documented threshold setter even with the
+    # intended values. Preserve the design settings and check in the UI.
+    log("CHECK Design Settings > Material Thresholds before solving. Verify perfect conductor "
+        ">= 1e30 S/m and insulator < 1 S/m. Script left both settings unchanged.")
     return project, d
 
 
@@ -200,7 +199,7 @@ def build(desktop, case, directory, log):
         except Exception as exc:
             log("Message readback unavailable. " + str(exc))
         raise RuntimeError("Native validation failed. Inspect Message Manager before any solve.")
-    log("Validated "+label+". No solve started. Inspect Matrix1 RL, displacement OFF, "
+    log("Validated "+label+". No solve started. Resolve CHECK messages. Inspect Matrix1 RL, displacement OFF, "
         "P1 0 A, S1 1 A peak and the mesh before analyzing Setup1.")
 
 

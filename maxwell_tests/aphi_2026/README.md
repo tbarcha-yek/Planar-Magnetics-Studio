@@ -2,6 +2,8 @@
 
 Run **B first**, then C. Each builder creates and validates a new project. You start the solve. Keep the original T-Omega R2 project as the reference.
 
+**Retrying the AEDT 2026.1.4 Case C build** — Extract the updated ZIP into a fresh folder. Leave the incomplete C project unsolved. Run `02_build_C_pads.py` again. A previously validated B with the intended material thresholds can be kept.
+
 | Step | Tools → Run Script | Design and purpose |
 | --- | --- | --- |
 | 1 | `01_build_B_boundary.py` | `PM_B_Wall_R2` uses four 9.78 mm copper leads ending on the vacuum wall. Compare A-Phi with T-Omega R2. |
@@ -27,11 +29,19 @@ Both designs use 500 kHz and copper conductivity 44.1301281 MS/m at nominal 100 
 | B | `pri`, P1 OUT | `sec`, S1 IN | `pri_ref`, `sec_ref` at 0 V |
 | C | Proxy for `PM_W01`, positive terminal | Proxy for `PM_W02`, positive terminal | Both negative terminals set to Ideal Ground |
 
-- Verify **AC Magnetic A-Phi**, global **displacement current off**, and Design Settings → Material Thresholds at 1e30 and 1 S/m. The 0.2 S/m ferrite is treated as insulating. The T-Omega R2 setup used per-object flags with dielectric displacement off and copper flags on. The A-Phi option is global.
+- Verify **AC Magnetic A-Phi**, global **displacement current off**, and Design Settings → Material Thresholds at 1e30 and 1 S/m. The builders preserve those settings because AEDT 2026.1.4 rejected the threshold write. With those values, the 0.2 S/m ferrite is treated as insulating. The T-Omega R2 setup used per-object flags with dielectric displacement off and copper flags on. The A-Phi option is global.
 - Check **Parameters → Matrix1 → RL** before solving. Select the two signals in P1 then S1 order, one copy of each path. Ground the matching two returns. In C use the imported positive and negative terminal names, usually ending in `_Pos` and `_Neg`. Exact expected names appear in the log. Leave GC empty. If assignment fails, use **Parameters → Assign → Matrix** to create or correct Matrix1 and validate again.
 - Both setups request 5 to 15 passes, 30% refinement, 0.5% energy targets and two converged passes. Keep the saved **Setup1 : LastAdaptive** fields and original source values.
 
 ### Case C layout and mesh
+
+**If Maxwell reports a box from −1 to +1 mm on every axis**, the build treats it as an unavailable placement measurement. Both imported ports must still be present and the EDB layer checks must pass. The script never moves or rescales the layout from that reading.
+
+1. In the layout component's **General** properties verify Global as the handle and target coordinate system, with zero position offset.
+2. Right-click the component → **Show Layout**. Use **Object Attributes → Layer** to display L11 and L01. Snap to the lower face of L11 and the upper face of L01 in Global mm. Verify z = 0 and 2.04 mm respectively. Check that the apertures line up with the core.
+3. If the copper is missing, misplaced or cannot be verified, **stop before Analyze**. Keep a screenshot of the component properties, excitation tree and the end of `run_log.txt`. The Maxwell validation message alone does not verify placement.
+
+See the Ansys instructions for [layout visibility](https://ansyshelp.ansys.com/public/views/secured/electronics/v261/en/subsystems/maxwell/content/Modeler/VisualizationforLayoutComponentsinHFSS3D.htm) and [placement and snapping](https://ansyshelp.ansys.com/public/views/secured/electronics/v261/en/subsystems/maxwell/content/Modeler/EditingPlacementofLayoutComponent.htm).
 
 C uses Maxwell 3D and **HFSS 3D Layout**. Maxwell performs the AC solve. Confirm the component is centered in XY, L11 starts at z = 0 and L01 ends at z = 2.04 mm. Check all four contact groups, the core apertures and imported materials. Each electrode uses four 28 µm top contacts on the plated annuli. The 36 through barrels have 0.50 mm OD and 0.43 mm ID. The layout uses a lossless dielectric with the same relative permittivity of 3.4 and displacement off.
 

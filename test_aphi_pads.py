@@ -57,12 +57,39 @@ class PadTests(TestCase):
                     self.assertAlmostEqual(float(a), b, places=8)
         self.assertEqual(pads.layout_spec(self.runtime), self.spec)
 
+    def test_stack_checks_include_dielectric_and_copper(self):
+        for index, prop in ((0, "thickness_mm"), (3, "z_mm"), (5, "thickness_mm"), (20, "z_mm")):
+            layer = self.runtime["PAD_MODEL"]["layout"]["layers"][index]
+            with self.subTest(layer=layer["name"], prop=prop), patch.dict(layer, {prop: .01}):
+                with self.assertRaisesRegex(ValueError, layer["name"]):
+                    pads.layout_spec(self.runtime)
+
+    def test_wrong_z_is_still_rejected(self):
+        editor = Mock()
+        for box in ([-13.701725, -13.701725, -.02, 13.701725, 13.701725, 2.04],
+                    [-13.701725, -13.701725, 0., 13.701725, 13.701725, 1.97],
+                    [-1., -1., -1., 1., 1., 1.01]):
+            editor.GetModelBoundingBox.return_value = box
+            with self.assertRaisesRegex(ValueError, "layout z bounds"):
+                pads._check_position(editor, Mock())
+
     def test_proxy_drive_and_readback(self):
+        self._build([-13.701725, -13.701725, 0, 13.701725, 13.701725, 2.04])
+
+    def test_2026_r1_4_layout_only_readback(self):
+        messages = self._build(["-1.0", "-1.0", "-1.0", "1.0", "1.0", "1.0"])
+        self.assertTrue(any(m.startswith("CHECK") and "Show Layout" in m for m in messages))
+        self.assertTrue(any("Imported layout ports" in m for m in messages))
+
+    def test_cube_without_ports_cannot_pass(self):
+        self._build([-1, -1, -1, 1, 1, 1], missing=True)
+
+    def _build(self, box, missing=False):
         project, design, desktop, log = Mock(), Mock(), Mock(), Mock()
         editor = design.SetActiveEditor.return_value
         editor.GetModelUnits.return_value = "mm"
         editor.GetActiveCoordinateSystem.return_value = "Global"
-        editor.GetModelBoundingBox.return_value = [-13.701725, -13.701725, 0, 13.701725, 13.701725, 2.04]
+        editor.GetModelBoundingBox.return_value = box
         nodes = {"layout_" + name: Port({"Definition Port Name": name,
                                          "Excitation Type": "Voltage",
                                          "Negative Terminal": "Floating", "Phase": "15deg"})
@@ -73,6 +100,13 @@ class PadTests(TestCase):
         self.runtime["build_pad_layout"] = Mock(return_value=("board.aedb", self.spec["windings"]))
         self.runtime["_pad_insert_component"] = Mock()
         with patch.object(pads, "_runtime", return_value=self.runtime):
+            if missing:
+                tree.GetChildNames.return_value = ["layout_PM_W01"]
+                with self.assertRaisesRegex(RuntimeError, "proxy ports differ"):
+                    pads.build(project, design, "work", log, desktop)
+                editor.CreateRegion.assert_not_called()
+                design.Analyze.assert_not_called()
+                return
             result = pads.build(project, design, "work", log, desktop)
         self.runtime["build_pad_layout"].assert_called_once_with(desktop, "work", self.spec)
         self.runtime["_pad_insert_component"].assert_called_once_with(project, editor, "board.aedb")
@@ -90,6 +124,4 @@ class PadTests(TestCase):
         for key, value in (("Current", "0A"), ("Phase", "45deg"), ("Negative Terminal", "Floating")):
             with patch.dict(secondary, {key: value}), self.assertRaises(ValueError):
                 pads.check_ports(design, log, self.runtime)
-        editor.GetModelBoundingBox.return_value[2] = -.02
-        with self.assertRaises(ValueError):
-            pads._check_position(editor, log)
+        return [call.args[0] for call in log.call_args_list]

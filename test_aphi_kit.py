@@ -80,7 +80,8 @@ class KitTests(TestCase):
         logs = []
         self.assertEqual(kit.new_design(desktop, kit.LABELS["B"], logs.append), (project, d))
         d.SetSolutionType.assert_called_once_with("AC Magnetic APhi")
-        d.SetConductivityThreshold.assert_called_once_with(1.e30, 1.)
+        d.SetConductivityThreshold.assert_not_called()
+        self.assertTrue(any("CHECK Design Settings" in m and "1e30" in m for m in logs))
         editor.GetObjectsInGroup.return_value = ["P1", "S1", "PCB", "CORE_TOP", "CORE_BOT", "Region"]
         m = d.GetModule.return_value
         m.GetSetups.return_value = ["Setup1"]

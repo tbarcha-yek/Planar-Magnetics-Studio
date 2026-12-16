@@ -10,6 +10,7 @@ import runpy
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORTS = (("P1", "PM_W01"), ("S1", "PM_W02"))
 PEAK_A = {"P1": 0., "S1": 1.}
+UNIT_BOX = (-1., -1., -1., 1., 1., 1.)
 
 
 def _runtime():
@@ -35,14 +36,20 @@ def layout_spec(runtime=None):
             abs(spec["er"] - 3.4) > 1.e-9 or len(spec["cutouts"]) != 3):
         raise ValueError("Unexpected PM_FWX_01 layout, winding order or material.")
     spec["sigma_S_m"] = 44130128.1
-    layers = [x for x in spec["layers"] if x["signal"]]
-    if len(layers) != 11 or len(spec["foils"]) != 11 or len(spec["sites"]) != 9:
-        raise ValueError("Expected 11 copper levels and nine via clusters.")
-    for i, layer in enumerate(layers):
-        if (layer["name"] != "L%02d" % (i + 1) or
-                abs(layer["z_mm"] - (10-i)*.197) > 1.e-8 or
-                abs(layer["thickness_mm"] - .070) > 1.e-8):
-            raise ValueError("Wrong copper thickness or elevation on " + layer["name"])
+    # The EDB builder reads every lower elevation back after applying the
+    # stack. Check all input thicknesses and interfaces independently here.
+    if len(spec["layers"]) != 21 or len(spec["foils"]) != 11 or len(spec["sites"]) != 9:
+        raise ValueError("Expected 11 copper levels, ten dielectrics and nine via clusters.")
+    top = 2.040
+    for i, layer in enumerate(spec["layers"]):
+        copper = (i % 2 == 0)
+        name = ("L" if copper else "D") + "%02d" % (i // 2 + 1)
+        thickness = .070 if copper else .127
+        top -= thickness
+        if (layer["name"] != name or layer["signal"] != copper or
+                not abs(layer["z_mm"] - top) < 1.e-8 or
+                not abs(layer["thickness_mm"] - thickness) < 1.e-8):
+            raise ValueError("Wrong layer order, thickness or elevation at " + name)
     bore = spec["drill_mm"] * (1. - spec["plating_percent"]/100.)
     offset, radius = spec["contact_offset_mm"], spec["contact_diameter_mm"] / 2.
     if (abs(spec["land_diameter_mm"] - .5) > 1.e-9 or
@@ -70,8 +77,8 @@ def layout_spec(runtime=None):
 
 
 def _check_position(editor, log):
-    # The PCB must be the only geometry at this stage. Some releases do
-    # not expose a usable bounding box for an imported layout component.
+    # Only call after the EDB and both proxy ports have been checked, and
+    # before adding any native geometry. The envelope includes proxy geometry.
     try:
         box = [float(x) for x in editor.GetModelBoundingBox()]
         if len(box) != 6 or not all(abs(x) < 1.e6 for x in box) or box[5] <= box[2]:
@@ -81,13 +88,31 @@ def _check_position(editor, log):
             "L01 top 2.04 mm. Bounding box unavailable (%s)." % exc)
         return
     log("Layout-only bounding box (mm): %s" % box)
+    if tuple(box) == UNIT_BOX:
+        # 2026.1.4 can return this cube for a layout-only design. It gives
+        # no usable foil elevations. Never move or rescale the PCB from it.
+        log("CHECK Maxwell returned [-1,-1,-1,1,1,1] mm. PCB placement unverified. "
+            "Use Show Layout before solving. Verify Global origin, L11 bottom z=0 mm "
+            "and L01 top z=2.04 mm. Stop if the actual foils are missing or offset.")
+        return
     half = 13.701725
     if abs(box[2]) > .01 or abs(box[5] - 2.04) > .01:
-        raise ValueError("Check Global placement, EDB heights and units before solving case C.")
-    if any(abs(abs(box[i])-half) > .01 for i in (0, 1, 3, 4)):
+        raise ValueError("Unexpected layout z bounds %.9g to %.9g mm, expected 0 to 2.04 mm. "
+                         "Check Global placement and units before solving C." % (box[2], box[5]))
+    if any(abs(box[i]-target) > .01 for i, target in ((0, -half), (1, -half), (3, half), (4, half))):
         # A virtual component may expose copper instead of laminate bounds.
         log("CHECK Confirm the PCB outline spans +/-13.701725 mm on X and Y, "
             "centered at Global (0,0). See layout bounds in run_log.txt.")
+
+
+def _ports(design, runtime, log):
+    try:
+        return runtime["_pad_proxy_names"](design, PORTS)
+    except Exception:
+        tree = design.GetChildObject("Excitations")
+        log("CHECK layout import. Expected PM_W01 and PM_W02. Actual excitations: %s. "
+            "Do not solve without both ports." % list(tree.GetChildNames() or []))
+        raise
 
 
 def check_ports(design, log, runtime=None):
@@ -95,11 +120,7 @@ def check_ports(design, log, runtime=None):
     if runtime is None:
         runtime = _runtime()
     tree = design.GetChildObject("Excitations")
-    try:
-        ports = runtime["_pad_proxy_names"](design, PORTS)
-    except Exception:
-        log("CHECK proxy definitions. Actual excitation names: %s" % list(tree.GetChildNames()))
-        raise
+    ports = _ports(design, runtime, log)
     read = runtime["_pad_read_si"]
     for key, definition in PORTS:
         node = tree.GetChildObject(ports[key])
@@ -131,14 +152,18 @@ def build(project, design, directory, log, desktop):
     log("C: creating 11-layer PCB. Keep PM_Windings.aedb with the project. "
         "Requires HFSS 3D Layout and Maxwell 3D.")
     path, bindings = runtime["build_pad_layout"](desktop, directory, spec)
+    if tuple(tuple(p) for p in bindings) != PORTS:
+        raise ValueError("Unexpected EDB port definitions.")
+    log("EDB stack checked. 21 layers, L11 bottom 0 mm, nominal L01 top 2.04 mm.")
     log("EDB %s. 36 barrels, 0.50/0.43 mm OD/ID. Four top contacts per electrode. "
         "Lossless laminate er 3.4 for displacement OFF." % path)
     runtime["_pad_insert_component"](project, editor, path)
+    ports = _ports(design, runtime, log)
+    log("Imported layout ports P1=%s S1=%s." % (ports["P1"], ports["S1"]))
     _check_position(editor, log)
     runpy.run_path(os.path.join(HERE, "_r2_geometry.py"))["core_and_region"](project, editor)
     log("Proxy positives: P1 OUT and S1 IN (+X). Negative terminals at -X. "
         "No external copper, no bridge. P1 is a zero-current port.")
-    ports = runtime["_pad_proxy_names"](design, bindings)
     runtime["_pad_set_drives"](design, ports, dict((k, ("Current", v)) for k, v in PEAK_A.items()))
     ports = check_ports(design, log, runtime)
     log("CHECK imported port directions, layer alignment and layout mesh. "
