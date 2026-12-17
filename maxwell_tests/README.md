@@ -1,5 +1,9 @@
 # Maxwell transformer tests
 
+## Native PM_FWX_01 T-Ω versus A-Phi (AEDT 2026 R1.4)
+
+[Download the native Maxwell pair](native_pair/PM_FWX_01_Native_Maxwell.zip) and extract the whole archive. Run **15_build_native_pair.py** to create two designs from one vacuum-boundary model at 500 kHz and 100 °C with S1 at 1 A peak, P1 at 0 A and displacement current off. Analyze Setup1 in each design, save and run **16_compare_native_pair.py** once. The [run guide](native_pair/README.md) covers the terminal checks, matrix comparison and separate PCB and lead losses.
+
 ## PM_FWX_01 secondary-only A-Phi comparison (AEDT 2026 R1)
 
 **If C2 shows unequal terminal footprints**, run [10_build_C2R_swap.py](aphi_2026/10_build_C2R_swap.py) to swap the S1 source and reference with the same copper geometry. Compare both projects in Solver View before solving. [C2R instructions](aphi_2026/README.md)
