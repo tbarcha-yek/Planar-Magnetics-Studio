@@ -34,6 +34,18 @@ For a loss diagnostic, use the original C2P drive and save the completed **Setup
 
 Script 03 handles the earlier designs. Use script 12 for C2P only. If the contacts cover the rims, interpret the results as a test of that feed geometry.
 
+### Check S1 current continuity in a saved C2P solution
+
+Run [13_check_C2P_currents.py](13_check_C2P_currents.py) by itself from a writable folder with **Tools → Run Script**. Use the saved, unmodified `PM_C2P_Pins_OpenP1` design with Setup1 at 500 kHz, displacement current off and the original 1 A peak S1 drive. Select Global coordinates and mm. Finish any Fields Calculator work first because the script clears the stack. It creates and removes temporary non-model sections, volumes and expressions. It does not solve or save the design. No via CSV or script 12 output is needed.
+
+Read `runs\check_C2P_*\currents.txt` beside the script. Compare complex currents using the same direction for every barrel.
+
+- **Via cuts.** The sheet samples the midpoint of each of the first two gaps. The slab averages over the central 80 µm. With downward current positive, V009 should sum to approximately −1 A on both cuts. Its first foil connection is L03. All 12 S1 vias together should sum to approximately zero on each cut.
+- **Foil cuts.** At Y = 0, the three foils in each turn should carry about +1 A in total using the reported directions. Compare left and right separately.
+- **Loss.** The four spatial windows partition the `L01_S1_2` strip from script 12. The two caps are reported separately.
+
+Review `measurements.csv` for signed components and bounds and `run_log.txt` for unavailable readings. The 0.02 A and 2% flags are screening thresholds. All measurements use the same saved field, so agreement alone cannot establish mesh convergence.
+
 ## C2 · Two short copper caps on the secondary
 
 Use **Tools → Run Script** in AEDT 2026 R1.4 with Maxwell 3D and HFSS 3D Layout available. Extract the whole ZIP into a new short writable folder such as `C:\FWX\caps`. Keep the helpers together, including `_layout.inc`.
