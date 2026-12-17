@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.27.0  (__version__ below)
+TOOLKIT VERSION v7.28.0  (__version__ below)
+  v7.28.0 Maxwell external circuits and per-foil current and loss validation.
+      - Independent solid ring windings, actual series/parallel connections,
+        one driven port, open passive ports and saved-field comparison.
   v7.27.0 Model transverse copper currents and their return paths at foil edges.
   v7.26.0 Use the same 3D ferrite return for matched halves with or without a gap or bondline.
   v7.25.0 Finite yoke response, extended pad fields and coupled boundary leads.
@@ -989,7 +992,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.27.0"
+__version__ = "7.28.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache

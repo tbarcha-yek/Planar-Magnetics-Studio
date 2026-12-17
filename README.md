@@ -1,4 +1,6 @@
-# Planar Magnetics Studio 7.27.0
+# Planar Magnetics Studio 7.28.0
+
+**Maxwell external circuits.** Use **Design review → Export → Maxwell foil circuit** to test how current divides among parallel layers. The fixture connects a solid ring per foil and drives one selected winding. Open **Compare foil currents** to see individual peak current, phase, copper loss and winding totals against the saved Studio prediction. [Run the PM_FWX_01 example and review the limits](FOIL_CIRCUIT.md).
 
 **Transverse foil currents and edge effects.** Both Coupled foil models now allow eddy currents to turn through the copper thickness near an edge. In **Design review → AC resistance → Drive and model**, **Foil Jz loss** shows the through-thickness component already included in the winding loss. It is sensitive to edge resolution. See [the field equations, limitations and reproducible checks](TRANSVERSE_CURRENTS.md).
 
@@ -8,7 +10,7 @@
 
 To try it, load [the gapped flyback](examples/02_flyback_gapped.json), select **Harmonic loss → Current file**, then open [05_flyback_currents.csv](examples/05_flyback_currents.csv). Set **Highest harmonic** to 21 and select **Calculate**. For a sine, set S1 to zero to investigate open-winding heat. See the [walkthrough, equations and validation limits](HARMONICS_RLC.md).
 
-Select **? Help** in a design stage, analysis or export, or press **F1** in a field. The 31 offline topics cover winding setup, solver choice, waveforms, matrix interpretation and export conditions. At smaller sizes use the **Inputs** tab and the **Show** list. See the [audit, corrections and validation limits](AUDIT_7_22.md).
+Select **? Help** in a design stage, analysis or export, or press **F1** in a field. The 32 offline topics cover winding setup, solver choice, waveforms, matrix interpretation and export conditions. At smaller sizes use the **Inputs** tab and the **Show** list. See the [audit, corrections and validation limits](AUDIT_7_22.md).
 
 **Coupled foil** is the default in **Design review → AC resistance**. It solves AC resistance and inductance together at one frequency. Select **Standard** or **Fine** under **Field mesh** and choose **Recompute** after changing inputs. The operating-point calculation, circuit exports and toolkit API retain their existing defaults.
 

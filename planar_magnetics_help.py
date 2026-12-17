@@ -191,11 +191,21 @@ TOPICS = {
          ("Current density", "J is in A/mm². The local estimate uses the DC current distribution at the RMS drive. The limit is your screening criterion. Check the current map, copper temperature and cooling separately."),
          ("Model limits", "The 1D waveform calculation assumes equal currents in parallel layers and omits local gap fringing. Loss near a gap can be higher. Check harmonic coverage for narrow pulses.")),
         "op"),
+    "foil_circuit": (
+        "Checking individual foil currents",
+        "Use a Maxwell external circuit to check how the current divides among parallel layers. The test uses complete copper rings and ideal connections.",
+        (("Drive", "Choose one winding and enter peak amperes at zero phase. The other windings are open. Each foil is an independent solid winding. Blank positions keep their original layer numbers."),
+         ("Solve in AEDT", "Keep all files together. Run 01_build_foil_circuit.py, analyze Setup1 in the new AC Magnetic T-Omega design and check loss convergence. Run 02_read_foil_results.py on that solved design."),
+         ("Read the results", "Choose Compare foil currents and open foil_measurements.csv beside case.json. The exported prediction stays fixed even if the current Studio design has changed."),
+         ("Checks", "Every turn must sum to the drive phasor or zero within 2% of the peak drive. Integrated foil heat must match SolidLoss within 2%. A failed check blocks scoring. Inspect the circuit, signs, units, mesh and foil_readback.log."),
+         ("Scoring", "The current error includes phase. Compare heat even where net current is zero. An open winding can support circulating currents. Use a separate PCB model for pads, vias or lead effects.")),
+        "maxwell"),
     "export": (
         "Which export to use",
         "Choose the output that matches the quantity you want to check.",
         (("Board artwork", "KiCad creates a PCB. DXF provides drawing geometry. Expose winding terminals opens the terminal pads for soldering in the board export. Check the fabricated stack, drill sizes and mask in the PCB tool."),
          ("Fields", "Use Maxwell magnetostatic for the low-frequency magnetic model. Use Eddy Current for AC winding impedance and heat. Choose Q3D for conductor networks or a capacitance matrix by layer."),
+         ("Foil circuit", "Export a Maxwell foil circuit to check individual layer currents and loss. Use Compare foil currents to import the results."),
          ("Circuit simulation", "LTspice writes an equivalent circuit and test bench. Use Save settings to preserve the editable Studio design separately.")),
         "eddy"),
     "magnetostatic": (

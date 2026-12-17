@@ -39,24 +39,14 @@ def _ring_network(plan, placements):
     return ports, joins
 
 
-def ring_script(src, d, plan, stack, *, I_primary_A=1.0, **kwargs):
-    """Build a standalone annular-foil script using the same PCB, core and setup as src.
+def ring_geometry(src, d, plan, stack, placements, sense):
+    """Shared annular copper, signed coil sheets, insulation, core and region.
 
-    The operating-point-independent matrix is acquired on individual rings, then
-    reduced electrically inside Maxwell. Its report predicts balanced terminal
-    copper loss even when the parallel foils carry unequal, phase-shifted currents.
-    The raw field solution uses a single ring as the explicitly identified source.
+    Stop before excitation assignment. Matrix and external-circuit fixtures
+    intentionally drive this same set of metal bodies differently.
     """
-    if not math.isfinite(I_primary_A) or I_primary_A <= 0:
-        raise ValueError("The comparison current must be finite and positive.")
-    placements = sorted(pm.assemble_stack3d(d, plan, stack)[0], key=lambda p: p.layer)
-    ports, joins = _ring_network(plan, placements)
-    groups = pm.maxwell_group_names(plan)
-    sense, phase = pm.maxwell_drive_phases(d, plan, stack)
     cu = pm.CU_WEIGHTS_UM[stack.cu_weight] / 1000.
     colors = pm.winding_colors(plan)
-    first_primary = plan.of_role("primary")[0].name
-    reference = next(p.layer for p in placements if p.winding == first_primary)
     lines = [src[:src.index("\noEditor.CreatePolyline(")].rstrip(),
         '', '# Full annuli at the physical foil elevations. One independent solid winding per foil.']
     emit = lines.append
@@ -88,6 +78,27 @@ def ring_script(src, d, plan, stack, *, I_primary_A=1.0, **kwargs):
     emit(_before(src, "# Core assembly:", "# 1 mm terminal pins"))
     emit(_before(src, "oEditor.CreateRegion(", 'oModule = oDesign.GetModule("BoundarySetup")'))
     emit('oModule = oDesign.GetModule("BoundarySetup")')
+    return lines, solids
+
+
+def ring_script(src, d, plan, stack, *, I_primary_A=1.0, **kwargs):
+    """Build a standalone annular-foil script using the same PCB, core and setup as src.
+
+    The operating-point-independent matrix is acquired on individual rings, then
+    reduced electrically inside Maxwell. Its report predicts balanced terminal
+    copper loss even when the parallel foils carry unequal, phase-shifted currents.
+    The raw field solution uses a single ring as the explicitly identified source.
+    """
+    if not math.isfinite(I_primary_A) or I_primary_A <= 0:
+        raise ValueError("The comparison current must be finite and positive.")
+    placements = sorted(pm.assemble_stack3d(d, plan, stack)[0], key=lambda p: p.layer)
+    ports, joins = _ring_network(plan, placements)
+    groups = pm.maxwell_group_names(plan)
+    sense, phase = pm.maxwell_drive_phases(d, plan, stack)
+    first_primary = plan.of_role("primary")[0].name
+    reference = next(p.layer for p in placements if p.winding == first_primary)
+    lines, solids = ring_geometry(src, d, plan, stack, placements, sense)
+    emit = lines.append
     emit("# The matrix solver excites each layer independently. The displayed field is the")
     emit("# raw %s basis excitation; inspect winding-port loss in the reduced report." % ports[reference])
     for p in placements:

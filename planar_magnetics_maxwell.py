@@ -210,6 +210,17 @@ class MaxwellPage(tk.Frame):
         self.terminal.set(TERMINALS["device"])
         self.drive.set(INPUT_DRIVE)
 
+    def add_foil_actions(self, export, compare_file):
+        """Closed-ring cases are separate from the selected PCB terminal and drive."""
+        bar = tk.Frame(self.controls, bg=PAPER)
+        bar.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(6, 2))
+        self.foil_export = ttk.Button(bar, text="Export foil circuit…",
+            command=lambda: export.choose(self.window, self.settings if self.result else None))
+        self.foil_compare = ttk.Button(bar, text="Compare foil currents…",
+            command=lambda: compare_file(self.window))
+        self.foil_export.pack(side="left")
+        self.foil_compare.pack(side="left", padx=(6, 0))
+
     def _picker(self, parent, col, title, choices):
         _label(parent, title, 9, MUTED).grid(row=0, column=col, sticky="w", padx=(0, 5))
         combo = ttk.Combobox(parent, state="disabled", width=6, values=choices)

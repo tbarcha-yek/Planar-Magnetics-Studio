@@ -1,5 +1,9 @@
 # Maxwell transformer tests
 
+## External circuit and foil currents
+
+[PM_FWX_01 external foil circuit](foil_circuit/PM_FWX_01_Foil_Circuit_v7.28.0.zip) uses a new T-Ω project, S1 at 1 A peak and P1 open. The 11 independent solid rings have ideal series and parallel links. Follow the [run guide](../FOIL_CIRCUIT.md) for the build, saved-field readback and Studio comparison. Keep the native PCB results separate.
+
 ## Native PM_FWX_01 T-Ω versus A-Phi (AEDT 2026 R1.4)
 
 [Download the native Maxwell pair](native_pair/PM_FWX_01_Native_Maxwell.zip) and extract the whole archive. Run **15_build_native_pair.py** to create two designs from one vacuum-boundary model at 500 kHz and 100 °C with S1 at 1 A peak, P1 at 0 A and displacement current off. Analyze Setup1 in each design, save and run **16_compare_native_pair.py** once. The [run guide](native_pair/README.md) covers the terminal checks, matrix comparison and separate PCB and lead losses.

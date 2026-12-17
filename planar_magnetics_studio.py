@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.28.0 Export a Maxwell foil circuit and compare individual currents and heat.
   v7.27.0 Winding analysis with transverse copper currents and foil-edge effects.
   v7.26.0 Report the 3D magnetic return for matched gapped and bonded cores.
   v7.25.0 Plated foil field upgrades and Maxwell 2026 R1.4 comparisons.
@@ -244,6 +245,7 @@ from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
 
 import planar_magnetics_visuals as visuals
 import planar_magnetics_help as guide
+from planar_magnetics_foil_ui import FoilExport, compare_file
 from planar_magnetics_dialogs import AnalysisWindow, StudioFigureCanvas, ask_export
 
 from planar_magnetics_toolkit import (__version__, CoreDims, Margins, Winding, validate_center_gap,
@@ -2354,6 +2356,8 @@ class CoilApp(tk.Tk):
                                         ("Q3D Extractor", self.export_q3d_file),
                                         ("Read Q3D layer matrix", self.show_q3d_layers),
                                         ("Maxwell Eddy Current (3 scripts)", self.export_eddy_comparison),
+                                        ("Maxwell foil circuit…", lambda: FoilExport(self).choose(self)),
+                                        ("Compare foil currents…", lambda: compare_file(self)),
                                         ("Maxwell winding model (single script)", self.export_eddy_file))),
                                ("Circuit simulation", (("LTspice schematic",
                                                         self.export_ltspice_folder),))):
@@ -2779,8 +2783,11 @@ class CoilApp(tk.Tk):
                           for w in self.winding_plan.windings)
         context = (f"{self.core_var.get()}   ·   {self.core_material}"
                    f"   ·   {self.stackup.cu_weight}   ·   {spec}")
-        return AnalysisWindow(self, kind, title, context, fields, render,
-                              present=present, summarize=summarize, views=views, background=background)
+        window = AnalysisWindow(self, kind, title, context, fields, render,
+                                present=present, summarize=summarize, views=views, background=background)
+        if kind == "acr":
+            window.maxwell_page.add_foil_actions(FoilExport(self), compare_file)
+        return window
 
     @staticmethod
     def _report_curves(report, axis_index):

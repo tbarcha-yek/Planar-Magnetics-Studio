@@ -167,6 +167,7 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
     export can supply notes keyed by its winding-terminal choice."""
     title = title.partition(" - parameters")[0]
     topic = {"Maxwell Eddy Current export": "eddy",
+             "Maxwell external foil circuit": "foil_circuit",
              "Maxwell Eddy Current comparison": "eddy",
              "Maxwell magnetostatic export": "magnetostatic",
              "LTspice export": "ltspice",
