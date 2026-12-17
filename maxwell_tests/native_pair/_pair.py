@@ -201,6 +201,7 @@ def choice(d, name, prop, allowed, log):
     except Exception:
         log("CHECK Verify %s %s on %s." % (name, prop, d.GetName()))
         return
+    log("%s %s %s = %s" % (d.GetName(), name, key, value))
     if simple(value) not in allowed:
         raise ValueError("Unexpected %s %s on %s: %s" % (name, prop, d.GetName(), value))
 
@@ -280,7 +281,8 @@ def verify(d, label, log):
             if "winding" not in simple(kinds[name]):
                 raise ValueError("Expected a T-Omega winding on "+body)
             verify_winding_drive(d, name, log)
-            choice(d, name, "Is Solid", ("true", "1"), log)
+            # AEDT can return the displayed conductor label for IsSolid:=True.
+            choice(d, name, "Is Solid", ("solid", "true", "1"), log)
             for pin in (signal, ret):
                 tag = name+pin[2:]
                 if tag in kinds:

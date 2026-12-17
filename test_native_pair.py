@@ -74,7 +74,9 @@ class NativePairTests(TestCase):
                 if k+":=" in values:
                     props[key][k] = float(values[k+":="][0])
             if kind == "Winding Group":
-                props[key].update({"Type": kind, "Is Solid": values["IsSolid:="]})
+                # AEDT's property tree displays a label for the Boolean assignment.
+                conductor = "Solid" if values["IsSolid:="] else "Stranded"
+                props[key].update({"Type": kind, "Is Solid": conductor})
                 if self.mode_key:
                     props[key][self.mode_key] = values["Type:="]
                 self.winding_props[key] = props[key]
@@ -180,6 +182,26 @@ class NativePairTests(TestCase):
                         pri[key] = invalid
                         with self.assertRaisesRegex(ValueError, invalid):
                             self.pair["verify"](self.designs[self.tw], self.tw, notes.append)
+
+    def test_solid_winding_readback_on_both_windings(self):
+        self.run_build()
+        for name in ("pri", "sec"):
+            self.assertEqual(self.winding_props[name]["Is Solid"], "Solid")
+            for value in ("Solid", "  SOLID ", True, "True", 1, "1"):
+                with self.subTest(name=name, value=value):
+                    with patch.dict(self.winding_props[name], {"Is Solid": value}):
+                        notes = []
+                        self.pair["verify"](self.designs[self.tw], self.tw, notes.append)
+                        self.assertFalse(any(n.startswith("CHECK") for n in notes))
+
+    def test_stranded_or_invalid_conductor_is_still_rejected(self):
+        self.run_build()
+        for name in ("pri", "sec"):
+            for value in ("Stranded", False, "False", 0, "0", "Not Solid"):
+                with self.subTest(name=name, value=value):
+                    with patch.dict(self.winding_props[name], {"Is Solid": value}):
+                        with self.assertRaisesRegex(ValueError, "Unexpected " + name + " Is Solid"):
+                            self.pair["verify"](self.designs[self.tw], self.tw, lambda msg: None)
 
     def test_bad_displacement_and_wrong_solver(self):
         tw, ap = self.run_build()
