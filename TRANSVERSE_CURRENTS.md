@@ -53,8 +53,11 @@ python -m unittest test_transverse_strip test_transverse_field test_transverse_p
 python benchmark_transverse.py
 python benchmark_foil_edges.py
 python benchmark_foil_edges.py --mesh fine
+python benchmark_open_primary.py fine
 python benchmark_magnetic_return.py --solver plated --mesh fine --archived
 python benchmark_magnetic_return.py --solver coupled --mesh fine --archived
 ~~~
+
+The [open-primary diagnostic](benchmark_open_primary.py) uses a disk of radius 9.525 mm to separate the foil body from its tabs. It integrates partial planar bonds and samples vertical current at nodes. Each level includes the barrel walls within its copper thickness. The other wall segments appear in the intervening gaps or end stubs. The straight cuts in the Studio field profile separate opposite, facing and tip regions. The tip region can cover a different share of the tab on each rotated foil. Use identical masks for comparisons.
 
 The toolkit exposes `P_z_W` in `matrix_copper_loss`, its winding entries and the active foils in `stackup_field_profile`. It is already included in `P_W`. The arrays `transverse_ohm` and `transverse_imag_ohm` store the real and imaginary parts of a Hermitian port matrix per active foil, with owners in `transverse_owners`. No vertical subtotal is reported for a solver that omits these paths.

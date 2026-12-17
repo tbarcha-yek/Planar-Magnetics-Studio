@@ -31,31 +31,53 @@ def _disk(a, b, width, r):
     return np.clip(overlap/width, 0., 1.)
 
 
-def _foil(xy, drive, resistance, ref):
-    """Post-process the unmodified sheet current basis and total Joule form."""
-    coords, jx, jy, pitch, axis, radius = xy
-    np.testing.assert_allclose([axis,radius], [270.,9.525])
+def _tab_form(coords, jx, jy, pitch, axis, radius, *, nodal=False):
+    """Joule form outside the circular body. Contacts are already weighted.
+
+    Use line intersections on staggered bonds. A vertical current samples
+    the node itself, with all nonzero samples confined to copper. Retain
+    the form only, so the fine solve can release the large basis arrays.
+    """
     x, y = np.meshgrid(coords, coords)
     width = pitch*1000.
-    total = 0.
-    body = 0.
-    opposite = 0.
-    for values, bx, by in ((jx, x+width/2, y), (jy, x, y+width/2)):
-        p = resistance * np.sum(abs((values*pitch) @ drive.T)**2, axis=-1)
-        a, b = (bx,by) if values is jx else (by,bx)
-        mask = _disk(a, b, width, radius)
-        # Opposite half is wholly within the disk. Horizontal bonds
-        # centered exactly at y=0 are shared equally by the two halves.
-        assert np.sum((1.-mask)*p*(by>=0)) < 1e-11
-        total += p.sum()
-        body += np.sum(mask*p)
-        opposite += np.sum(p*np.clip(.5+by/width,0.,1.))
-    np.testing.assert_allclose([total,opposite], [1000*ref["P_W"],1000*ref["zone_loss_W"]["opposite"]],atol=1e-10)
-    return dict(back=opposite, front=body-opposite, body=body, tab=total-body, sheet=total)
+    if nodal:
+        samples = ((jx, (x*x + y*y) > radius*radius),)
+    else:
+        samples = ((jx, 1.-_disk(x+width/2, y, width, radius)),
+                   (jy, 1.-_disk(y+width/2, x, width, radius)))
+    tab = np.zeros((jx.shape[-1],)*2)
+    for values, weights in samples:
+        active = (weights > 1.e-10) & np.any(values != 0, axis=-1)
+        # All protruding tabs and their partial-length contacts face the
+        # winding terminals. The opposite half is inside the circle.
+        assert np.all(y[active]*np.sin(np.deg2rad(axis)) > 0)
+        basis = np.asarray(values[active], float)*pitch
+        tab += basis.T @ (weights[active, None]*basis)
+    return tab
 
 
-def _barrels(info, response, heights):
-    """Evaluate Joule heat in each of the eleven PCB intervals top to bottom."""
+def _foil(forms, drive, resistance, ref, thickness=.000070):
+    """Resolve the radial mask, including vertical heat exactly once."""
+    planar, vertical = forms
+    nz = len(vertical)
+    normal = cf.primitive_matrix(len(drive)) @ drive[1:, -nz:]
+    def loss(j, matrix):
+        return np.vdot(j, j @ matrix).real
+    tab = resistance*(loss(drive, planar) + thickness**2*loss(normal, vertical))
+    total = 1000.*ref["P_W"]
+    opposite = 1000.*ref["zone_loss_W"]["opposite"]
+    body = total-tab
+    if not 0. <= opposite <= body <= total:
+        raise ArithmeticError("Invalid foil region split")
+    return dict(back=opposite, front=body-opposite, body=body, tab=tab, sheet=total)
+
+
+def _barrels(info, response, heights, winding="P1"):
+    """Evaluate Joule heat from the top stub to the bottom stub.
+
+    Return alternating gap and foil powers. S1 touches both external
+    faces, so the first and last entries are zero for that winding.
+    """
     order = info["order"]
     rho = info["rho"]
     cols, factors = info["wallmap"]
@@ -68,10 +90,11 @@ def _barrels(info, response, heights):
         nrows = len(w)*3 + 3 + (order*3 if panel.tap else 0)
         vals = data[n:n+nrows]
         n += nrows
-        if panel.owner[0] != "P1":
+        if panel.owner[0] != winding:
             continue
-        # All P1 walls are beyond r=9.525 and on the y<0 side.
-        assert np.hypot(*panel.center)-.25 > 9.525 and panel.center[1]+.25 < 0.
+        # All walls lie outside the disk, on their winding's terminal side.
+        assert np.hypot(*panel.center)-.25 > 9.525
+        assert panel.center[1]*(1 if winding == "S1" else -1) > .25
         plate = plates.setdefault((*panel.center,panel.owner[1]), np.zeros(len(levels)-1))
         if panel.tap:
             k = np.searchsorted(levels, (panel.top+panel.bottom)/2)-1
@@ -96,17 +119,23 @@ def _barrels(info, response, heights):
     return sum(plates.values())[::-1]*rho*1e6,holes
 
 
-def predict(mesh="standard"):
-    """Capture existing operators in a standalone process, leaving the solve unchanged."""
-    info = {"xy": []}
+def predict(mesh="standard", *, inspect_solution=None):
+    """Capture the existing boundary solution in a standalone process.
+
+    An optional inspection callback receives the top-fed report (including
+    maxwell_boundary), captured basis data, RMS foil transport and full
+    response in network coordinates. Treat them as read-only.
+    """
+    info = {"xy": [], "vertical": []}
     bond_grams = cf._bond_grams
     assemble = wall.assemble
     wall_map = wall._wall_map
 
-    def read_grams(coords, jx, jy, pitch, axis, radius):
+    def read_grams(coords, jx, jy, pitch, axis, radius, *, nodal=False):
         if axis == 270.:
-            info["xy"].append((coords,jx,jy,pitch,axis,radius))
-        return bond_grams(coords,jx,jy,pitch,axis,radius)
+            form = _tab_form(coords, jx, jy, pitch, axis, radius, nodal=nodal)
+            info["vertical" if nodal else "xy"].append(form)
+        return bond_grams(coords, jx, jy, pitch, axis, radius, nodal=nodal)
 
     def read_maps(panels, *args):
         out = wall_map(panels,*args)
@@ -129,7 +158,7 @@ def predict(mesh="standard"):
           patch.object(wall, "assemble", read_asm),
           patch.object(wall, "_wall_map", read_maps)):
         standalone = d.matrix(500, "plated", terminal_feed="maxwell_top", mesh=mesh)
-    board = standalone.get("maxwell_boundary", standalone)
+    board = standalone["maxwell_boundary"]
     if "unavailable" in board:
         raise ValueError(board["unavailable"])
     assert list(board["names"])==["P1","S1"]
@@ -139,6 +168,8 @@ def predict(mesh="standard"):
     sheet = (np.asarray(board["sheet_current_real"])+1j*np.asarray(board["sheet_current_imag"]))[:,1]*drive["S1"]
     response = info["ac"] @ sheet
     modes = info["transform"] @ response
+    if inspect_solution is not None:
+        inspect_solution(standalone, info, sheet, response)
     rows = {}
     levels = []
     for i,f in enumerate(info["foils"]):
@@ -147,10 +178,11 @@ def predict(mesh="standard"):
         levels.append([f.z_mm,f.z_mm+.07])
         ref = stack["foils"][i]
         assert ref["layer"]==f.layer+1
-        power = _foil(info["xy"][len(rows)], modes[info["slices"][i]].reshape(info["order"],-1),
+        forms = info["xy"][len(rows)], info["vertical"][len(rows)]
+        power = _foil(forms, modes[info["slices"][i]].reshape(info["order"],-1),
                       info["rho"]*1e3/.000070,ref)
         rows["L%02d"%ref["layer"]]=power
-    assert len(rows)==len(info["xy"])==5
+    assert len(rows)==len(info["xy"])==len(info["vertical"])==5
     vals, holes = _barrels(info,response,np.asarray(levels))
     wall_mw = 1000*stack["link_loss_W"]["P1"]
     between = 1000*np.vdot(sheet,board["branch"]["between_levels_ohm"]["P1"] @ sheet).real
