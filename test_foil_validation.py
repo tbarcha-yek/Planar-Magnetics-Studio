@@ -70,7 +70,7 @@ class FoilKitTests(unittest.TestCase):
                 body = keyed(entry)
                 self.assertFalse(body["Displacement Current"])
                 self.assertEqual(body["Eddy Effect"], body["Object Name"].startswith("Foil_L"))
-            boundary.SetCoreLoss.assert_called_once_with(["CORE_BOT", "CORE_TOP"], False)
+            boundary.SetCoreLoss.assert_called_once_with([], False)
             boundary.AssignMatrix.assert_not_called()
             design.Analyze.assert_not_called()
             design.AnalyzeAll.assert_not_called()

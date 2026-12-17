@@ -85,7 +85,8 @@ class ReadbackTests(unittest.TestCase):
     def test_script_reads_signed_phasors_and_independent_loss(self):
         methods = {node.attr for node in ast.walk(ast.parse(self.script)) if isinstance(node, ast.Attribute)}
         self.assertTrue(methods.isdisjoint({"Save", "SaveAs", "Analyze", "AnalyzeAll",
-                                            "EditSources", "SetEddyEffect", "EditSetup", "EditExternalCircuit"}))
+                                            "EditSources", "SetEddyEffect", "SetCoreLoss", "EditSetup",
+                                            "EditExternalCircuit"}))
         self.assertEqual(self.export(), str(self.path))
         with self.path.open(encoding="utf-8") as f:
             lines = list(csv.DictReader(f))
@@ -175,6 +176,91 @@ class ReadbackTests(unittest.TestCase):
         self.assertIn("CHECK Verify GetDisplacementCurrent(Foil_L01)",
                       (self.folder / "foil_readback.log").read_text())
         self.assertEqual(self.desktop.AddMessage.call_args.args[2], 1)
+
+    def legacy(self, loss=0.):
+        case = dict(CASE, version="7.28.1", material="3C95_simple")
+        exec(readback_script(case), self.ns)
+        self.boundary.GetCoreLossEffect.return_value = True
+        self.editor.GetObjectsByMaterial.return_value = ["CORE_BOT", "CORE_TOP"]
+        self.builder = self.folder / "01_build_foil_circuit.py"
+        self.builder.write_text(
+            'oProject.InsertDesign("Maxwell 3D", "PM_Foil_123abc", foil_solver, "")\n'
+            'oDefinitionManager.AddMaterial(["NAME:FERRITE_3C95_simple", "permeability:=", "3000"])\n'
+            'oModule.SetCoreLoss(["CORE_BOT", "CORE_TOP"], False)\n')
+        self.report.GetAllQuantities.return_value = ["SolidLoss", "CoreLoss"]
+        self.report.GetAvailableSolutions.return_value = ["Setup1 : AdaptivePass"]
+
+        def report(kind, solution, ctx, families, exprs):
+            if kind == "Fields":
+                return self.read(kind, solution, ctx, families, exprs)
+            row = MagicMock()
+            row.IsDataComplex.return_value = False
+            self.rows.append(row)
+            if solution == "Setup1 : AdaptivePass":
+                self.assertEqual(families, ["Pass:=", ["All"]])
+                row.GetSweepValues.return_value = [6, 5]
+                row.GetRealDataValues.return_value = [.0034, .0032]
+            else:
+                row.GetSweepValues.return_value = [self.freq]
+                row.GetRealDataValues.return_value = [loss if exprs == ["CoreLoss"] else .0034]
+            return [row]
+        self.report.GetSolutionDataPerVariation.side_effect = report
+
+    def test_original_linear_kit_readback_and_loss_history(self):
+        self.legacy()
+        self.export()
+        log = (self.folder / "foil_readback.log").read_text()
+        self.assertIn("CORE_BOT=True, CORE_TOP=True", log)
+        self.assertIn("CoreLoss = 0 W", log)
+        self.assertIn("pass 5 to 6 = +6.25%", log)
+        self.assertEqual(len(self.path.read_text().splitlines()), 4)
+        self.assertEqual(len(self.rows), 12)
+        for row in self.rows:
+            row.ReleaseData.assert_called_once()
+        self.boundary.SetCoreLoss.assert_not_called()
+        self.design.Analyze.assert_not_called()
+        self.desktop.GetActiveProject().Save.assert_not_called()
+
+    def test_reported_core_loss_fails_closed(self):
+        self.legacy(loss=.001)
+        with self.assertRaisesRegex(ValueError, "Nonzero CoreLoss"):
+            self.export()
+        self.assertFalse(self.path.exists())
+        self.fields.CalcStack.assert_not_called()
+
+    def test_unavailable_history_and_unlisted_core_loss(self):
+        self.legacy()
+        self.report.GetAvailableSolutions.side_effect = AttributeError()
+        self.report.GetAllQuantities.return_value = ["SolidLoss"]
+        self.export()
+        log = (self.folder / "foil_readback.log").read_text()
+        self.assertIn("No zero result inferred", log)
+        self.assertIn("history unavailable", log)
+        self.assertTrue(self.path.exists())
+
+    def test_legacy_checks_still_required(self):
+        self.legacy()
+        self.boundary.GetCoreLossEffect.side_effect = lambda b: b == "CORE_BOT"
+        with self.assertRaisesRegex(ValueError, "GetCoreLossEffect"):
+            self.export()
+        self.boundary.GetCoreLossEffect.side_effect = None
+        self.editor.GetObjectsByMaterial.return_value = ["CORE_BOT"]
+        self.editor.GetPropertyValue.return_value = '"different_ferrite"'
+        with self.assertRaisesRegex(ValueError, "CORE_TOP"):
+            self.export()
+        self.editor.GetPropertyValue.return_value = '"ferrite_3c95_simple"'
+        original = self.builder.read_text()
+        for source in (original.replace('["CORE_BOT", "CORE_TOP"]', '[]'),
+                       original + '"core_loss_type"', original.replace("123abc", "wrong")):
+            self.builder.write_text(source)
+            with self.assertRaisesRegex(ValueError, "Unexpected core loss"):
+                self.export()
+        self.builder.write_text(original)
+        self.boundary.GetEddyEffect.side_effect = lambda b: True
+        with self.assertRaisesRegex(ValueError, "GetEddyEffect"):
+            self.export()
+        self.assertFalse(self.path.exists())
+        self.fields.CalcStack.assert_not_called()
 
 
 if __name__ == "__main__":

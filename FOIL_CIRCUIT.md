@@ -18,6 +18,14 @@ Look for the completion message in `foil_build.log`. A drawing can exist in a sa
 
 The field solver uses a snapshot of the circuit. Editing the schematic later requires updating the netlist in Maxwell. Use a fresh Studio export for a comparable baseline. A manually altered model or refreshed circuit can invalidate the frozen prediction.
 
+## Read a saved PM_FWX_01 solution after the CORE_BOT error
+
+If the original 7.28.1 reader stopped at `Expected GetCoreLossEffect(CORE_BOT) = False`, copy only the revised `02_read_foil_results.py` from the matching S1 kit into the solved folder. Keep the original builder and case there. Activate the solved Maxwell 3D design and run the revised reader. Leave the project settings and solution intact.
+
+The old builder listed both halves in [SetCoreLoss](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v261/en/Subsystems/Maxwell/Subsystems/Maxwell%20Scripting/Content/SetCoreLoss.htm). The Boolean controls field feedback. [GetCoreLossEffect](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v261/en/Subsystems/Maxwell/Subsystems/Maxwell%20Scripting/Content/GetCoreLossEffect.htm) reads the selection. The original linear ferrite has no core-loss definition. For an unmodified legacy project the reader checks both material assignments and looks for a reported total core loss. Any nonzero total stops the export. Absence of that report is logged separately. New builds select an empty object list.
+
+The log includes total solid loss by pass when Maxwell exposes the adaptive history. Check whether loss stabilized separately from energy convergence. The CSV always uses LastAdaptive.
+
 ## When ready to solve
 
 1. To generate your own case choose **Design review → Export → Maxwell foil circuit** or **AC resistance → Maxwell comparison → Export foil circuit**. For this benchmark choose S1, **1 A peak**, **500 kHz** and **100 °C**. The saved settings file alone opens at a different frequency. Use the steps above to build the new case.

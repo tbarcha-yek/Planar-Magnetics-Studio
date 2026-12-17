@@ -72,8 +72,10 @@ if any(os.path.exists(project_path + s) for s in ("", ".lock", "results")):
              "PercentRefinement:=", 30, "PercentError:=", 0.5,
              "Frequency:=", "%.16gHz" % case["frequency_hz"], "HasSweepSetup:=", False,
              "SaveAllFields:=", True, "LossAdaptiveCtrl:=", "0"]
+    # SetCoreLoss takes the list of ENABLED objects. The second argument
+    # controls field feedback and does not deselect those objects.
     parts.extend(["oModule.SetEddyEffect(%r)" % ["NAME:Eddy Effect Setting", eddy],
-                  'oModule.SetCoreLoss(["CORE_BOT", "CORE_TOP"], False)',
+                  'oModule.SetCoreLoss([], False)',
                   'oDesign.GetModule("AnalysisSetup").InsertSetup(foil_solver, %r)' % setup,
                   "oEditor.FitAll()", circuit_attach_script(case)])
     return "\n".join(parts) + "\n"

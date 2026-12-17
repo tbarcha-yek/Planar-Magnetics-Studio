@@ -19,6 +19,8 @@ def readback_script(case):
         raise ValueError("Expected unique foil layers and ports")
     metadata = dict(case_id=case["case_id"], design=case["design"],
                     frequency_hz=float(frequency), foils=foils)
+    if case.get("version") in ("7.28.0", "7.28.1") and case.get("material"):
+        metadata["core_material"] = "FERRITE_" + case["material"]
     return _SCRIPT.replace("CASE_JSON", repr(json.dumps(metadata, allow_nan=False, ensure_ascii=True)))
 
 
@@ -26,8 +28,9 @@ def readback_script(case):
 _SCRIPT = r'''# -*- coding: utf-8 -*-
 """Run on the solved external-circuit design using AEDT Tools > Run Script.
 
-Reads Setup1 LastAdaptive only. Clears the Fields Calculator stack, creates
-temporary expressions, and removes them. Does not analyze or save the model.
+Reads Setup1 LastAdaptive and logs optional loss history. Clears the Fields
+Calculator stack, creates temporary expressions, and removes them.
+Does not analyze or save the model.
 """
 import io
 import json
@@ -47,15 +50,59 @@ def key(text):
     return re.sub("[^a-z0-9]", "", (u"%s" % text).lower().replace(u"\u03c9", "omega"))
 
 
-def flag(boundary, method, body, expected, warn):
+def read_flag(boundary, method, body):
     try:
         value = str(getattr(boundary, method)(body)).strip().lower()
     except Exception:
-        value = ""
-    if value not in ("true", "1", "-1", "false", "0"):
+        return None
+    if value in ("true", "1", "-1", "false", "0"):
+        return value in ("true", "1", "-1")
+    return None
+
+
+def flag(boundary, method, body, expected, warn):
+    value = read_flag(boundary, method, body)
+    if value is None:
         warn("Verify %s(%s) = %s in Maxwell. No Boolean readback." % (method, body, expected))
-    elif (value in ("true", "1", "-1")) != expected:
+    elif value != expected:
         raise ValueError("Expected %s(%s) = %s" % (method, body, expected))
+
+
+def check_cores(boundary, editor, root, log, warn):
+    bodies = ("CORE_BOT", "CORE_TOP")
+    flags = [read_flag(boundary, "GetCoreLossEffect", b) for b in bodies]
+    log("GetCoreLossEffect: CORE_BOT=%s, CORE_TOP=%s" % tuple(flags))
+    if True not in flags:
+        if None in flags:
+            warn("Verify core loss is off. No Boolean readback for one or both halves.")
+        return False
+
+    # The original 7.28.0/1 builder listed both bodies for loss reporting
+    # even though its real, linear ferrite had no core-loss definition.
+    # Require a matching original script AND live material assignment.
+    material = CASE.get("core_material")
+    if flags != [True, True] or not material:
+        raise ValueError("Expected GetCoreLossEffect off for both core halves.")
+    path = os.path.join(root, "01_build_foil_circuit.py")
+    with io.open(path, "r", encoding="utf-8-sig") as stream:
+        source = stream.read()
+    if ('oModule.SetCoreLoss(["CORE_BOT", "CORE_TOP"], False)' not in source
+            or ('"Maxwell 3D", "' + CASE["design"] + '"') not in source
+            or ('AddMaterial(["NAME:' + material + '"') not in source
+            or "core_loss" in source.lower() or "EditMaterial(" in source):
+        raise ValueError("Unexpected core loss selection. Check the original 01 script and material.")
+    try:
+        assigned = set(editor.GetObjectsByMaterial(material) or [])
+    except Exception:
+        assigned = set()
+    for body in bodies:
+        if body not in assigned:
+            name = editor.GetPropertyValue("Geometry3DAttributeTab", body, "Material")
+            if str(name).strip().strip('"').lower() != material.lower():
+                raise ValueError("Expected %s on %s" % (material, body))
+    log("Original foil kit: both cores selected for reporting, no field feedback. "
+        "Both use %s. Original material has no core-loss model." % material)
+    return True
 
 
 def check_external(design, port, warn):
@@ -88,7 +135,7 @@ def check_external(design, port, warn):
         warn("Verify External winding type for " + port + " in Excitations.")
 
 
-def verify(desktop, warn):
+def verify(desktop, root, log, warn):
     project = desktop.GetActiveProject()
     design = project.GetActiveDesign() if project else None
     if (not design or design.GetName().split(";")[-1] != CASE["design"]
@@ -124,8 +171,7 @@ def verify(desktop, warn):
             flag(boundary, "GetEddyEffect", body, True, warn)
         elif body in ("CORE_TOP", "CORE_BOT"):
             flag(boundary, "GetEddyEffect", body, False, warn)
-            flag(boundary, "GetCoreLossEffect", body, False, warn)
-    return design
+    return design, check_cores(boundary, editor, root, log, warn)
 
 
 def sample(report, kind, context, expr):
@@ -156,7 +202,64 @@ def sample(report, kind, context, expr):
                 pass  # Some older solution-data objects are managed by the runtime.
 
 
-def solid_mw(report):
+def log_history(report, kind, context, expr, last_w, log):
+    """Optional convergence diagnostic. Never use pass data as field measurements."""
+    rows = []
+    try:
+        solutions = report.GetAvailableSolutions(kind) or []
+        adaptive = next((s for s in solutions if key(s) == "setup1adaptivepass"), None)
+        if not adaptive:
+            log("No Setup1 adaptive loss history listed.")
+            return
+        rows = list(report.GetSolutionDataPerVariation(
+            kind, adaptive, context, ["Pass:=", ["All"]], [expr]) or [])
+        if len(rows) != 1:
+            raise ValueError("Expected one pass history")
+        row = rows[0]
+        passes = [float(v) for v in row.GetSweepValues("Pass", True)]
+        losses = [float(v) for v in row.GetRealDataValues(expr, True)]
+        if (not passes or len(passes) != len(losses) or len(set(passes)) != len(passes)
+                or any(p < 1 or p != int(p) for p in passes)
+                or any(not v > 0. or math.isinf(v) for v in losses)
+                or (row.IsDataComplex(expr) and
+                    [float(v) for v in row.GetImagDataValues(expr, True)] != [0.]*len(passes))):
+            raise ValueError("Invalid pass history")
+        history = dict(zip(passes, losses))
+        for p in sorted(history):
+            log("Pass %d SolidLoss = %.12g mW" % (p, 1000.*history[p]))
+        n = max(history)
+        if abs(history[n]/last_w-1.) > 1.e-4:
+            log("Last available pass differs from LastAdaptive. Check the pass table.")
+        elif n-1 in history:
+            log("SolidLoss change, pass %d to %d = %+.6g%%" %
+                (n-1, n, 100.*(history[n]/history[n-1]-1.)))
+    except Exception as exc:
+        log("Optional pass history unavailable: %s" % exc)
+    finally:
+        for row in rows:
+            try:
+                row.ReleaseData()
+            except Exception:
+                pass
+
+
+def check_reported_core_loss(report, kind, context, quantities, log, warn):
+    names = sorted(q for q in quantities if key(q) in ("coreloss", "totalcoreloss"))
+    if not names:
+        log("No total CoreLoss quantity listed. No zero result inferred.")
+        return
+    for expr in names:
+        try:
+            watts = sample(report, kind, context, expr)
+        except Exception as exc:
+            warn("Could not read %s. Verify the original ferrite model. %s" % (expr, exc))
+            continue
+        log("%s = %.12g W" % (expr, watts))
+        if watts != 0.:
+            raise ValueError("Nonzero %s in the saved solution. Check core settings." % expr)
+
+
+def solid_mw(report, legacy, log, warn):
     """Read the independent built-in total. Never substitute the sum of foil losses."""
     try:
         kinds = [k for k in report.GetAvailableReportTypes()
@@ -168,21 +271,26 @@ def solid_mw(report):
         for context in (["Domain:=", "Sweep"], []):
             args = (kind, "Data Table", SOLUTION, context)
             try:
-                names = set(str(expr) for group in report.GetAllCategories(*args)
+                quantities = set(str(expr) for group in report.GetAllCategories(*args)
                             if "loss" in key(group)
-                            for expr in report.GetAllQuantities(*(args + (group,)))
-                            if key(expr) in ("solidloss", "totalsolidloss"))
+                            for expr in report.GetAllQuantities(*(args + (group,))))
             except Exception:
-                names = set()
+                quantities = set()
+            names = set(q for q in quantities if key(q) in ("solidloss", "totalsolidloss"))
             if len(names) > 1:
                 raise ValueError("Ambiguous SolidLoss report quantities")
+            expr = next(iter(names)) if names else "SolidLoss"
             try:
-                watts = sample(report, kind, context, next(iter(names)) if names else "SolidLoss")
+                watts = sample(report, kind, context, expr)
             except Exception as exc:
                 reasons.append("%s %s %s" % (kind, context, exc))
                 continue
             if watts <= 0.:
                 raise ValueError("Expected positive SolidLoss")
+            log("LastAdaptive %s = %.12g mW" % (expr, 1000.*watts))
+            if legacy:
+                check_reported_core_loss(report, kind, context, quantities, log, warn)
+            log_history(report, kind, context, expr, watts, log)
             return 1000. * watts
     raise ValueError("Missing solved SolidLoss. " + " | ".join(reasons))
 
@@ -213,10 +321,10 @@ def integral(fields, report, label, component):
         fields.CalcStack("clear")
 
 
-def measure(design, log):
+def measure(design, legacy, log, warn):
     fields = design.GetModule("FieldsReporter")
     report = design.GetModule("ReportSetup")
-    total = solid_mw(report)
+    total = solid_mw(report, legacy, log, warn)
     rows = []
     for layer, port in CASE["foils"]:
         label = "L%02d" % layer
@@ -245,7 +353,8 @@ def run(desktop, root):
     try:
         if os.path.exists(path):
             raise ValueError("Move the previous foil_measurements.csv before exporting again.")
-        rows = measure(verify(desktop, warn), log)
+        design, legacy = verify(desktop, root, log, warn)
+        rows = measure(design, legacy, log, warn)
         # Collect all measurements before publishing a complete CSV.
         fd, temp_path = tempfile.mkstemp(dir=root, prefix="foil_", suffix=".tmp")
         os.close(fd)
