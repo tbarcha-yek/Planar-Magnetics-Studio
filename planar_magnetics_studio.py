@@ -12,6 +12,8 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.27.0 Winding analysis with transverse copper currents and foil-edge effects.
+  v7.26.0 Report the 3D magnetic return for matched gapped and bonded cores.
   v7.25.0 Plated foil field upgrades and Maxwell 2026 R1.4 comparisons.
   v7.24.0 Harmonic field loss, waveform import and distributed RLC studies.
   v7.23.0 Default to Coupled foil. Compare four terminal choices with Maxwell.

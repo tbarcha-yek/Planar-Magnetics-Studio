@@ -37,6 +37,8 @@ class HorseshoeSolution:
     barrel_gaps: dict = None
     fixture_grams: dict = None
     fixture_dc_grams: dict = None
+    transverse_grams: np.ndarray = None
+    transverse_modes: tuple = None
 
 
 def _polar_grid(coords, pitch):
@@ -58,9 +60,9 @@ def _polar_grid(coords, pitch):
     return k, theta, starts, counts, dk
 
 
-def _spectrum(coords, jx, jy, pitch, grid):
-    """Fourier transform the staggered bond densities at polar quadrature points."""
-    k, theta, starts, counts, dk = grid
+def _polar_transform(coords, pitch, grid):
+    """Common FFT sampler and square-cell factors for sheet and through-foil fields."""
+    k, theta, _, counts, dk = grid
     n = len(coords)
     nfft = fft.next_fast_len(3 * n, real=True)
     ct, st = np.cos(theta), np.sin(theta)
@@ -72,14 +74,8 @@ def _spectrum(coords, jx, jy, pitch, grid):
     origin = coords[n // 2] * .001
     phase = np.exp(-1j * (kx + ky) * origin)
     form = np.sinc(kx * pitch / (2*np.pi)) * np.sinc(ky * pitch / (2*np.pi))
-    # A phase factor accounts for each edge grid's half-pitch displacement.
-    # Units after scaling are sqrt(H); z separation is applied between sheets.
+    # Unstaggered cells. Edge currents add the half-pitch phase separately.
     weight = pitch**2 * form * np.sqrt(_MU0 * dk / (4*np.pi*np.repeat(counts, counts)))
-    px = weight * phase * np.exp(-.5j * kx * pitch)
-    py = weight * phase * np.exp(-.5j * ky * pitch)
-    modes = jx.shape[-1]
-    radial = np.empty((len(k), modes), dtype=np.complex64)
-    azimuthal = np.empty_like(radial)
     indices = (np.arange(n) - n // 2) % nfft
 
     # Cubic interpolation reduces attenuation of outer-radius currents.
@@ -101,10 +97,35 @@ def _spectrum(coords, jx, jy, pitch, grid):
                 sample += (wx * wy)[:, None] * spectrum[:, (iy+j) % nfft, (ix+i) % nfft].T
         return sample
 
+    return transform, weight * phase, kx, ky
+
+
+def _spectrum(coords, jx, jy, pitch, grid, *, divergence_spectrum=None):
+    """Fourier transform the staggered bond densities at polar quadrature points."""
+    k, theta, starts, counts, _ = grid
+    transform, scale, kx, ky = _polar_transform(coords, pitch, grid)
+    ct, st = np.cos(theta), np.sin(theta)
+    px = scale * np.exp(-.5j * kx * pitch)
+    py = scale * np.exp(-.5j * ky * pitch)
+    modes = jx.shape[-1]
+    if divergence_spectrum is not None:
+        # The additional face fluxes vary linearly between staggered
+        # samples along the flux direction. The extra sinc integrates
+        # that hat function. Differentiation then reproduces the discrete
+        # flux difference over a constant-divergence cell.
+        edge_start = modes - divergence_spectrum.shape[1]
+        sx = np.sinc(kx*pitch/(2*np.pi))
+        sy = np.sinc(ky*pitch/(2*np.pi))
+    radial = np.empty((len(k), modes), dtype=np.complex64)
+    azimuthal = np.empty_like(radial)
     for first in range(0, modes, 4):
         cols = slice(first, first + 4)
         x = transform(jx[:, :, cols]) * px[:, None]
         y = transform(jy[:, :, cols]) * py[:, None]
+        if divergence_spectrum is not None:
+            idx = max(0, edge_start-first)
+            x[:, idx:] *= sx[:, None]
+            y[:, idx:] *= sy[:, None]
         radial[:, cols] = ct[:, None]*x + st[:, None]*y
         circum = ct[:, None]*y - st[:, None]*x
         # e_phi reverses on the missing half-circle, so the full angular
@@ -113,6 +134,10 @@ def _spectrum(coords, jx, jy, pitch, grid):
         # close impedance or loss matrices and risking negative dissipation.
         mean = np.add.reduceat(circum.imag, starts, axis=0) / counts[:, None]
         azimuthal[:, cols] = circum - 1j*np.repeat(mean, counts, axis=0)
+    if divergence_spectrum is not None:
+        # Enforce i k G_parallel = div G on the sampled waves, avoiding
+        # a separate interpolation error for the longitudinal moment.
+        radial[:, edge_start:] = divergence_spectrum/(1j*k[:, None])
     return radial, azimuthal
 
 
@@ -160,7 +185,7 @@ def _probe_fraction(u, v, ca, sa, half, v_center):
     return fractions
 
 
-def _bond_grams(coords, jx, jy, pitch, axis_deg, outer_mm):
+def _bond_grams(coords, jx, jy, pitch, axis_deg, outer_mm, *, nodal=False):
     """Dimensionless sheet resistance forms; separate integration of each bond.
 
     Axes are winding-relative: local +y points from the center toward the
@@ -172,7 +197,10 @@ def _bond_grams(coords, jx, jy, pitch, axis_deg, outer_mm):
     x, y = np.meshgrid(coords, coords)
     modes = jx.shape[-1]
     grams = np.zeros((len(_ZONES), modes, modes))
-    for values, bx, by in ((jx, x + pitch*500, y), (jy, x, y + pitch*500)):
+    # Vertical fluxes live at nodes. Both projections use the same
+    # partition, so the three disjoint zones include the edge loss once.
+    samples_xy = ((jx, x, y),) if nodal else ((jx, x + pitch*500, y), (jy, x, y + pitch*500))
+    for values, bx, by in samples_xy:
         u, v = sa*bx-ca*by, ca*bx+sa*by
         half = 500*pitch
         opposite = _below_cut(-v, half*abs(ca), half*abs(sa))

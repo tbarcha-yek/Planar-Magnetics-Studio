@@ -62,10 +62,82 @@ class CoreFluxTests(unittest.TestCase):
         self.assertTrue(np.all(np.diff(top[-1]) < 0))
         self.assertLess(top.max(), .5)
 
-    def test_unavailable_for_split_faces(self):
+    def test_joint_permeance_has_the_correct_limits(self):
         d = self.design
-        for case in ({"gap_mm": .1}, {"t_adh_um": 10}):
-            g = build_geometry(d.geometry, d.stack, d.core, d.material, **case)
-            self.assertFalse(supports_core_flux(g))
+        def solve(cut=0., bond=0.):
+            g = build_geometry(d.geometry, d.stack, d.core, d.material, cut, bond)
+            self.assertTrue(supports_core_flux(g))
+            return core_flux(g)
+
+        contact = solve()
+        gap = solve(.30)
+        bonded = solve(0., 300.)
+        both = solve(.30, 30.)
+        self.assertEqual(contact.post_drop, 0.)
+        self.assertTrue(0 < gap.post_drop < .5)
+        self.assertTrue(0 < bonded.permeance_H < both.permeance_H
+                        < gap.permeance_H < contact.permeance_H)
+        # The post alone bounds permeance if yoke and leg reluctance
+        # vanish. Integrating face flux also checks mm to SI conversion.
+        area = np.pi*(self.geometry.pole_radius_mm*.001)**2
+        mu0 = 4e-7*np.pi
+        self.assertLess(gap.permeance_H, mu0*area/.0003)
+        self.assertAlmostEqual(2*gap.post_drop*mu0*area/(gap.permeance_H*.0003),
+                               1., delta=.002)
+        self.assertFalse(gap.post_z_mm.flags.writeable)
+        self.assertTrue(np.all(gap.post_z_mm > gap.z_mm[:gap.first_plate]))
+
+    def test_extremely_short_post_is_well_conditioned(self):
+        d = self.design
+        cut = d.core.window_total_nom - .001
+        g = build_geometry(d.geometry, d.stack, d.core, d.material, cut)
+        result = core_flux(g)
+        # A limiting geometry for the numerical method, outside the
+        # intended design range of the high-permeability approximation.
+        self.assertTrue(0. < result.post_drop < .5)
+        self.assertTrue(np.isfinite(result.permeance_H))
+
+    def test_joint_symmetry_closure_and_thin_ramp(self):
+        from planar_magnetics_return import return_source, window_edges
+        from planar_magnetics_core_flux import joint_midplane_mm
+        d = self.design
+        g = build_geometry(d.geometry, d.stack, d.core, d.material, .004, 6.)
+        mid = joint_midplane_mm(g)
+        self.assertAlmostEqual(mid, self.geometry.leg_z_mm[1][0]+.003)
+        gap = .005  # half of (0.004 + 0.006) mm
+        r = g.pole_radius_mm
+        offsets = gap*np.array([0., .5, 1., 1.5])
+        phi = window_potential(g, "standard", r, mid+offsets)
+        np.testing.assert_allclose(phi, -window_potential(g, "standard", r, mid-offsets), atol=1e-13)
+        # The exact ramp is narrower than the first air mesh interval.
+        # The two equal-width pieces remove the smooth linear background.
+        self.assertAlmostEqual(phi[0], 0.)
+        self.assertAlmostEqual(2*phi[1], phi[2], places=10)
+        self.assertAlmostEqual(2*(phi[1]-2*phi[2]+phi[3]), core_flux(g).post_drop, places=10)
+        re, ze = window_edges(g, np.linspace(.002,.012,24), np.linspace(-.001,.004,51))
+        b, p = return_source(g, "standard", re, ze)
+        self.assertAlmostEqual(b.sum(), 1., places=12)
+        self.assertEqual(p, core_permeance_H(g))
+
+    def test_asymmetric_plate_and_air_keep_the_full_domain(self):
+        from planar_magnetics_studio import CORE_LIBRARY
+        import planar_magnetics_toolkit as pm
+        d = self.design
+        e = next(v for k, v in CORE_LIBRARY.items() if k.startswith("EIR 23"))
+        g = build_geometry(pm.derive(e, pm.Margins()), d.stack, e, d.material, .25, 35.)
+        for case in (g, replace(self.geometry, mu_r=1.)):
+            self.assertFalse(supports_core_flux(case))
             with self.assertRaises(ValueError):
-                core_permeance_H(g)
+                core_flux(case)
+
+    def test_eq_pair_separate_cut_and_bond_fine_mesh(self):
+        from planar_magnetics_studio import CORE_LIBRARY
+        import planar_magnetics_toolkit as pm
+        d = self.design
+        eq = next(v for k, v in CORE_LIBRARY.items() if k.startswith("EEQ 25"))
+        geom = pm.derive(eq, pm.Margins())
+        g = build_geometry(geom, d.stack, eq, d.material, .18, 40.)
+        self.assertTrue(supports_core_flux(g))
+        self.assertAlmostEqual(g.pole_z_mm[1][0]-g.pole_z_mm[0][1], .22)
+        self.assertAlmostEqual(g.leg_z_mm[1][0]-g.leg_z_mm[0][1], .04)
+        self.assertAlmostEqual(core_permeance_H(g)/core_permeance_H(g, "fine"), 1., delta=.01)

@@ -31,7 +31,11 @@ class ComparisonExportTests(unittest.TestCase):
                 self.assertEqual(path.name, "pm_fwx_01_eddy_%s.py" % mode)
                 source = path.read_text(encoding="utf-8")
                 sample = ROOT / "maxwell_tests" / "eddy_comparison" / path.name
-                self.assertEqual(source, sample.read_text(encoding="utf-8"))
+                # Keep the shipped fixture frozen. Only the generator version may change.
+                archived = sample.read_text(encoding="utf-8")
+                self.assertIn("# toolkit v7.25.0", archived)
+                self.assertEqual(source, archived.replace("# toolkit v7.25.0",
+                                                          "# toolkit v" + pm.__version__, 1))
                 self.assertIn('"EddyCurrent"', source)
                 self.assertIn('500000Hz', source)
                 self.assertIn('"HasSweepSetup:=", False', source)

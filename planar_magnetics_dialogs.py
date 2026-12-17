@@ -368,8 +368,8 @@ def _coupled_core_description(model):
     if model.get("mu_r") == 1.:
         return "Air core · axisymmetric return"
     if model["core_3d"]:
-        return "3D core and air return"
-    return "Axisymmetric fallback. The 3D solve requires matching ungapped halves without a bondline"
+        return "3D core and air return · high-permeability ferrite"
+    return "Axisymmetric fallback · 3D return requires matching ferrite halves"
 
 
 def _report_data(kind, result):
@@ -481,6 +481,9 @@ def _report_data(kind, result):
                  ("Model", model["kind"]),
                  ("Model, net MMF", model["net_mmf"]),
                  ("Model, gap fringing", model["gap_fringing"])]
+        if model.get("core_3d"):
+            facts.extend([("Post separation (µm)", f"{1000*model['post_gap_mm']:.6g}"),
+                          ("Return leg separation (µm)", f"{1000*model['leg_gap_mm']:.6g}")])
         sheet_solver = solver in ("horseshoe", "coupled", "plated")
         if solver == "2d" or sheet_solver:
             mesh_label = "Sheet grid (x × y nodes)" if sheet_solver else "Field mesh (radial × axial cells)"
@@ -499,6 +502,16 @@ def _report_data(kind, result):
                     facts.extend([("Magnetic return", _coupled_core_description(model)),
                                   ("Foil currents", "In-plane and thickness modes solved together"),
                                   ("Spacer energy", "Axisymmetric reference field")])
+                    if "P_z_W" in drive:
+                        modes = model.get("transverse_modes")
+                        if modes:
+                            lo, hi = min(modes), max(modes)
+                            facts.append(("Transverse modes per foil", str(lo) if lo == hi else f"{lo}–{hi}"))
+                        facts.extend([("Foil Jz loss (µW)", f"{drive['P_z_W'] * 1e6:.6g}"),
+                                      ("Foil Jz accounting", "Included in foil heat. Excludes vias and leads."),
+                                      ("Foil Jz resolution", "Mesh sensitive near edges. Check both meshes.")])
+                        for name, winding in r["windings"].items():
+                            facts.append((f"{name} foil Jz loss (µW)", f"{winding['P_z_W'] * 1e6:.6g}"))
                 else:
                     facts.append(("Axisymmetric excess foil heat", "Half assigned to each annular half"))
             else:
@@ -560,6 +573,12 @@ def _report_data(kind, result):
                                          _number(foil["P_W"], 5, 1e3)))
                         table(f"Foil-region loss (mW), {label}",
                               ("Layer", "Winding", *visuals.SHEET_ZONES.values(), "Whole foil"), rows)
+                        if foil_rows and "P_z_W" in foil_rows[0]:
+                            table(f"Foil Jz loss by layer, {label}",
+                                  ("Layer", "Winding", "Whole foil (µW)", "Included Jz (µW)"),
+                                  [(f"L{foil['layer']}", r["profile"][foil["layer"]-1]["winding"],
+                                    _number(foil["P_W"], 5, 1e6), _number(foil["P_z_W"], 6, 1e6))
+                                   for foil in foil_rows])
                         if foil_rows and "mirror_minus" in foil_rows[0]["zone_loss_W"]:
                             table(f"Overlapping foil samples (µW), {label}; local x = 5 to 6 mm",
                                   ("Layer", "Winding", "y = −4 to −3 mm", "y = +3 to +4 mm"),

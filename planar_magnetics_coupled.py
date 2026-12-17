@@ -1,10 +1,14 @@
 """Current Galerkin model for slotted, contacted copper with finite thickness.
 
+Eddy currents also turn through the foil near edges. Their planar gradients
+and vertical closures share coefficients. Both parts contribute to magnetic
+coupling and Joule heat. The net terminal current only uses the planar basis.
+
 Each planar transport, contact-transfer or closed current is expanded in
 orthonormal polynomials through the thickness. The annular magnetic problem
 couples the angular averages of these same currents. The remaining harmonics
 use the free-space kernel and a transverse yoke response. The plated
-model resolves the finite yoke footprint for matched ungapped cores.
+model resolves the finite yoke footprint for matched ER/EQ cores, including separated faces.
 All components share one impedance solve.
 """
 from functools import lru_cache
@@ -17,7 +21,10 @@ from planar_magnetics_sheet_field import (_polar_grid, _spectrum, _bond_grams,
     _condense, _ZONES, HorseshoeSolution)
 from planar_magnetics_sheet_mesh import sheet_basis, sheet_pitch_mm, contact_fractions
 from planar_magnetics_barrels import barrel_network
+from planar_magnetics_transverse import edge_patterns, primitive_matrix
+from planar_magnetics_transverse_field import vertical_spectrum, vertical_operators
 from planar_magnetics_return import window_edges, return_source
+from planar_magnetics_core_flux import joint_midplane_mm
 from planar_magnetics_toolkit import CoilPlacement, Derived, via_cluster_offsets
 
 
@@ -67,12 +74,13 @@ def _plane_images(k, a, b, order, g):
            +pair(2*height+a[0]-b[1],p,q,second))/(1-second*np.exp(-2*k*height))[:,None,None]
 
 
-def _angular_inductance(profiles, slices, grid, bounds, order,g,closed):
+def _angular_inductance(profiles, slices, grid, bounds, order,g,closed, extra=None):
     """Real inner products on each Fourier shell, reused for every depth mode."""
     k, _, start, count, _ = grid
     size = slices[-1].stop
     matrix = np.empty((size, size))
     cache = {}
+    images_cache = {}
     for i, (key_a, a) in enumerate(profiles):
         for j, (key_b, b) in enumerate(profiles[:i+1]):
             key = (key_a, key_b)
@@ -90,15 +98,29 @@ def _angular_inductance(profiles, slices, grid, bounds, order,g,closed):
                 # current has no physical image without its vertical return path.
                 images = _plane_images(k[start], bounds[j], bounds[i], order, g)
                 ca, cb = (closed[i], closed[j]) if isinstance(closed, list) else (closed, closed)
+                reflection = cache[key][:,ca:,cb:]
+                if extra is not None:
+                    # Only transverse Fourier components excite normal B
+                    # on an infinite plane. A longitudinal sheet field and
+                    # its vertical closure cancel in the exterior.
+                    if key not in images_cache:
+                        reflection = reflection.copy()
+                        ni, nj = extra[i], extra[j]
+                        for h, (m, n) in enumerate(zip(start, count)):
+                            u, v = a[1][m:m+n,ca:], b[1][m:m+n,cb:]
+                            reflection[h, -ni:, :] = (u[:, -ni:].conj().T @ v).real
+                            reflection[h, :, -nj:] = (u.conj().T @ v[:, -nj:]).real
+                        images_cache[key] = reflection
+                    reflection = images_cache[key]
                 block[:,ca:,:,cb:] += np.tensordot(
-                    images,cache[key][:,ca:,cb:],axes=(0,0)).transpose(1,2,0,3)
+                    images, reflection, axes=(0,0)).transpose(1,2,0,3)
             block = block.reshape(order*a[0].shape[1],-1)
             matrix[slices[i],slices[j]] = block
             matrix[slices[j],slices[i]] = block.T
     return .5*(matrix+matrix.T)
 
 
-def _radial(coords, jx, jy, edges, pitch, chi, plated=False):
+def _radial(coords, jx, jy, edges, pitch, chi, plated=False, extra=0):
     """Azimuthal mean integrated in radial cells. All dimensions here in m.
 
     Complete the missing angular span of each contacted trace at the outer
@@ -132,6 +154,10 @@ def _radial(coords, jx, jy, edges, pitch, chi, plated=False):
             radial[i] += (upper-lower) @ values
     correction = -radial.sum(axis=0)
     correction[0] += 1
+    if extra:
+        # Transverse currents may circulate in a single depth plane.
+        # Their depth integral is zero without a planar return current.
+        correction[-extra:] = 0.
     if plated:
         radial[-1] += correction
     else:
@@ -145,12 +171,16 @@ def _grid(g, mesh, order, core_mesh):
     nr = 40 if mesh=="standard" else 64
     step = (ro-ri)/nr
     r = np.linspace(ri, ro, nr+1)
-    def mesh_axis(edges, step):
-        return np.unique(np.concatenate([np.linspace(a,b,max(1,int(np.ceil((b-a)/step)))+1)
-                            for a,b in zip(edges,edges[1:])]))
     if core_mesh:
         x,y = window_edges(g, np.array([]),np.array([]))
-        x = np.r_[x[0]*1000, r, x[-1]*1000]
+        # Refine high-gradient fringe fields near the magnetic faces.
+        # Grade each clearance quadratically from its magnetic face.
+        # Keep this same mesh at contact so a thin cut cannot add nodes.
+        def clearance(wall, copper):
+            count = max(8 if mesh == "standard" else 12,
+                        int(np.ceil(2*abs(copper-wall)/step)))
+            return wall + (copper-wall)*(np.arange(count)/count)**2
+        x = np.r_[clearance(x[0]*1000, ri), r, clearance(x[-1]*1000, ro)[::-1]]
         y = np.r_[y*1000,np.ravel(g.foil_z_mm)]
     else:
         # Mesh the whole axisymmetric core and air when the 3D cut is invalid.
@@ -159,7 +189,7 @@ def _grid(g, mesh, order, core_mesh):
         y = np.r_[g.axial_breaks_mm, -4*span,4*span]
     x = np.unique(np.round(x,10))
     y = np.unique(np.round(y,10))
-    x = mesh_axis(x,step*2) if core_mesh else x
+    air_step = step/2 if core_mesh else step
     z = []
     for a,b in zip(y,y[1:]):
         # A pole gap or a joint plane can split a copper interval.
@@ -167,7 +197,7 @@ def _grid(g, mesh, order, core_mesh):
         if thickness:
             count = max(1, int(np.ceil(4*order*(b-a)/thickness - 1.e-8)))
         else:
-            count = max(2, int(np.ceil((b-a)/step)))
+            count = max(2, int(np.ceil((b-a)/air_step)))
         z.extend(np.linspace(a,b,min(count,60),endpoint=False))
     return x*.001, np.r_[z,y[-1]]*.001
 
@@ -264,7 +294,7 @@ def _return_primitives(air, z, r, theta, outer=None):
             RegularGridInterpolator((z,r,theta),integrated))
 
 
-def _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order, panels=(), cross=None, pins=None, pin_cross=None, box=None):
+def _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order, panels=(), cross=None, pins=None, pin_cross=None, box=None, *, edge_basis=None):
     """Non-axisymmetric vector potential of a unit magnetizing excitation.
 
     In the axial gauge A_z=0, B_z at the midplane fixes A_phi there.
@@ -274,7 +304,8 @@ def _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order, panel
     from planar_magnetics_air_return import _air_grid
     plated = bool(panels)
     air = _air_grid(g, mesh, coords[-1] if plated else 0., box)
-    joint, ceiling = g.leg_z_mm[1]
+    joint = joint_midplane_mm(g)
+    ceiling = g.leg_z_mm[1][1]
     extent = max(ceiling, pins.wall if pins else ceiling) - joint
     z = air.grid[0][:np.searchsorted(air.grid[0],extent)+1]
     theta = np.linspace(0,np.pi/2,len(coords))
@@ -319,22 +350,30 @@ def _return_harmonics(g, mesh, coords, pitch, layers, d, chirality, order, panel
                 _, jx, jy = basis[rot]
                 basis[rot] = coords, jx*wx[..., None], jy*wy[..., None]
         _, jx, jy = basis[rot]
+        if edge_basis is not None:
+            gx, gy = edge_basis[rot]
         if plated:
             cross[:, column] += wall_h
             if pins:
                 pin_cross[:, column] += pin_h
-            column += order*jx.shape[-1]
+            column += order*(jx.shape[-1] + (gx.shape[-1] if edge_basis is not None else 0))
         values = []
         for sample in (lo+hi)/2+nodes*(hi-lo)/2:
             potential = primitive((abs(sample-joint),rc,tc))
             bx = ax - (potential-np.roll(potential,1,axis=0))/(pitch*1000)
             by = ay + (potential-np.roll(potential,1,axis=1))/(pitch*1000)
-            values.append(np.einsum('ij,ijk->k',bx,jx)+np.einsum('ij,ijk->k',by,jy))
+            row = np.einsum('ij,ijk->k',bx,jx)+np.einsum('ij,ijk->k',by,jy)
+            if edge_basis is not None:
+                # A_z = 0 in the return-field gauge. The transverse
+                # in-plane moments include its entire loop linkage.
+                row = np.r_[row, np.einsum('ij,ijk->k',bx,gx)+np.einsum('ij,ijk->k',by,gy)]
+            values.append(row)
         result.append((_depth((1+nodes)/2,order).T @ (w[:,None]*values)/2).ravel())
     return -chirality*_MU0*pitch**2*np.concatenate(result), pin_end, face_linkage
 
 @lru_cache(maxsize=1)
-def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=(), lead_fixture=None):
+def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=(), lead_fixture=None,
+               axial_panels=(), axial_radius=None):
     d = Derived(**dict(dimensions))
     # Start with the enriched sheet mesh to resolve rim and edge currents.
     # Refine XY, depth and the magnetic window together on the fine setting.
@@ -344,7 +383,8 @@ def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=(), lea
     re = grid[0]
     radial_edges = re[(re*1000>=g.foil_inner_mm-1e-9)&(re*1000<=g.foil_outer_mm+1e-9)]
     plated = bool(panels)
-    shapes, traces = {}, {}
+    shapes, traces, edge_basis = {}, {}, {}
+    z_profiles, z_grams, extra = [], [], []
     profiles, grams, radial, slices = [], [], [], []
     offset = 0
     for rot,axis in layers:
@@ -352,22 +392,38 @@ def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=(), lea
         if key not in shapes:
             foil = CoilPlacement(0,"sheet",1,rot,0.)
             coords,jx,jy = sheet_basis(d,foil,pitch*1000,chirality=chirality,coupled=True, plated=plated)
-            if plated:
-                from planar_magnetics_sheet_mesh import rim_injections
-                traces[key] = rim_injections(d, rot, pitch*1000, chirality)
+            from planar_magnetics_sheet_mesh import rim_injections, _copper_nodes
             if not shapes:
                 polar = _polar_grid(coords,pitch)
+            mask, electrode, _ = _copper_nodes(d, coords, pitch*1000, float(rot)%360, chirality)
+            fractions = contact_fractions(d, rot, coords, pitch*1000, chirality)
+            gx, gy, div = edge_patterns(d, rot, coords, pitch, mask & (electrode < 0),
+                                        mesh, fractions)
+            edge_basis[rot] = (gx, gy)
+            count = gx.shape[-1]
             if plated:
-                wx, wy = contact_fractions(d, rot, coords, pitch*1000, chirality)
+                # The new modes have exactly zero contact trace.
+                moments = rim_injections(d, rot, pitch*1000, chirality)
+                traces[key] = np.pad(moments, ((0,0), (0,0), (0,count)))
+            jx, jy = np.dstack((jx, gx)), np.dstack((jy, gy))
+            if plated:
+                wx, wy = fractions
                 heat = _bond_grams(coords, jx*np.sqrt(wx)[..., None], jy*np.sqrt(wy)[..., None],
                                   pitch, axis, g.foil_outer_mm)
-                jx, jy = jx*wx[..., None], jy*wy[..., None]
+                jx *= wx[..., None]
+                jy *= wy[..., None]
             else:
                 heat = _bond_grams(coords, jx, jy, pitch, axis, g.foil_outer_mm)
-            shapes[key] = (_spectrum(coords,jx,jy,pitch,polar),
-                heat,
-                _radial(coords,jx,jy,radial_edges,pitch,chirality,plated))
-        spectrum, forms, profile = shapes[key]
+            z_spec = vertical_spectrum(coords, div, pitch, polar)
+            shapes[key] = (_spectrum(coords,jx,jy,pitch,polar,divergence_spectrum=z_spec), heat,
+                _radial(coords,jx,jy,radial_edges,pitch,chirality,plated,count),
+                z_spec,
+                _bond_grams(coords, div, None, pitch, axis, g.foil_outer_mm, nodal=True))
+            del jx, jy, div
+        spectrum, forms, profile, z_spectrum, z_heat = shapes[key]
+        extra.append(z_spectrum.shape[-1])
+        z_profiles.append((key, z_spectrum))
+        z_grams.append(z_heat)
         profiles.append((key,spectrum))
         grams.append(forms)
         radial.append(profile)
@@ -386,16 +442,22 @@ def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=(), lea
             pin_fields = magnetic_operators(lead_fixture.panels, lead_fixture.radius, profiles,
                                             slices, polar, bounds, order)
     closed = None if plated else 2*len(via_cluster_offsets(d))-1
-    angular = _angular_inductance(profiles,slices,polar,bounds,order,g,closed)
+    angular = _angular_inductance(profiles,slices,polar,bounds,order,g,closed,extra)
     if plated:
         from planar_magnetics_yoke import yoke_response
         angular += yoke_response(profiles,slices,polar,bounds,order,g,mesh)
-    del profiles, shapes
+    del profiles, shapes, spectrum
+    zz, columns, via_z, pin_z = vertical_operators(
+        z_profiles, slices, polar, bounds, order,
+        panels if plated else axial_panels, radius if plated else axial_radius, lead_fixture)
+    angular[np.ix_(columns, columns)] += zz
+    vertical = columns, via_z, pin_z
+    del zz, z_profiles
     box = None
     if core_mesh and lead_fixture and lead_fixture.half_widths:
         # The scalar solution uses odd symmetry about the core joint.
         # For an asymmetric fixture retain the open-air return.
-        joint = g.leg_z_mm[1][0]
+        joint = joint_midplane_mm(g)
         if abs(lead_fixture.wall+lead_fixture.bottom-2*joint) < 1.e-9:
             box = (*lead_fixture.half_widths, lead_fixture.wall-joint)
     meridian, spacers, delta = _meridian(
@@ -408,13 +470,13 @@ def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=(), lea
             # use the same boundary as the meridian source.
             wall_fields = (*fields[:2],fields[2].copy())
             wall_h, pin_end, _ = _return_harmonics(
-                *args, wall_fields[2], lead_fixture, pin_fields[2], box)
-            h, _, face_linkage = _return_harmonics(*args, fields[2])
+                *args, wall_fields[2], lead_fixture, pin_fields[2], box, edge_basis=edge_basis)
+            h, _, face_linkage = _return_harmonics(*args, fields[2], edge_basis=edge_basis)
             boundary_terms = (delta + wall_h - h, (panels,moments,wall_fields,None))
         else:
             h, pin_end, face_linkage = _return_harmonics(
                 *args, fields[2] if plated else None, lead_fixture,
-                pin_fields[2] if pin_fields else None)
+                pin_fields[2] if pin_fields else None, edge_basis=edge_basis)
         if plated:
             plating = panels, moments, fields, face_linkage
         if pin_fields:
@@ -422,10 +484,12 @@ def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=(), lea
         ports = [s.start for s in slices]
         angular[ports,:] += h
         angular[:,ports] += h[:,None]
-    return meridian+angular,spacers,grams,slices,len(coords),order,plating,pin_fields,boundary_terms
+    angular += meridian
+    return (angular, spacers, grams, slices, len(coords), order, plating, pin_fields,
+            boundary_terms, vertical, z_grams, tuple(extra))
 
 
-def _axial_network(d, foils, meta, slices, top, planar, inductance, rho):
+def _axial_network(d, foils, meta, slices, top, planar, inductance, rho, vertical, panels):
     transform,paths,lengths,owners,axial_l = barrel_network(d,foils,meta,slices,top)
     # This basis change is a permutation except for a few eliminated rim
     # currents. Keep every coefficient, but skip the zeros when transforming
@@ -438,6 +502,16 @@ def _axial_network(d, foils, meta, slices, top, planar, inductance, rho):
     via = lengths*rho*1000/area
     r = transform.T@planar@transform + paths.T@(via[:,None]*paths)
     l = transform.T@inductance@transform+axial_l
+    if len(paths):
+        # Axial filaments carry only the mean downward current. Follow
+        # barrel_network's ordering and omit unconnected terminal stubs.
+        indices, via_z, _ = vertical
+        selected = [top or not p.owner[1] for p in panels]
+        mutual = paths.T @ via_z[::3][selected]
+        # Retain sparsity while adding both directions of the linkage.
+        cross = (sparse.csr_matrix(mutual) @ transform[indices]).tocoo()
+        l[cross.row, cross.col] += cross.data
+        l[cross.col, cross.row] += cross.data
 
     def dissipation(ac):
         axial = paths@ac
@@ -459,12 +533,28 @@ def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh, plated=Fal
     if plated:
         from planar_magnetics_plating import assemble, wall_panels
         panels = wall_panels(d, foils, meta, thickness[0]*1000, mesh)
+    axial_panels, axial_radius = (), None
+    if not plated:
+        from planar_magnetics_plating import Panel
+        # Build the top-fed geometry once for both port conventions.
+        width = 2*len(via_cluster_offsets(d))-1
+        stub = [slice(i*width, (i+1)*width) for i in range(len(foils))]
+        segments, owners = barrel_network(d, foils, meta, stub, True, segments_only=True)
+        # The simple axial network stores bottom-face heights. Its
+        # uniform-depth contact current transfers at the sheet centroid.
+        # The common offset leaves all filament lengths unchanged.
+        mid = 500*thickness[0]
+        axial_panels = tuple(Panel((x,y), owner, lo+mid, hi+mid)
+                             for (x,y,lo,hi,_), owner in zip(segments, owners))
+        if segments:
+            axial_radius = segments[0][-1]
     if boundary and not (top and plated and lead_fixture is not None):
         raise ValueError("The coupled lead solution requires top-fed plated vias and straight pins.")
     (inductance, spacers, grams, slices, nxy, order, plating,
-     pin_fields, boundary_terms) = _operators(
+     pin_fields, boundary_terms, vertical, z_grams, extra) = _operators(
         tuple(vars(d).items()), layers, geometry, mesh,
-        1 if meta["chirality"]=="CW" else -1, core_mesh, panels, lead_fixture)
+        1 if meta["chirality"]=="CW" else -1, core_mesh, panels, lead_fixture,
+        axial_panels, axial_radius)
     if boundary and boundary_terms:
         delta, plating = boundary_terms
         ports = [s.start for s in slices]
@@ -472,21 +562,37 @@ def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh, plated=Fal
         inductance[ports,:] += delta
         inductance[:,ports] += delta[:,None]
     rates = rho/thickness
-    planar = linalg.block_diag(*(np.kron(np.eye(order),rate*forms[:3].sum(axis=0))
-                               for rate,forms in zip(rates,grams)))
+    # Depth-integrated in-plane density is zero for the new patterns.
+    # Exclude the constant-depth coordinates from both AC and DC systems.
+    c = primitive_matrix(order)
+    depth = c.T@c
+    planar = np.zeros_like(inductance)
+    inactive = []
+    for s, forms, z_form, nz, rate, t in zip(slices, grams, z_grams, extra, rates, thickness):
+        unit = rate*forms[:3].sum(axis=0)
+        columns = np.arange(s.start, s.stop).reshape(order, -1)
+        for rows in columns:
+            planar[np.ix_(rows, rows)] = unit
+        inactive.extend(columns[0, -nz:])
+        take = columns[1:, -nz:].ravel()
+        planar[np.ix_(take, take)] += (rho*t)*np.kron(depth, z_form[:3].sum(axis=0))
     if boundary:
         transform, r, l, dissipation, pin_loss, pin_dc = assemble(
             d, foils, meta, slices, top, order, plating, planar, inductance, rho,
-            boundary=(lead_fixture, pin_fields, f_hz))
+            boundary=(lead_fixture, pin_fields, f_hz), vertical=vertical)
     elif plated:
         transform, r, l, dissipation = assemble(
-            d, foils, meta, slices, top, order, plating, planar, inductance, rho)
+            d, foils, meta, slices, top, order, plating, planar, inductance, rho, vertical=vertical)
     else:
         transform, r, l, dissipation = _axial_network(
-            d, foils, meta, slices, top, planar, inductance, rho)
-    z = r + 2j*np.pi*f_hz*l
+            d, foils, meta, slices, top, planar, inductance, rho, vertical, axial_panels)
+    del planar, inductance
+    z = (2j*np.pi*f_hz)*l
+    z += r
+    del l
     n = len(foils)
-    ports,loops = np.arange(n),np.arange(n,len(r))
+    excluded = transform[inactive].indices
+    ports, loops = np.arange(n), np.setdiff1d(np.arange(n, len(r)), excluded)
     ac = _condense(z,ports,loops)
     dc_r = pin_dc if boundary else r
     dc_ac = _condense(dc_r,ports,loops).real
@@ -497,11 +603,18 @@ def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh, plated=Fal
     barrels, gaps = dissipation(ac)
     zones = {key:np.empty((n,n,n),complex) for key in _ZONES}
     dc = np.zeros(n)
-    for i,(s,forms,rate) in enumerate(zip(slices,grams,rates)):
-        unit = rate*forms[:3].sum(axis=0)
+    z_heat = np.empty((n,n,n), complex)
+    for i,(s,forms,rate,nz) in enumerate(zip(slices,grams,rates,extra)):
+        unit = rate*forms[:3,:-nz,:-nz].sum(axis=0)
         dc[i] = 1/np.linalg.solve(unit, np.eye(len(unit))[0])[0]
         currents = response[s].reshape(order,-1,n)
         thermal = sum(c.conj().T@(rate*forms)@c for c in currents)
+        # The vertical heat is an included part of each zone. Retain
+        # its own Hermitian form as a diagnostic for complex drives.
+        normal = (c @ currents[1:,-nz:].reshape(order-1, -1)).reshape(order+1,nz,n)
+        z_part = sum(j.conj().T @ (rho*thickness[i]*z_grams[i]) @ j for j in normal)
+        z_heat[i] = z_part[:3].sum(axis=0)
+        thermal += z_part
         for key,gram in zip(_ZONES,thermal):
             zones[key][i] = .5*(gram+gram.conj().T)
     total = sum(zones[key] for key in _ZONES[:3])
@@ -515,7 +628,7 @@ def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh, plated=Fal
                        atol=1.e-10, rtol=1.e-7):
         raise ArithmeticError("Coupled foil and barrel losses do not close at the ports.")
     return HorseshoeSolution(impedance, total, dc, (nxy, nxy), spacers(response,boundary),
-                             zones, dc_network, barrels, gaps, fixture, fixture_dc)
+                             zones, dc_network, barrels, gaps, fixture, fixture_dc, z_heat, extra)
 
 
 def solve_coupled(d, foils, meta, geometry, f_hz, rho, mesh, *, top, core_mesh, plated=False, lead_fixture=None, boundary=False):

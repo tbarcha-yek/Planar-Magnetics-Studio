@@ -109,24 +109,31 @@ class TerminalBenchmarkTests(unittest.TestCase):
         cls.reports = _reports(d, matrix)
 
     def test_standard_mesh_matches_archived_studio_predictions(self):
-        # Independently recorded Studio 7.22.0 benchmark output, mΩ and µH.
+        # Studio 7.27.0 with transverse foil closure, mΩ and µH.
+        # These are numerical regression values. Saved Maxwell data
+        # and the pass criteria for those measurements are separate.
         pcb, jumper, wall = (self.reports[m] for m in ("pcb", "jumper", "boundary"))
-        for report, diagonals in ((pcb, [50.652275, 7.096542]),
-                                  (jumper, [51.610541, 7.504246]),
-                                  (wall, [51.364241, 7.808508])):
+        for report, diagonals in ((pcb, [50.970590, 7.134217]),
+                                  (jumper, [51.928856, 7.541921]),
+                                  (wall, [51.682557, 7.846184])):
             r = np.asarray(report["R_ohm"])*1e3
-            np.testing.assert_allclose(r, [[diagonals[0], 11.129754], [11.129754, diagonals[1]]],
+            np.testing.assert_allclose(r, [[diagonals[0], 11.219163], [11.219163, diagonals[1]]],
                                        rtol=0., atol=2e-6)
         np.testing.assert_allclose(np.asarray(wall["L_field_H"])*1e6,
-                                   [[192.895578, 77.147892], [77.147892, 30.868161]],
+                                   [[192.900053, 77.149686], [77.149686, 30.868878]],
                                    rtol=0., atol=2e-6)
         self.assertEqual(jumper["L_field_H"], pcb["L_field_H"])
         self.assertIn("PCB field only", jumper["fixture_note"])
         short = pm.shorted_winding_impedance(wall, "P1", "S1")
-        self.assertAlmostEqual(short["R_ohm"]*1e3, 44.506417, delta=2e-6)
-        self.assertAlmostEqual(short["L_H"]*1e9, 82.108148, delta=2e-5)
+        self.assertAlmostEqual(short["R_ohm"]*1e3, 44.613148, delta=2e-6)
+        self.assertAlmostEqual(short["L_H"]*1e9, 82.096936, delta=2e-5)
+        # Independently impose zero secondary voltage in the two-port.
+        z = np.asarray(wall["R_ohm"]) + (2j*np.pi*500e3)*np.asarray(wall["L_field_H"])
+        zin = z[0, 0] - z[0, 1]*z[1, 0]/z[1, 1]
+        self.assertAlmostEqual(short["R_ohm"], zin.real, places=11)
+        self.assertAlmostEqual(short["L_H"], zin.imag/(2*np.pi*500e3), places=15)
         balanced = {"P1": 1/np.sqrt(2), "S1": -2.5/np.sqrt(2)}
-        for report, heat in ((pcb, [9.639336, 10.039112]), (jumper, [10.118469, 11.313185])):
+        for report, heat in ((pcb, [9.662492, 10.069325]), (jumper, [10.141625, 11.343398])):
             loss = pm.matrix_copper_loss(report, balanced)
             np.testing.assert_allclose([1e3*loss["windings"][n]["P_W"] for n in ("P1", "S1")],
                                        heat, rtol=0., atol=2e-6)

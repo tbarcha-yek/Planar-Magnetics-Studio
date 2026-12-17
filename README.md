@@ -1,4 +1,8 @@
-# Planar Magnetics Studio 7.25.0
+# Planar Magnetics Studio 7.27.0
+
+**Transverse foil currents and edge effects.** Both Coupled foil models now allow eddy currents to turn through the copper thickness near an edge. In **Design review → AC resistance → Drive and model**, **Foil Jz loss** shows the through-thickness component already included in the winding loss. It is sensitive to edge resolution. See [the field equations, limitations and reproducible checks](TRANSVERSE_CURRENTS.md).
+
+**Magnetic return for gapped cores.** Both Coupled foil models and the closed-ring benchmark now use the same 3D ferrite return for matching ER or EQ halves as the center gap or adhesive thickness approaches zero. See the [magnetic return model, checks and limits](MAGNETIC_RETURN.md). The saved Maxwell comparisons below describe earlier solver versions.
 
 **Design review → Harmonics & RLC** calculates winding losses at each harmonic of a switching waveform and models current redistribution through the layer capacitances. Open it from **Operating point** to carry over the current inputs. The original 1D operating-point result stays available for comparison.
 
@@ -10,7 +14,7 @@ Select **? Help** in a design stage, analysis or export, or press **F1** in a fi
 
 **Coupled foil + plated vias** is an experimental option for drilled vias in AC resistance and Harmonics & RLC. It resolves foil, pad and barrel currents. The boundary comparison also couples the straight leads to the board. See the [model and setup](PLATED_VIAS.md) and the [three-drive Maxwell 2026 R1.4 comparison](MAXWELL_2026.md). At 500 kHz and 100 °C the largest remaining discrepancy is P1 heat with only S1 driven.
 
-For the default Coupled foil model on PM_FWX_01 at 500 kHz and 100 °C, both mesh settings put the reconstructed PCB resistance entries and the boundary-lead R and L entries within 5% of the saved Maxwell values. The largest fine-mesh boundary error is 4.04%. The jumper secondary resistance falls 5.22% low on the fine mesh. Balanced PCB heat, short-circuit inductance and individual winding heat need separate checks. See the [matrix, loss and mesh comparisons](WINDING_FIELD_BENCHMARK.md).
+In the [7.21–7.24 Coupled foil benchmarks](WINDING_FIELD_BENCHMARK.md) on PM_FWX_01 at 500 kHz and 100 °C, both mesh settings put the reconstructed PCB resistance entries and the boundary-lead R and L entries within 5% of the saved Maxwell values. The largest fine-mesh boundary error was 4.04%. The jumper secondary resistance fell 5.22% low on the fine mesh. Balanced PCB heat, short-circuit inductance and individual winding heat need separate checks.
 
 Planar Magnetics Studio exports the physical winding to KiCad, DXF, Maxwell and Q3D from one definition of its straight sides, circular caps and tangent fillets.
 
@@ -78,7 +82,9 @@ Each spacer extends from one occupied foil face to the next over their common wi
 
 ### Coupled foil
 
-The same set of currents describes redistribution in the plane, through the copper thickness and between parallel foils. The calculation includes the slit, individual contact rims, via barrel paths and their partial inductances. Matching ungapped halves with no adhesive use a 3D ferrite and air potential to calculate the field from net ampere-turns. For a gap, bondline or asymmetric pair the report flags the axisymmetric fallback. Spacer energy uses the axisymmetric part of the field. The coupled model needs SciPy and runs at one frequency per solve.
+The same set of currents describes redistribution in the plane, through the copper thickness and between parallel foils. The calculation includes the slit, individual contact rims, via barrel paths and their partial inductances. The coupled model needs SciPy and runs at one frequency per solve.
+
+For matching ferrite halves, the 3D return includes the center-post cut and the adhesive joint. Adhesive separates the outer legs as well as the posts. The potential drop at the joint drives a fringing field in the winding window. Asymmetric pairs such as ER + I retain the axisymmetric approximation. See **Drive and model → Magnetic return** for the calculation used. Spacer energy uses the axisymmetric part of the field.
 
 For the Maxwell comparison, use the same core, material, layer stack, position, frequency and temperature. The UI accepts **RMS** currents. Divide Maxwell peak currents by √2 for comparable watts. For PM_FWX_01 the balanced case uses +0.707107 A and −1.767767 A RMS.
 

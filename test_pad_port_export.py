@@ -105,7 +105,11 @@ class PadPortExportTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             code = export_case(Path(directory) / example.name, load_design(TRANSFORMER),
                                material_grade="3C95_simple", match_jumper_barrels=True)
-        self.assertEqual(code, example.read_text(encoding="utf-8"))
+        # Keep the shipped fixture frozen. Only the generator version may change.
+        archived = example.read_text(encoding="utf-8")
+        self.assertIn("# Planar Magnetics Studio 7.25.0", archived)
+        self.assertEqual(code, archived.replace("# Planar Magnetics Studio 7.25.0",
+                                                "# Planar Magnetics Studio " + pm.__version__, 1))
         self.assertNotIn("/workspace/scratch/", code)
         tree = ast.parse(code)
         # Tools > Run Script on the target workstation uses embedded IronPython.

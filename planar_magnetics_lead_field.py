@@ -181,7 +181,7 @@ def _pin_impedance(fixture, q, slope, c, surface):
 
 
 def couple_pins(lead_fixture, pin_fields, foils, selected, radius, cols, axial, ring,
-                transform, r, l, rho, f_hz, *, top_faces):
+                transform, r, l, rho, f_hz, *, top_faces, vertical=None):
     """Augment PCB operators before condensation. Add each self term once."""
     pins = lead_fixture
     active, q, slope, c, net = _pin_basis(pins, foils, radius, cols, top_faces, len(r))
@@ -197,6 +197,9 @@ def couple_pins(lead_fixture, pin_fields, foils, selected, radius, cols, axial, 
     mutual = (transport.T @ va @ axial + loops.T @ vr @ ring
               + net.T @ images[:, m:] @ axial[::3])
     transverse = loops.T @ sheet @ transform
+    if vertical is not None:
+        columns, cross = vertical
+        transverse += transport.T @ cross @ transform[columns]
     if len(pin_fields) == 4:
         # In the axial gauge the current dipoles at the equipotential
         # wall need a closing horizontal moment. Extending q_top to zero

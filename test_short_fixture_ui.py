@@ -119,7 +119,11 @@ class ShortFixtureViewTests(unittest.TestCase):
         self.assertEqual(set(report["terminals"]), {"device", "pcb", "jumper", "boundary"})
         ref = report["maxwell"]["boundary"]
         case = compare(report["terminals"]["boundary"], "boundary", ref["drives"][-1][0], ref)
-        self.assertAlmostEqual(case["total"].studio, 22.259326, delta=.0001)
+        # Check the UI against both the 7.27 transverse model and the matrix power.
+        self.assertAlmostEqual(case["total"].studio, 22.312695, delta=.0001)
+        drive = np.array([1., -2.5])/np.sqrt(2)
+        r = np.asarray(report["terminals"]["boundary"]["R_ohm"])
+        self.assertAlmostEqual(case["total"].studio, 1e3*drive @ r @ drive, places=10)
         self.assertAlmostEqual(case["total"].maxwell, 23.418779)
         self.assertTrue(all(v.passed for key in ("R", "L") for row in case[key] for v in row))
         self.assertEqual([v.passed for v in case["loss"]], [True, False])
@@ -127,8 +131,25 @@ class ShortFixtureViewTests(unittest.TestCase):
         self.assertEqual(dict(metrics)["Winding-loss model"], "Coupled foil")
         rows = {title: data for title, _, data in tables}
         self.assertIn("Axisymmetric", dict(rows["Drive and model"])["Spacer energy"])
-        self.assertIn("3D core", dict(rows["Drive and model"])["Magnetic return"])
+        facts = dict(rows["Drive and model"])
+        self.assertIn("3D core", facts["Magnetic return"])
+        self.assertIn("Mesh sensitive", facts["Foil Jz resolution"])
+        self.assertIn("Included", facts["Foil Jz accounting"])
+        self.assertIn("Through-thickness foil current", report["report"])
+        self.assertGreater(report["drive"]["P_z_W"], 0.)
+        self.assertAlmostEqual(float(facts["Foil Jz loss (µW)"])/(report["drive"]["P_z_W"]*1e6),
+                               1., delta=5.e-6)
+        for name in matrix["names"]:
+            expected = report["windings"][name]["P_z_W"]*1e6
+            self.assertAlmostEqual(float(facts[f"{name} foil Jz loss (µW)"])/expected,
+                                   1., delta=5.e-6)
         self.assertTrue(any(title.startswith("Foil-region loss") for title in rows))
+        layers = rows["Foil Jz loss by layer, " + report["drive"]["label"]]
+        self.assertEqual(len(layers), len(matrix["active_layer_indices"]))
+        self.assertAlmostEqual(sum(float(row[3]) for row in layers),
+                               1.e6*report["drive"]["P_z_W"], delta=len(layers)*5.1e-7)
+        for row in layers:
+            self.assertLessEqual(float(row[3]), float(row[2]))
         pcb = matrix["maxwell_top_board"]
         for title, source, scale, tolerance in (
             ("Copper resistance matrix (mΩ)", matrix["R_ohm"], 1e3, 5.1e-7),
@@ -145,13 +166,23 @@ class ShortFixtureViewTests(unittest.TestCase):
             self.assertIn(view, summary["views"])
             visuals.figure_acr(Figure(figsize=(11, 6)), report, None, self.plan, self.stack, colors, view=view)
 
+    def test_coupled_foil_report_distinguishes_air_and_asymmetric_returns(self):
+        for mu_r, expected in ((1., "Air core"), (1600., "Axisymmetric fallback")):
+            with self.subTest(mu_r=mu_r):
+                text = dialogs._coupled_core_description({"mu_r": mu_r, "core_3d": False})
+                self.assertIn(expected, text)
+
     @unittest.skipUnless(importlib.util.find_spec("scipy"), "Coupled foil requires SciPy")
-    def test_coupled_foil_fallback_report_for_gapped_inductor(self):
+    def test_coupled_foil_3d_return_report_for_gapped_inductor(self):
         app = self.app_for(bench.load_design(bench.INDUCTOR))
         _, worker = studio.CoilApp.show_acr(app)
         report = worker({"solver": "Coupled foil", "f": 500, "t": 100, "I P1": 1})(Event())
         rows = {title: data for title, _, data in dialogs._report_data("acr", report)[1]}
-        self.assertIn("Axisymmetric fallback", dict(rows["Drive and model"])["Magnetic return"])
+        model = dict(rows["Drive and model"])
+        self.assertIn("3D core", model["Magnetic return"])
+        self.assertNotIn(model["Model, gap fringing"], ("ungapped", "omitted", "air core"))
+        self.assertEqual(float(model["Post separation (µm)"]), 300.)
+        self.assertEqual(float(model["Return leg separation (µm)"]), 0.)
         self.assertIn("Device inductance matrix (µH)", rows)
         # A single port can have a different terminal feed, but no shorted partner.
         self.assertIn("Top-fed PCB inductance matrix, excluding fixture (µH)", rows)

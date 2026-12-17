@@ -22,7 +22,11 @@ class TransientExportTests(unittest.TestCase):
                 f_hz=500e3, temp_C=100., I_primary_A=1., terminal_mode="transient_pad_port",
                 short_pair=("P1", "S1"), match_jumper_barrels=True)
             code = path.read_text(encoding="utf-8")
-            self.assertEqual(code, example.read_text(encoding="utf-8"))
+            # Keep the shipped fixture frozen. Only the generator version may change.
+            archived = example.read_text(encoding="utf-8")
+            self.assertIn("# Planar Magnetics Studio 7.25.0", archived)
+            self.assertEqual(code, archived.replace("# Planar Magnetics Studio 7.25.0",
+                                                    "# Planar Magnetics Studio " + pm.__version__, 1))
             for node in ast.walk(ast.parse(code)):
                 if isinstance(node, ast.ImportFrom):
                     self.assertFalse((node.module or "").startswith("planar_magnetics"))

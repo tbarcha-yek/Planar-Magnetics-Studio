@@ -22,7 +22,7 @@ def partial_inductance(segments):
     return 1e-10 * (cross + cross.T - primitive(hi, hi) - primitive(lo, lo))
 
 
-def barrel_network(d, foils, meta, slices, top, *, transform_only=False):
+def barrel_network(d, foils, meta, slices, top, *, transform_only=False, segments_only=False):
     """Map sheet modes to individual downward barrel currents.
 
     Transport draws 1/N at each IN and returns 1/N at each OUT.
@@ -67,6 +67,8 @@ def barrel_network(d, foils, meta, slices, top, *, transform_only=False):
                 segments.extend((x, y, z, upper, r) for x, y, r in barrels)
                 owners.extend([(name, terminal)] * n)
 
+    if segments_only:
+        return segments, owners
     # Keep all foil transport ports first, then independent local modes.
     ports = [s.start for s in slices]
     free = sorted(set(range(size)) - set(ports) - set(eliminated))

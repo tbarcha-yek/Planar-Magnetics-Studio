@@ -108,6 +108,10 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     junctions. Z_ohm, dc_ohm and the Hermitian matrices in regions_ohm
     already include the selected feed and link terms. For complex RMS foil
     currents i, the heat in winding w is iᴴ regions_ohm[w] i.
+
+    Where supported, transverse_ohm and transverse_imag_ohm give one
+    Hermitian port form per active foil for the Jz component of foil heat.
+    This subset of foil_regions_ohm excludes barrels and external pins.
     """
     if not np.isfinite(f_hz) or f_hz <= 0:
         raise ValueError("frequency must be finite and positive")
@@ -212,8 +216,12 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         model_parts = {"kind": "1D coupled foil estimate", "gap_fringing": "omitted",
                        "net_mmf": "core reluctance return approximation", "mating": mating}
     if core_mesh:
+        post_gap = geometry.pole_z_mm[1][0] - geometry.pole_z_mm[0][1]
+        leg_gap = geometry.leg_z_mm[1][0] - geometry.leg_z_mm[0][1]
         model_parts.update(net_mmf="3D core and air potential · azimuthally averaged window",
-                           gap_fringing="ungapped")
+                           gap_fringing=("joint potential in winding window"
+                                         if post_gap or leg_gap else "ungapped"),
+                           post_gap_mm=post_gap, leg_gap_mm=leg_gap)
     if solver in ("coupled", "plated", "rings"):
         model_parts["core_3d"] = bool(core_mesh)
         if geometry.mu_r == 1.:
@@ -229,6 +237,8 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     if solver not in ("horseshoe", "coupled", "plated", "rings"):
         turn_dc = np.full(len(foils), R_turn_dc)
     common = {
+        "_winding_design": pm._winding_design(d, plan, stack, core, gap_mm, t_adh_um,
+                                              mat, pcb_bottom_clearance_mm),
         "solver": solver,
         "active_layer_indices": [foil.layer for foil in foils],
         "spacer_layer_pairs": [[upper.layer, lower.layer] for upper, lower in zip(foils, foils[1:])],
@@ -257,6 +267,9 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
             selected = sheet_solution(True)
         reduced = _reduce_foil_network(selected, foils, plan, turn_dc, f_hz, equal_split,
                                        loops, link_lengths, terminal_lengths, rate, feed)
+        if getattr(selected, "transverse_modes", None) is not None:
+            reduced["model_parts"] = dict(common["model_parts"],
+                                          transverse_modes=tuple(selected.transverse_modes))
         return {**common, **reduced}
 
     report = reduce(terminal_feed)
@@ -284,6 +297,12 @@ def _split_fixture(boundary):
     names = boundary["names"]
     board = {k: boundary[k] for k in ("names", "turns", "temp_C", "f_hz", "solver", "mesh",
                                        "sheet_current_real", "sheet_current_imag")}
+    if "transverse_ohm" in boundary:
+        # A board-only loss report removes pin heat but keeps the current
+        # distribution from the boundary solution, including foil Jz.
+        for k in ("transverse_ohm", "transverse_imag_ohm", "transverse_owners",
+                  "active_layer_indices", "model_parts"):
+            board[k] = boundary[k]
     board["R_dc_ohm"] = {n: boundary["R_dc_ohm"][n]-boundary["fixture_R_dc_ohm"][n]
                         for n in names}
     for key, total in (("regions_ohm", "R_ohm"), ("regions_imag_ohm", "R_imag_ohm")):
@@ -368,6 +387,16 @@ def _reduce_foil_network(field, foils, plan, turn_dc, f_hz, equal_split, loops,
         "R_dc_ohm": dict(zip(names, dc.tolist())),
         "Fr_alone": dict(zip(names, (np.diag(total_r) / dc).tolist())),
     }
+    if getattr(field, "transverse_grams", None) is not None:
+        # Project the same branch solution as the foil regions, including
+        # circulating currents in parallel paths and complex mutual terms.
+        raw = field.transverse_grams
+        transverse = currents.conj().T @ raw @ currents
+        transverse = 0.5 * (transverse + transverse.conj().swapaxes(-1, -2))
+        report["branch"]["transverse_ohm"] = raw
+        report["transverse_owners"] = foil_owner.tolist()
+        report["transverse_ohm"] = transverse.real.tolist()
+        report["transverse_imag_ohm"] = transverse.imag.tolist()
     if hasattr(field, "sheet_zones"):
         report["branch"]["sheet_zones_ohm"] = field.sheet_zones
         if field.barrel_gaps is not None:

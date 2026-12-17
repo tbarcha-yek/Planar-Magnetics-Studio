@@ -317,7 +317,7 @@ def _wall_map(panels, transform, moments, slices, order, thickness, radius, top_
 
 
 def assemble(d, foils, meta, slices, top, order, plating, planar, inductance, rho,
-             *, boundary=None):
+             *, boundary=None, vertical=None):
     """Combine sheet and wall Galerkin matrices. Return uncondensed R,L.
 
     Full-height panels belong to floating interturn links or to the top
@@ -346,6 +346,11 @@ def assemble(d, foils, meta, slices, top, order, plating, planar, inductance, rh
     l[np.ix_(cols, cols)] += (axial.T @ lz[np.ix_(indices, indices)] @ axial
                                + ring.T @ lt[np.ix_(indices, indices)] @ ring)
     mutual = ring.T @ cross[indices] @ transform
+    if vertical is not None:
+        # Positive axial q points down. The same mutual term enters both
+        # the wall and the through-foil equations below.
+        columns, via_cross, pin_cross = vertical
+        mutual += axial.T @ via_cross[indices] @ transform[columns]
     if top and boundary is None and face_linkage:
         # Close the face at board height only for standalone PCB ports.
         # In the boundary solve the cylinder continues up to the wall.
@@ -372,7 +377,8 @@ def assemble(d, foils, meta, slices, top, order, plating, planar, inductance, rh
         fixture, pin_fields, frequency = boundary
         transform, r, l, pin_loss, pin_dc = couple_pins(
             fixture, pin_fields, foils, selected, radius, cols, axial, ring,
-            transform, r, l, rho, frequency, top_faces=top_faces)
+            transform, r, l, rho, frequency, top_faces=top_faces,
+            vertical=(columns, pin_cross) if vertical is not None else None)
         return transform, r, l, dissipation, pin_loss, pin_dc
     return transform, r, l, dissipation
 

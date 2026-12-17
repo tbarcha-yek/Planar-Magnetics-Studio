@@ -283,14 +283,8 @@ def _rim_streams(mask, electrode, count, cells, pitch_mm, radius, individual=Fal
     return streams
 
 
-@lru_cache(maxsize=2)
-def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False, plated=False):
-    d = pm.Derived(*geometry)
-    n = int(np.ceil(_outer_radius(d) / pitch_mm)) + 2
-    if 2 * n + 1 > 337:
-        raise ValueError("The XY mesh needed to resolve the slit and barrel rims exceeds "
-                         "337 nodes across. Use the axisymmetric field model for this geometry.")
-    coords = np.arange(-n, n + 1) * pitch_mm
+def _copper_nodes(d, coords, pitch_mm, rot_deg, chi):
+    """Shared geometry for the planar and transverse bond spaces."""
     polygon = pm._rot2d(pm.build_outline(d, max_sagitta_mm=pitch_mm / 25), rot_deg)
     mask = pm._polygon_grid_mask(polygon, coords, coords)
     x, y = np.meshgrid(coords, coords)
@@ -306,6 +300,19 @@ def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False, plated=Fal
         if not disk.any() or (electrode[disk] >= 0).any():
             raise ValueError("Distinct terminal barrel rims are unresolved on the XY mesh.")
         electrode[disk] = i
+    return mask, electrode, holes
+
+
+@lru_cache(maxsize=2)
+def _basis(geometry, rot_deg, pitch_mm, chi, enriched, coupled=False, plated=False):
+    d = pm.Derived(*geometry)
+    n = int(np.ceil(_outer_radius(d) / pitch_mm)) + 2
+    if 2 * n + 1 > 337:
+        raise ValueError("The XY mesh needed to resolve the slit and barrel rims exceeds "
+                         "337 nodes across. Use the axisymmetric field model for this geometry.")
+    coords = np.arange(-n, n + 1) * pitch_mm
+    mask, electrode, holes = _copper_nodes(d, coords, pitch_mm, rot_deg, chi)
+    x, y = np.meshgrid(coords, coords)
     pitch_m = pitch_mm / 1000
     finite = coupled and plated and d.via_drill_mm is not None
     tx, ty, moments = _contact_currents(mask, electrode, len(holes), pitch_m, coords,

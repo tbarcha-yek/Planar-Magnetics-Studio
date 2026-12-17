@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.25.0  (__version__ below)
+TOOLKIT VERSION v7.27.0  (__version__ below)
+  v7.27.0 Model transverse copper currents and their return paths at foil edges.
+  v7.26.0 Use the same 3D ferrite return for matched halves with or without a gap or bondline.
   v7.25.0 Finite yoke response, extended pad fields and coupled boundary leads.
   v7.24.0 Per-harmonic field losses and distributed foil RLC networks.
   v7.23.0 Studio terminal comparisons use the winding port and regional loss matrices.
@@ -987,7 +989,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.25.0"
+__version__ = "7.27.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -5778,8 +5780,10 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
     solver='coupled' solves planar currents and their through-thickness
     profiles together. solver='plated' adds finite rim transfer and cylindrical
     wall currents for drilled vias. solver='rings' provides closed annuli with ideal
-    connections for field benchmarks. Both use a static 3D return field for
-    matching ungapped core halves and axisymmetric ferrite otherwise.
+    connections for field benchmarks. These three solvers use a 3D magnetic
+    return for matching ferrite halves, including the center gap and adhesive
+    joint. Asymmetric assemblies such as an ER half with an I plate use an
+    axisymmetric return.
     solver='horseshoe' adds finite in-plane sheets and individual contact rims.
     It computes the DC reference from the same sheet mesh. Its non-overlapping
     opposite/facing/tips matrices partition each sheet's copper heat. Mirror
@@ -5940,6 +5944,10 @@ def matrix_copper_loss(matrix: dict, currents: dict) -> dict:
     P_W: (windings, watts) with one winding for R_ii |I_i|^2 and two for
     2 Re(R_ij I_i* I_j). A term describes the total power decomposition.
     The regional matrices locate the heat.
+
+    Where resolved, P_z_W is the part of P_W dissipated by current normal
+    to the foil plane. It excludes the via barrels and external leads.
+    Enabling these paths can also change the in-plane current distribution.
     """
     names = matrix["names"]
     if set(currents) != set(names):
@@ -5971,6 +5979,15 @@ def matrix_copper_loss(matrix: dict, currents: dict) -> dict:
             "I_A": float(value.real) if real else complex(value), "P_W": heat,
             "R_dc_ohm": R_dc, "R_eff_ohm": R_eff,
             "Fr_eff": None if R_eff is None else R_eff / R_dc}
+    if "transverse_ohm" in matrix:
+        # The Jz subtotal is already in the regional and terminal matrices.
+        # An open winding can dissipate it via induced loops.
+        z_watts = _region_quadratics(I, matrix["transverse_ohm"], matrix["transverse_imag_ohm"])
+        out["P_z_W"] = float(z_watts.sum())
+        for winding in out["windings"].values():
+            winding["P_z_W"] = 0.0
+        for name, power in zip(matrix["transverse_owners"], z_watts):
+            out["windings"][name]["P_z_W"] += float(power)
     return out
 
 
@@ -6021,6 +6038,10 @@ def _foil_profile(matrix, current):
     watts = _region_quadratics(current, matrix["foil_regions_ohm"], matrix["foil_regions_imag_ohm"])
     foils = [{"layer": layer + 1, "I_A": complex(amps), "P_W": float(power)}
              for layer, amps, power in zip(matrix["active_layer_indices"], sheets @ current, watts)]
+    if "transverse_ohm" in matrix:
+        z_watts = _region_quadratics(current, matrix["transverse_ohm"], matrix["transverse_imag_ohm"])
+        for foil, power in zip(foils, z_watts):
+            foil["P_z_W"] = float(power)
     if "sheet_zones_ohm" in matrix:
         zone_watts = {name: _region_quadratics(current, real, matrix["sheet_zones_imag_ohm"][name])
                       for name, real in matrix["sheet_zones_ohm"].items()}
@@ -6037,6 +6058,7 @@ def stackup_field_profile(matrix: dict, currents: dict) -> dict:
     blank layers. These regional energies exclude the core, copper and outer air.
     Finite sheet results include zone_loss_W on each foil. Its opposite, facing
     and tips terms sum to that foil's P_W and exclude barrel and fixture losses.
+    The optional P_z_W reports the through-thickness share of that same heat.
     """
     if "spacer_L_H" not in matrix:
         raise ValueError("Stackup energy requires a coupled foil or 2D field solution")
@@ -6063,9 +6085,12 @@ def stackup_field_profile(matrix: dict, currents: dict) -> dict:
         # Earlier device-port matrices modelled only the inter-turn links.
         series_link_heat = link_heat.copy()
         terminal_heat = dict.fromkeys(matrix["names"], 0.0)
-    return {"foils": _foil_profile(matrix, current), "spacers": spacers,
-            "series_link_loss_W": series_link_heat, "terminal_feed_loss_W": terminal_heat,
-            "link_loss_W": link_heat, "P_W": loss["P_W"], "spacer_energy_J": float(energy.sum())}
+    result = {"foils": _foil_profile(matrix, current), "spacers": spacers,
+              "series_link_loss_W": series_link_heat, "terminal_feed_loss_W": terminal_heat,
+              "link_loss_W": link_heat, "P_W": loss["P_W"], "spacer_energy_J": float(energy.sum())}
+    if "P_z_W" in loss:
+        result["P_z_W"] = loss["P_z_W"]
+    return result
 
 
 def acr_drive(plan: WindingPlan, winding_currents: dict = None) -> dict:
@@ -6128,6 +6153,12 @@ def ac_resistance_report(res: dict) -> str:
             "—" if open_ else "%.4f" % (w["R_ac"] * 1e3),
             "—" if open_ else "%.4f" % w["Fr_eff"]))
     L.append("  %-8s %11s %11s %13.4f" % ("total", "", "", drive["P_W"] * 1e3))
+    if "P_z_W" in drive:
+        L.append("Through-thickness foil current (Jz) accounts for %.6g µW of the copper loss."
+                 % (drive["P_z_W"] * 1e6))
+        L.append("  " + ", ".join("%s %.6g µW" % (name, res["windings"][name]["P_z_W"] * 1e6)
+                                for name in names))
+        L.append("This mesh-sensitive subtotal excludes changes to in-plane heating caused by these paths.")
     L.append("Net ampere-turns %s." % ("0" if net == 0 else "%+.6g" % net))
     if drive["open"]:
         L.append("%s open (0 A): its copper still heats from the field of the others, and it "
@@ -6148,13 +6179,27 @@ def ac_resistance_report(res: dict) -> str:
     return "\n".join(L)
 
 
+def _winding_design(d, plan, stack, core, gap_mm, t_adh_um, mat, pcb_bottom_clearance_mm):
+    """Snapshot the inputs that must stay fixed when only the drive changes.
+
+    The public design objects contain mutable layer lists and material maps.
+    Storing their references would also mutate the identity of a cached solve.
+    """
+    from copy import deepcopy
+    return (astuple(d), astuple(plan), astuple(stack), astuple(core or CoreDims()),
+            float(gap_mm or 0.), float(t_adh_um), deepcopy(mat), pcb_bottom_clearance_mm)
+
+
 def acr_field_result(d, plan, stack, f_hz, temp_C=20.0, core=None, gap_mm=None,
                      t_adh_um=0.0, mat=None, pcb_bottom_clearance_mm=None,
-                     winding_currents=None, *, matrix=None, grid_mm=0.05, mesh="standard",
+                     winding_currents=None, *, matrix=None, grid_mm=0.05, mesh=None,
                      solver=None):
     """Apply a signed RMS drive to a coupled-foil winding matrix for this design.
 
-    A caller changing only the drive can reuse the same solved matrix.
+    A caller changing only the drive can reuse a matrix with the same
+    design, including gap, bondline, material, stack and PCB placement.
+    Omit mesh to inherit a supplied solve's mesh or use Standard for a new one.
+    The matrix itself selects the terminal feed and mating convention.
     Foil heating excludes the interconnects, which enter the winding totals.
     This calculation does not access Tk or Matplotlib.
     """
@@ -6162,7 +6207,14 @@ def acr_field_result(d, plan, stack, f_hz, temp_C=20.0, core=None, gap_mm=None,
         matrix = ac_resistance_matrix(
             d, plan, stack, f_hz, temp_C, core=core, gap_mm=gap_mm, t_adh_um=t_adh_um,
             mat=mat, pcb_bottom_clearance_mm=pcb_bottom_clearance_mm, grid_mm=grid_mm,
-            solver=solver or "2d", mesh=mesh)
+            solver=solver or "2d", mesh="standard" if mesh is None else mesh)
+    elif matrix.get("_winding_design") != _winding_design(
+            d, plan, stack, core, gap_mm, t_adh_um, mat, pcb_bottom_clearance_mm):
+        raise ValueError("The solved winding matrix does not match this design. "
+                         "Recompute after changing geometry, windings, stack, core, material, "
+                         "gap, adhesive or PCB placement.")
+    elif mesh is not None and matrix.get("mesh") not in (None, mesh):
+        raise ValueError("The solved winding matrix uses a different field mesh.")
     names = matrix["names"]
     if (matrix.get("solver") not in ("2d", "layers", "horseshoe", "coupled", "plated", "rings") or solver not in (None, matrix["solver"])
             or matrix["f_hz"] != f_hz or matrix["temp_C"] != temp_C
@@ -6171,23 +6223,32 @@ def acr_field_result(d, plan, stack, f_hz, temp_C=20.0, core=None, gap_mm=None,
     drive = acr_drive(plan, winding_currents)
     loss = matrix_copper_loss(matrix, drive["currents"])
     drive.update(P_W=loss["P_W"], P_matrix_W=loss["P_W"], terms=loss["terms"])
+    if "P_z_W" in loss:
+        drive["P_z_W"] = loss["P_z_W"]
     windings = {}
     for name, item in loss["windings"].items():
         windings[name] = {"R_dc": matrix["R_dc_ohm"][name], "R_ac": item["R_eff_ohm"],
                           "P_cu_W": item["P_W"], "Fr_eff": item["Fr_eff"]}
+        if "P_z_W" in item:
+            windings[name]["P_z_W"] = item["P_z_W"]
     currents = np.asarray([drive["currents"][name] for name in names])
     turn = stack.turns_map(plan)
     profile = [{"winding": w, "turn": None if w == BLANK_LAYER else turn[i],
                 "I_real": 0.0, "I_imag": 0.0, "P_foil_W": 0.0}
                for i, w in enumerate(stack.layer_windings)]
+    if "P_z_W" in loss:
+        for row in profile:
+            row["P_z_W"] = 0.0
     for foil in _foil_profile(matrix, currents):
         current = foil["I_A"]
         row = profile[foil["layer"] - 1]
         row.update(I_real=current.real, I_imag=current.imag, P_foil_W=foil["P_W"])
+        if "P_z_W" in foil:
+            row["P_z_W"] = foil["P_z_W"]
         if "zone_loss_W" in foil:
             row["zone_loss_W"] = foil["zone_loss_W"]
     result = {"solver": matrix["solver"], "f_hz": f_hz, "temp_C": temp_C, "drive": drive, "windings": windings,
-              "matrix": matrix, "net_MMF": drive["net_At"], "gapped": bool(gap_mm),
+              "matrix": matrix, "net_MMF": drive["net_At"], "gapped": bool(gap_mm or t_adh_um),
               "profile": profile, "delta_mm": matrix["delta_mm"], "mmf_return": None,
               "sweep": None}
     result["report"] = ac_resistance_report(result)
@@ -6236,7 +6297,7 @@ def render_acr_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                         R_turn_dc=R_turn_dc, winding_currents=drive["currents"], **where)
     res["sweep_kw"] = where
     res["net_MMF"] = drive["net_At"]
-    res["gapped"] = bool(gap_mm)
+    res["gapped"] = bool(gap_mm or t_adh_um)
     res["temp_C"] = temp_C
     res["matrix"] = ac_resistance_matrix(d, plan, stack, f_hz, temp_C, core=core,
                                          R_turn_dc=R_turn_dc, solver="1d", **where)
@@ -9027,11 +9088,10 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
     Net ampere-turns return through the core where its gap is
     (mmf_return="core"; "face" counts them from the top face as v7.9.0
     did, so waveform="sine" with mmf_return="face" is the v7.9.0 copper
-    loss). The field a
-    gap throws sideways through the copper is not in the 1-D model: for a
-    gapped part with AC net ampere-turns the AC loss is a lower bound while
-    acr_3d_factor is 1 (gap_fringe_excluded); with a factor entered, the
-    factor has to stand for that field (gap_fringe_in_factor).
+    loss). The 1-D model omits the fringe field of both a post cut and a
+    nonmagnetic bondline. With net AC ampere-turns and acr_3d_factor
+    set to 1, it flags the omitted loss (gap_fringe_excluded). A custom
+    factor must account for this contribution (gap_fringe_in_factor).
     Equal sharing is assumed between parallel sheets.
 
     Checks. B_ok (flux at A_min), J_ok per winding (peak foil current
@@ -9207,7 +9267,7 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
     # The field a gap throws through the copper belongs to a field solve. With
     # the 3-D factor left at 1 nothing stands for it; with a factor entered,
     # the factor has to.
-    fringe_field = bool(gap_mm > 0 and net_ac > 1e-9 * max(1.0, sum(
+    fringe_field = bool((gap_mm > 0 or t_adh_um > 0) and net_ac > 1e-9 * max(1.0, sum(
         turns[n] * I_rms.get(n, 0.0) for n in turns)))
     fringe = fringe_field and abs(acr_3d_factor - 1.0) < 1e-12
     # v7.10.1: two things a pass has to rest on. The RMS currents have to be
