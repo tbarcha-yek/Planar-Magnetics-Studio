@@ -34,9 +34,9 @@ class FoilExport:
             ("amplitude", "Current (A peak, 0°)", "1", None),
             ("f", "Frequency (kHz)", f"{values['f']:g}", None),
             ("temp", "Copper temperature (°C)", f"{values['t']:g}", None)],
-            note="Each foil is a closed ring. The external circuit connects parallel foils "
-                 "and series turns. All other windings are open. This test excludes vias, "
-                 "pads and leads. Studio saves its prediction in a new case folder.",
+            note="Draw an editable Maxwell Circuit page for each winding. All undriven "
+                 "ports are open. The model uses ideal rings without pads, vias or leads. "
+                 "An SVG preview is included.",
             accept_label="Choose folder…")
         if not prm:
             return
@@ -88,8 +88,10 @@ def _run_export(parent, job):
             return
         messagebox.showinfo("Maxwell foil circuit exported",
             f"Saved in {case['output_dir']}\n\n"
-            "1. In AEDT, run 01_build_foil_circuit.py via Tools → Run Script.\n"
-            "2. Analyze Setup1 and check convergence.\n"
+            "Open foil_schematic.svg for a preview.\n\n"
+            "1. Run 01_build_foil_circuit.py in AEDT to open Foil_Circuit. "
+            "Inspect the winding pages without solving.\n"
+            f"2. To solve, select {case['design']} and analyze Setup1.\n"
             "3. Run 02_read_foil_results.py on the solved design.\n"
             "4. In Studio, choose Compare foil currents and open foil_measurements.csv "
             "in the case folder.", parent=parent)

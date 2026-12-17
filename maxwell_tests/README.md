@@ -2,7 +2,7 @@
 
 ## External circuit and foil currents
 
-[PM_FWX_01 external foil circuit](foil_circuit/PM_FWX_01_Foil_Circuit_v7.28.0.zip) uses a new T-Ω project, S1 at 1 A peak and P1 open. The 11 independent solid rings have ideal series and parallel links. Follow the [run guide](../FOIL_CIRCUIT.md) for the build, saved-field readback and Studio comparison. Keep the native PCB results separate.
+[PM_FWX_01 external foil circuit](foil_circuit/PM_FWX_01_Foil_Circuit_v7.28.1.zip) uses a new T-Ω project, S1 at 1 A peak and P1 open. Open **Foil_Circuit** in the new project to inspect the P1 and S1 pages without solving. See the [schematic preview](foil_circuit/PM_FWX_01_Foil_Schematic_v7.28.1.svg). The 11 independent solid rings have ideal series and parallel links. Follow the [run guide](../FOIL_CIRCUIT.md) for the build, saved-field readback and Studio comparison. Keep the native PCB results separate.
 
 ## Native PM_FWX_01 T-Ω versus A-Phi (AEDT 2026 R1.4)
 

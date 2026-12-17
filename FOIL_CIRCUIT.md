@@ -1,16 +1,32 @@
-# Maxwell external circuit and individual foil validation
+# Graphical Maxwell Circuit and individual foil validation
 
-Studio 7.28.0 connects an external circuit to separate, solid copper rings in Maxwell 3D AC Magnetic T-Ω. Every occupied layer has a terminal, a measured complex current and its own volume integral of ohmic loss. This experiment isolates current sharing and field redistribution in an ideal annular winding. It leaves out slits, pad extensions, vias, leads and jumper copper.
+Studio 7.28.1 draws an editable **Foil_Circuit** schematic in the same AEDT project as the **Foils_…** Maxwell 3D design. Each populated layer has an independent solid winding. Every series turn occupies a column, and the foils in parallel share two rails. The test isolates current sharing in an ideal annular winding. It excludes slits, pad extensions, vias, leads and jumper copper.
 
-## Run PM_FWX_01
+## Inspect PM_FWX_01 without solving
 
-1. Extract [the prepared S1 case](maxwell_tests/foil_circuit/PM_FWX_01_Foil_Circuit_v7.28.0.zip) to a short writable path. Keep all six files together. To generate another case use **Design review → Export → Maxwell foil circuit** or **AC resistance → Maxwell comparison → Export foil circuit**. Select the driven winding, **1 A peak**, **500 kHz** and **100 °C**. The sample settings file alone opens at a different frequency.
-2. In AEDT choose **Tools → Run Script** and run `01_build_foil_circuit.py`. It creates a new project beside the scripts and attaches `foil_circuit.sph`. No prior design is edited or solved. The project has one external winding per foil. Inspect the circuit connectivity and excitation before solving.
-3. Analyze **Setup1** in the new project. Confirm the T-Ω formulation, 500 kHz, solid copper, eddy effects on in the foils, and core loss and displacement current off. Check the change in loss across adaptive passes as well as energy convergence. Save the solved project.
+1. Extract [the prepared S1 case](maxwell_tests/foil_circuit/PM_FWX_01_Foil_Circuit_v7.28.1.zip) to a fresh writable folder. Keep all seven files together. For an immediate view outside AEDT open `foil_schematic.svg`.
+2. In AEDT choose **Tools → Run Script** and run `01_build_foil_circuit.py`. It creates a new project beside the scripts and leaves **Foil_Circuit** active. In Project Manager double-click **Foil_Circuit** to reopen it. This step starts no analysis and leaves earlier projects untouched.
+3. Inspect the page tabs in the schematic editor. **Page1** shows P1 with five series turns and a 0 A source representing the open port. **Page2** shows S1 with two groups of three parallel foils, connected in series and driven at 1 A peak. The editor assigns the displayed current source IDs.
+
+![PM_FWX_01 reference drawing from Studio](maxwell_tests/foil_circuit/PM_FWX_01_Foil_Schematic_v7.28.1.svg)
+
+### How the drawing connects to Maxwell
+
+The builder saves both designs, exports the drawn circuit to `Foil_Circuit_from_AEDT.sph` and checks it against the independent `foil_circuit.sph` reference. The check allows AEDT to rename nodes and sources. It verifies the ordered winding terminals, driver location, polarity, frequency, peak amplitudes and ground connections. Only the verified **schematic export** is attached to Maxwell 3D. No fallback silently connects the reference file.
+
+Look for the completion message in `foil_build.log`. A drawing can exist in a saved project even if attachment failed. If the check fails, keep the log and both SPH files for diagnosis. Do not analyze an incomplete build. In the 3D design use **Excitations → External Circuit → Edit External Circuit** to inspect the attached inductors and sources. The graphical editor is a separate design.
+
+The field solver uses a snapshot of the circuit. Editing the schematic later requires updating the netlist in Maxwell. Use a fresh Studio export for a comparable baseline. A manually altered model or refreshed circuit can invalidate the frozen prediction.
+
+## When ready to solve
+
+1. To generate your own case choose **Design review → Export → Maxwell foil circuit** or **AC resistance → Maxwell comparison → Export foil circuit**. For this benchmark choose S1, **1 A peak**, **500 kHz** and **100 °C**. The saved settings file alone opens at a different frequency. Use the steps above to build the new case.
+2. Switch to **Foils_…** in Project Manager. Confirm T-Ω, the correct frequency, solid copper and eddy effects on in the foils. Core loss and displacement current should both be off.
+3. Analyze **Setup1**. Check the change in loss across adaptive passes as well as energy convergence. Save the solved project.
 4. Leave this design active and run `02_read_foil_results.py`. It reads **Setup1 → LastAdaptive**, clears the calculator stack, creates and removes temporary expressions and leaves the saved solution unchanged. Inspect `foil_readback.log` for settings AEDT could not report. The reader refuses to overwrite an earlier measurement.
 5. In Studio choose **Compare foil currents** in either location and open `foil_measurements.csv` with the original `case.json` beside it. The comparison uses the exported prediction even if another Studio design is now open. Review **Foil currents**, **Copper loss** and **Winding totals**. The per-layer data and error columns are saved to `foil_comparison.csv`. A changed comparison gets a numbered filename.
 
-The external circuit uses a Maxwell SPH netlist. The target is native AEDT 2026 R1, with the legacy EddyCurrent identifier for earlier releases. The generated scripts run in AEDT's Python environment. PyAEDT and PyETK are unnecessary. Generation in Studio uses its standard mesh and requires SciPy. The first live Maxwell import, solve and saved-field readback for this fixture are pending.
+The target is native AEDT 2026 R1, with the legacy EddyCurrent identifier for earlier releases. The generated scripts run in AEDT's Python environment. PyAEDT and PyETK are unnecessary. Generation in Studio uses its standard mesh and requires SciPy. The first live AEDT check of schematic creation, attachment and saved-field results is pending.
 
 ## What the first run tests
 
@@ -56,12 +72,13 @@ python maxwell_tests/foil_circuit/build_kit.py runs --drive P1
 python -m unittest discover -p "test_foil*.py"
 ```
 
-The electrical regression parses the SPH cards and solves the nodal equations using Studio's unreduced complex foil impedance matrix. It checks the wiring independently of Studio's loop reduction. Both use the same magnetic solution. Mock AEDT tests check the emitted automation and CSV handling. Neither check measures solver agreement.
+The schematic replay reconstructs connectivity from component pins, grounds and wire endpoints and checks the resulting netlist against the winding plan. The electrical regression parses the SPH cards and solves the nodal equations using Studio's unreduced complex foil impedance matrix. It checks the wiring independently of Studio's loop reduction. Both use the same magnetic solution. Mock AEDT tests check the emitted automation and CSV handling. Neither check measures solver agreement.
 
 For custom automation use `planar_magnetics_foil_validation.export_foil_kit` and `compare_measurements`. The first accepts the design geometry, winding plan, stack and physical core settings. The second accepts the measured CSV path. One winding is excited at 0° while the others are nominally open. Arbitrary load impedances and multi-source excitations are outside this fixture.
 
 ## Implementation references
 
+- [Maxwell Scripting Guide, native schematic commands](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v261/en/PDFs/MaxwellScriptingGuide.pdf#page=1399)
 - [Ansys Maxwell AC Magnetic external circuit setup](https://ansyshelp.ansys.com/public/views/secured/electronics/v261/en/subsystems/maxwell/content/maxwell/ExternalCircuitSetupfor3DEddyCurrent.htm)
 - [Maxwell EditExternalCircuit scripting interface](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v261/en/Subsystems/Maxwell/Subsystems/Maxwell%20Scripting/Content/EditExternalCircuit.htm)
 - [Ansys PyETK circuit workflow](https://github.com/ansys/ansys-pyetk/blob/7333e8cee10bab62e3596844fb209c78454a3eba/src/ansys/aedt/toolkits/electronic_transformer/backend/workflows/circuit.py) and [ACT netlist format example](https://github.com/beliaev-maksim/ansys-electronic-transformer-act/blob/564c61d2c71405329bbf356e354b9ca5ffb28e10/unittests/reference_circuit.sph). Studio generates the circuit directly from its own winding plan.

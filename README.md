@@ -1,6 +1,6 @@
-# Planar Magnetics Studio 7.28.0
+# Planar Magnetics Studio 7.28.1
 
-**Maxwell external circuits.** Use **Design review → Export → Maxwell foil circuit** to test how current divides among parallel layers. The fixture connects a solid ring per foil and drives one selected winding. Open **Compare foil currents** to see individual peak current, phase, copper loss and winding totals against the saved Studio prediction. [Run the PM_FWX_01 example and review the limits](FOIL_CIRCUIT.md).
+**Graphical Maxwell Circuit.** The build script opens an editable **Foil_Circuit** design with one page per winding. Inspect the circuit without solving or open [the PM_FWX_01 preview](maxwell_tests/foil_circuit/PM_FWX_01_Foil_Schematic_v7.28.1.svg) outside AEDT. The script checks and attaches the drawing’s exported netlist. Use **Design review → Export → Maxwell foil circuit** to test how current divides among parallel layers. The fixture connects a solid ring per foil and drives one selected winding. Open **Compare foil currents** to see individual peak current, phase, copper loss and winding totals against the saved Studio prediction. [Run the PM_FWX_01 example and review the limits](FOIL_CIRCUIT.md).
 
 **Transverse foil currents and edge effects.** Both Coupled foil models now allow eddy currents to turn through the copper thickness near an edge. In **Design review → AC resistance → Drive and model**, **Foil Jz loss** shows the through-thickness component already included in the winding loss. It is sensitive to edge resolution. See [the field equations, limitations and reproducible checks](TRANSVERSE_CURRENTS.md).
 

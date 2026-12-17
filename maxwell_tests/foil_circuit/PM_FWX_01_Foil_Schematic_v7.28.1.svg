@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="992" height="890" viewBox="0 0 992 890" font-family="Arial, sans-serif" role="img">
+<title>Maxwell Circuit · External foil connections</title>
+<desc>One page per winding. A dot marks the positive current reference of each foil. Source arrows show the positive direction.</desc>
+<rect width="100%" height="100%" fill="white"/>
+<rect width="992" height="92" fill="#112f46"/>
+<text x="36" y="32" fill="#97d7d7" font-size="13" font-weight="700" text-anchor="start">PLANAR MAGNETICS STUDIO    /    MAXWELL CIRCUIT</text>
+<text x="35" y="68" fill="white" font-size="28" font-weight="700" text-anchor="start">External foil connections</text>
+<text x="956" y="65" fill="white" font-size="19" font-weight="700" text-anchor="end">500 kHz   ·   100 °C</text>
+<g id="page-1">
+<rect y="92" width="992" height="54" fill="#edf4f7"/>
+<text x="36" y="126" fill="#486375" font-size="14" font-weight="700" text-anchor="start">PAGE 01</text>
+<text x="128" y="128" fill="#112f46" font-size="22" font-weight="700" text-anchor="start">P1</text>
+<text x="956" y="127" fill="#486375" font-size="17" font-weight="700" text-anchor="end">Nominally open</text>
+<line x1="66" y1="226" x2="116" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="156" y1="226" x2="206" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="206" y1="226" x2="246" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="246" y1="226" x2="296" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="336" y1="226" x2="386" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="386" y1="226" x2="426" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="426" y1="226" x2="476" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="516" y1="226" x2="566" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="566" y1="226" x2="606" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="606" y1="226" x2="656" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="696" y1="226" x2="746" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="746" y1="226" x2="786" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="786" y1="226" x2="836" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="876" y1="226" x2="926" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="66" y1="226" x2="66" y2="326" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="66" y1="326" x2="476" y2="326" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="516" y1="326" x2="926" y2="326" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="926" y1="326" x2="926" y2="226" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<text x="136" y="175" fill="#486375" font-size="13" font-weight="700" text-anchor="middle">TURN 1</text>
+<text x="136" y="205" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L02</text>
+<path d="M116 226 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="108" cy="218" r="3.6" fill="#aa4816"/>
+<text x="316" y="175" fill="#486375" font-size="13" font-weight="700" text-anchor="middle">TURN 2</text>
+<text x="316" y="205" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L04</text>
+<path d="M296 226 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="288" cy="218" r="3.6" fill="#aa4816"/>
+<text x="496" y="175" fill="#486375" font-size="13" font-weight="700" text-anchor="middle">TURN 3</text>
+<text x="496" y="205" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L06</text>
+<path d="M476 226 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="468" cy="218" r="3.6" fill="#aa4816"/>
+<text x="676" y="175" fill="#486375" font-size="13" font-weight="700" text-anchor="middle">TURN 4</text>
+<text x="676" y="205" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L08</text>
+<path d="M656 226 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="648" cy="218" r="3.6" fill="#aa4816"/>
+<text x="856" y="175" fill="#486375" font-size="13" font-weight="700" text-anchor="middle">TURN 5</text>
+<text x="856" y="205" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L10</text>
+<path d="M836 226 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="828" cy="218" r="3.6" fill="#aa4816"/>
+<circle cx="496" cy="326" r="20" fill="white" stroke="#486375" stroke-width="2.5"/>
+<path d="M483 326 l10 -7 v5 h15 v4 h-15 v5 z" fill="#486375"/>
+<text x="496" y="368" fill="#486375" font-size="15" font-weight="700" text-anchor="middle">ISin   ·   0 A peak</text>
+<circle cx="926" cy="326" r="3.6" fill="#112f46"/>
+<line x1="926" y1="326" x2="926" y2="337" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="913" y1="337" x2="939" y2="337" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="918" y1="342" x2="934" y2="342" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="923" y1="347" x2="929" y2="347" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+</g>
+<g id="page-2">
+<rect y="384" width="992" height="54" fill="#edf4f7"/>
+<text x="36" y="418" fill="#486375" font-size="14" font-weight="700" text-anchor="start">PAGE 02</text>
+<text x="128" y="420" fill="#112f46" font-size="22" font-weight="700" text-anchor="start">S1</text>
+<text x="956" y="419" fill="#006d69" font-size="17" font-weight="700" text-anchor="end">Driven</text>
+<line x1="336" y1="678" x2="386" y2="678" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="426" y1="678" x2="476" y2="678" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="336" y1="598" x2="386" y2="598" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="426" y1="598" x2="476" y2="598" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="336" y1="678" x2="336" y2="598" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="476" y1="678" x2="476" y2="598" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="336" y1="518" x2="386" y2="518" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="426" y1="518" x2="476" y2="518" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="336" y1="598" x2="336" y2="518" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="476" y1="598" x2="476" y2="518" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="476" y1="678" x2="516" y2="678" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="516" y1="678" x2="566" y2="678" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="606" y1="678" x2="656" y2="678" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="516" y1="598" x2="566" y2="598" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="606" y1="598" x2="656" y2="598" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="516" y1="678" x2="516" y2="598" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="656" y1="678" x2="656" y2="598" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="516" y1="518" x2="566" y2="518" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="606" y1="518" x2="656" y2="518" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="516" y1="598" x2="516" y2="518" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="656" y1="598" x2="656" y2="518" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="336" y1="678" x2="336" y2="778" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="336" y1="778" x2="476" y2="778" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="516" y1="778" x2="656" y2="778" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="656" y1="778" x2="656" y2="678" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<circle cx="336" cy="678" r="3.6" fill="#112f46"/>
+<circle cx="476" cy="678" r="3.6" fill="#112f46"/>
+<circle cx="336" cy="598" r="3.6" fill="#112f46"/>
+<circle cx="476" cy="598" r="3.6" fill="#112f46"/>
+<circle cx="516" cy="678" r="3.6" fill="#112f46"/>
+<circle cx="656" cy="678" r="3.6" fill="#112f46"/>
+<circle cx="516" cy="598" r="3.6" fill="#112f46"/>
+<circle cx="656" cy="598" r="3.6" fill="#112f46"/>
+<text x="406" y="467" fill="#486375" font-size="13" font-weight="700" text-anchor="middle">TURN 1</text>
+<text x="406" y="657" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L01</text>
+<path d="M386 678 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="378" cy="670" r="3.6" fill="#aa4816"/>
+<text x="406" y="577" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L05</text>
+<path d="M386 598 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="378" cy="590" r="3.6" fill="#aa4816"/>
+<text x="406" y="497" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L09</text>
+<path d="M386 518 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="378" cy="510" r="3.6" fill="#aa4816"/>
+<text x="586" y="467" fill="#486375" font-size="13" font-weight="700" text-anchor="middle">TURN 2</text>
+<text x="586" y="657" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L03</text>
+<path d="M566 678 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="558" cy="670" r="3.6" fill="#aa4816"/>
+<text x="586" y="577" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L07</text>
+<path d="M566 598 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="558" cy="590" r="3.6" fill="#aa4816"/>
+<text x="586" y="497" fill="#aa4816" font-size="15" font-weight="700" text-anchor="middle">Source_L11</text>
+<path d="M566 518 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0 a5 8 0 0 1 10 0" fill="none" stroke="#aa4816" stroke-width="2.7" stroke-linecap="round"/>
+<circle cx="558" cy="510" r="3.6" fill="#aa4816"/>
+<circle cx="496" cy="778" r="20" fill="white" stroke="#006d69" stroke-width="2.5"/>
+<path d="M483 778 l10 -7 v5 h15 v4 h-15 v5 z" fill="#006d69"/>
+<text x="496" y="820" fill="#006d69" font-size="15" font-weight="700" text-anchor="middle">ISin   ·   1 A peak</text>
+<circle cx="656" cy="778" r="3.6" fill="#112f46"/>
+<line x1="656" y1="778" x2="656" y2="789" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="643" y1="789" x2="669" y2="789" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="648" y1="794" x2="664" y2="794" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+<line x1="653" y1="799" x2="659" y2="799" stroke="#112f46" stroke-width="2.2" stroke-linecap="round"/>
+</g>
+<rect y="836" width="992" height="54" fill="#edf4f7"/>
+<circle cx="40" cy="863" r="3.6" fill="#aa4816"/>
+<text x="55" y="868" fill="#112f46" font-size="15" font-weight="400" text-anchor="start">Positive foil terminal (+X current reference)</text>
+<text x="956" y="868" fill="#486375" font-size="15" font-weight="400" text-anchor="end">Source phase   0°</text>
+</svg>

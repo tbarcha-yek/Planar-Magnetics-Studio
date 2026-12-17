@@ -13,6 +13,7 @@ from benchmark_winding_field import TRANSFORMER, load_design
 import planar_magnetics_foil_validation as fv
 from planar_magnetics_foil_results import COLUMNS
 from test_q3d_layers import keyed
+from test_foil_schematic import instrument
 
 
 def export(folder, **kw):
@@ -36,6 +37,7 @@ class FoilKitTests(unittest.TestCase):
         path = self.folder / "01_build_foil_circuit.py"
         desktop = MagicMock()
         desktop.GetVersion.return_value = version
+        instrument(desktop, self.case["design"])
         with patch.dict(sys.modules, ScriptEnv=MagicMock()):
             exec(compile(path.read_text(encoding="utf8"), str(path), "exec"),
                  dict(__name__="__main__", __file__=str(path), oDesktop=desktop))
@@ -45,8 +47,14 @@ class FoilKitTests(unittest.TestCase):
         for version, solver in (("2026.1.4", "AC Magnetic"), ("2024.2", "EddyCurrent")):
             desktop = self.replay(version)
             project = desktop.NewProject.return_value
-            project.InsertDesign.assert_called_once_with("Maxwell 3D", self.case["design"], solver, "")
-            design = project.SetActiveDesign.return_value
+            self.assertEqual([call.args for call in project.InsertDesign.call_args_list],
+                             [("Maxwell 3D", self.case["design"], solver, ""),
+                              ("Maxwell Circuit", "Foil_Circuit", "", "")])
+            self.assertEqual(project.SetActiveDesign.call_args.args, ("Foil_Circuit",))
+            self.assertEqual(desktop.schematic.pages, ["Page1","Page2"])
+            self.assertEqual(len(desktop.schematic.parts), 13)
+            self.assertEqual(len(desktop.schematic.grounds), 2)
+            design = desktop.field_design
             boundary = design.GetModule.return_value
             self.assertEqual(boundary.AssignWindingGroup.call_count, 11)
             self.assertEqual(boundary.AddWindingTerminals.call_count, 11)
@@ -71,8 +79,11 @@ class FoilKitTests(unittest.TestCase):
             self.assertEqual(keyed(args[1])["Frequency"], "500000Hz")
             self.assertTrue(keyed(args[1])["SaveAllFields"])
             self.assertFalse(keyed(args[1])["HasSweepSetup"])
-            sph = self.folder / "foil_circuit.sph"
-            boundary.EditExternalCircuit.assert_called_once_with(str(sph), ["I1","I2"], [1,1], [], [])
+            sph = self.folder / "Foil_Circuit_from_AEDT.sph"
+            boundary.EditExternalCircuit.assert_called_once_with(str(sph), ["I642","I641"], [1,1], [], [])
+            self.assertTrue(sph.is_file())
+            sph.unlink()
+            project.Save.assert_called_once_with()
             project.SaveAs.assert_called_once_with(str(self.folder / (self.case["design"]+".aedt")), False)
             source = (self.folder/"01_build_foil_circuit.py").read_text()
             self.assertIn("44130128.1", source)

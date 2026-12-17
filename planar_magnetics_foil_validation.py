@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 import planar_magnetics_toolkit as pm
 from planar_magnetics_eddy_boundary import comparison_region, fixed_region_script
 from planar_magnetics_eddy_rings import ring_geometry
-from planar_magnetics_foil_circuit import circuit_netlist, circuit_attach_script
+from planar_magnetics_foil_circuit import circuit_netlist, circuit_attach_script, schematic_pages
+from planar_magnetics_foil_preview import schematic_svg
 from planar_magnetics_foil_prediction import predict_foils
 from planar_magnetics_foil_readback import readback_script
 from planar_magnetics_foil_results import SCHEMA, case_id, compare_measurements, safe_name, turn_checks
@@ -74,10 +75,7 @@ if any(os.path.exists(project_path + s) for s in ("", ".lock", "results")):
     parts.extend(["oModule.SetEddyEffect(%r)" % ["NAME:Eddy Effect Setting", eddy],
                   'oModule.SetCoreLoss(["CORE_BOT", "CORE_TOP"], False)',
                   'oDesign.GetModule("AnalysisSetup").InsertSetup(foil_solver, %r)' % setup,
-                  circuit_attach_script(case), "oEditor.FitAll()",
-                  "oProject.SaveAs(project_path, False)",
-                  'oDesktop.AddMessage(oProject.GetName(), oDesign.GetName(), 0, '
-                  '"Foil circuit attached. Analyze Setup1, then run 02_read_foil_results.py.")'])
+                  "oEditor.FitAll()", circuit_attach_script(case)])
     return "\n".join(parts) + "\n"
 
 
@@ -89,10 +87,15 @@ Design {design}    Case {case_id}
 Ideal annuli only. No terminal pads, vias, leads, core losses or displacement current.
 
 1. Extract the complete folder to a short writable path. Keep the files together.
-2. In AEDT use Tools > Run Script on 01_build_foil_circuit.py. A new project
-   is created in this folder. No existing design is solved or changed.
-3. Inspect the external circuit and Setup1 in the new Maxwell 3D AC Magnetic
-   T-Omega design. Analyze Setup1. Check convergence of loss as well as energy.
+   Open foil_schematic.svg for an immediate preview without AEDT.
+2. In AEDT use Tools > Run Script on 01_build_foil_circuit.py. This creates a
+   new project, draws Foil_Circuit and leaves it open. No analysis is started.
+   {pages}
+   The build checks Foil_Circuit_from_AEDT.sph against foil_circuit.sph before
+   linking the graphical circuit. Inspect foil_build.log if the build stops.
+   Check the original unedited circuit for the baseline comparison.
+3. To solve later, activate {design} in Project Manager and analyze Setup1
+   in Maxwell 3D AC Magnetic T-Omega. Check loss and energy convergence.
 4. Leave that solved design active. Use Tools > Run Script on 02_read_foil_results.py.
    Check foil_readback.log for warnings. The script reads saved fields only.
 5. In Studio use Design review > Export > Compare foil currents and select
@@ -107,7 +110,8 @@ does not imply zero local loss. The import checks each complex turn sum and
 the agreement of total integrated heat with SolidLoss to 2 percent before
 reporting errors. These are consistency checks, not convergence criteria.
 Use a fresh kit for another build. Preserve the previous CSV before re-reading.
-""".format(**case)
+""".format(pages="\n   ".join("Page {number}  {winding}  ({peak_A:g} A peak)".format(**page)
+                                for page in schematic_pages(case)), **case)
 
 
 def export_foil_kit(output_dir, d, plan, stack, *, core, frequency_hz, temp_C,
@@ -175,6 +179,7 @@ def export_foil_kit(output_dir, d, plan, stack, *, core, frequency_hz, temp_C,
             compile(script, filename, "exec")
             (stage/filename).write_text(script, encoding="utf-8")
         (stage/"foil_circuit.sph").write_text(net, encoding="ascii")
+        (stage/"foil_schematic.svg").write_text(schematic_svg(case, schematic_pages(case)), encoding="utf-8")
         (stage/"case.json").write_text(json.dumps(case, indent=2, allow_nan=False)+"\n", encoding="utf-8")
         (stage/"README.txt").write_text(_instructions(case), encoding="utf-8")
         with (stage/"studio_prediction.csv").open("w", encoding="utf-8-sig", newline="") as out:

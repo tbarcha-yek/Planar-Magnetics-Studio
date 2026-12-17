@@ -1,14 +1,13 @@
 """Check the emitted circuit as an electrical network, without AEDT."""
 
 import importlib.util
-from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import Mock
 
 import numpy as np
 
-from planar_magnetics_foil_circuit import circuit_attach_script, circuit_netlist
+from planar_magnetics_foil_circuit import circuit_netlist
+from planar_magnetics_foil_aedt import attach_foil_netlist
 
 
 def fixture():
@@ -109,27 +108,27 @@ class FoilCircuitTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 circuit_netlist(case)
 
-    def test_native_attach_and_case_guard(self):
-        case = fixture()
-        script = circuit_attach_script(case)
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "foil_circuit.sph"
-            path.write_bytes(circuit_netlist(case).replace("\n", "\r\n").encode("ascii"))
-            module = Mock()
-            edit = module.EditExternalCircuit
-            env = dict(oModule=module, output_dir=folder)
-            edit.return_value = None
-            exec(script, env)
-            edit.assert_called_once_with(str(path), ["I1", "I2"], [1, 1], [], [])
-            edit.side_effect = [TypeError("expected 3 arguments"), None]
-            exec(script, env)
-            edit.assert_called_with(str(path), ["I1", "I2"], [1, 1])
-            edit.side_effect = None
-            edit.return_value = False
-            with self.assertRaises(RuntimeError):
-                exec(script, env)
-            edit.reset_mock()
-            path.write_text(circuit_netlist(dict(case, drive="P1")), encoding="ascii")
-            with self.assertRaisesRegex(ValueError, "Circuit mismatch"):
-                exec(script, env)
-            edit.assert_not_called()
+    def test_native_attach_signatures_and_rejection(self):
+        module = Mock()
+        attach_foil_netlist(module, "drawing.sph", ["I781", "I402"])
+        module.EditExternalCircuit.assert_called_once_with("drawing.sph", ["I781", "I402"], [1, 1], [], [])
+        module.EditExternalCircuit.side_effect = [TypeError("expected 3 arguments"), None]
+        attach_foil_netlist(module, "drawing.sph", ["I781"])
+        module.EditExternalCircuit.assert_called_with("drawing.sph", ["I781"], [1])
+        module.EditExternalCircuit.side_effect = None
+        module.EditExternalCircuit.return_value = False
+        with self.assertRaises(RuntimeError):
+            attach_foil_netlist(module, "drawing.sph", ["I781"])
+
+    def test_com_arity_only_retries_on_bad_argument_count(self):
+        module = Mock()
+        arity = RuntimeError("Wrong COM argument count")
+        arity.ErrorCode = -2147352562
+        module.EditExternalCircuit.side_effect = [arity, None]
+        attach_foil_netlist(module, "drawing.sph", ["I781"])
+        module.EditExternalCircuit.assert_called_with("drawing.sph", ["I781"], [1])
+        module.reset_mock()
+        module.EditExternalCircuit.side_effect = RuntimeError("Import refused")
+        with self.assertRaisesRegex(RuntimeError, "Import refused"):
+            attach_foil_netlist(module, "drawing.sph", ["I781"])
+        self.assertEqual(module.EditExternalCircuit.call_count, 1)

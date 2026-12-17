@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.28.0  (__version__ below)
+TOOLKIT VERSION v7.28.1  (__version__ below)
+  v7.28.1 Draw a native Maxwell Circuit page per winding, verify its exported
+      netlist before attachment and provide the same wiring as an SVG preview.
   v7.28.0 Maxwell external circuits and per-foil current and loss validation.
       - Independent solid ring windings, actual series/parallel connections,
         one driven port, open passive ports and saved-field comparison.
@@ -992,7 +994,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.28.0"
+__version__ = "7.28.1"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache

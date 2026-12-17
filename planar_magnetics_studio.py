@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.28.1 View editable Maxwell Circuit schematics and an offline preview.
   v7.28.0 Export a Maxwell foil circuit and compare individual currents and heat.
   v7.27.0 Winding analysis with transverse copper currents and foil-edge effects.
   v7.26.0 Report the 3D magnetic return for matched gapped and bonded cores.
