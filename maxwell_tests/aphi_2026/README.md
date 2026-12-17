@@ -46,6 +46,16 @@ Read `runs\check_C2P_*\currents.txt` beside the script. Compare complex currents
 
 Review `measurements.csv` for signed components and bounds and `run_log.txt` for unavailable readings. The 0.02 A and 2% flags are screening thresholds. All measurements use the same saved field, so agreement alone cannot establish mesh convergence.
 
+### Compare the C2P voltage drive with the 1 A run
+
+Run [14_check_C2P_voltage.py](14_check_C2P_voltage.py) on the saved `PM_C2P_Pins_OpenP1` solution with S1 at **1 V, 0°**, P1 open, displacement current off and Setup1 at 500 kHz. Keep the original geometry and direction. The 1 A run used Ideal Ground. The checker records the negative terminal setting and flags Floating as a second change.
+
+Select Global coordinates and mm. Finish any Fields Calculator work first because this script clears the stack. Use **Tools → Run Script** from a writable folder. It creates and removes temporary integration objects and expressions without solving or saving the design.
+
+Open `runs\check_C2P_1V_*\voltage.txt` beside the script. It reports the measured terminal phasors, input impedance and raw Solid Loss. To compare with the 1 A peak case, it divides the field currents by the complex T1 current and the losses by its squared magnitude in amperes. The earlier 1 A readings are fixed references for this fixture. Check the convergence table separately. The loss equivalent includes the board and both caps.
+
+Use `measurements.csv` for raw and normalized samples and `run_log.txt` for missing data. Scripts 12 and 13 require the original current drive. Script 14 runs on its own.
+
 ## C2 · Two short copper caps on the secondary
 
 Use **Tools → Run Script** in AEDT 2026 R1.4 with Maxwell 3D and HFSS 3D Layout available. Extract the whole ZIP into a new short writable folder such as `C:\FWX\caps`. Keep the helpers together, including `_layout.inc`.
