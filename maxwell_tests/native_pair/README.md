@@ -2,6 +2,12 @@
 
 Use AEDT 2026 R1.4 for both designs. The builder makes one project, draws the vacuum-boundary model once, copies the bare design, switches the copy to AC Magnetic A-Phi and then assigns the excitations. Both designs use ordinary Maxwell solids. There are no layout components, pad ports, jumpers or circuit models.
 
+## Export layers from an existing solution
+
+With both native designs solved and saved, run [17_export_native_layers.py](17_export_native_layers.py) once using **Tools → Run Script**. This standalone step needs only that file and the saved project with its results. Use Global coordinates and mm in both designs. Finish any Fields Calculator work first because the script clears its stack. It reads both designs without solving or saving.
+
+Open the new `PM_FWX_01_layers_*` folder beside the script. Review `status.csv` and `run_log.txt` before using the loss tables and parallel current measurements. See [layer export instructions and checks](LAYERS.md).
+
 ## Run the pair
 
 1. Extract the **entire ZIP** to a short writable folder such as `C:\FWX\native`. In AEDT choose **Tools → Run Script → 15_build_native_pair.py**. The new project and `run_log.txt` are under `runs\build_native_*` beside the script. The builder validates both designs and stops before solving. The existing projects are untouched.
@@ -10,7 +16,7 @@ Use AEDT 2026 R1.4 for both designs. The builder makes one project, draws the va
 4. With that project active, use Global coordinates and mm in both designs. Finish any Fields Calculator work because the reader clears the stack. Run **16_compare_native_pair.py** once. It temporarily adds and removes non-model measurement boxes and calculator expressions. It reads both saved solutions without solving or saving.
 5. Open **comparison.txt** in `runs\compare_native_*`. Keep the two convergence tables. The same folder includes `comparison.csv`, a log and each design's convergence export and pass losses when available.
 
-If an earlier build stopped with `Unexpected pri Type` and `Winding Group`, extract the updated ZIP into a fresh folder and rerun script 15. Both scripts use the updated `_pair.py`. The winding category alone cannot confirm the drive mode. If the log asks for a winding drive check, open **PM_Wall_TOmega → Excitations** and verify that **pri** and **sec** both use **Current**, solid conductors, one parallel branch and 0° phase. Check **pri = 0 A** and **sec = 1 A peak** before solving.
+If an earlier build stopped with `Unexpected pri Type` and `Winding Group`, extract the updated ZIP into a fresh folder and rerun script 15. Scripts 15 and 16 use the updated `_pair.py`. The winding category alone cannot confirm the drive mode. If the log asks for a winding drive check, open **PM_Wall_TOmega → Excitations** and verify that **pri** and **sec** both use **Current**, solid conductors, one parallel branch and 0° phase. Check **pri = 0 A** and **sec = 1 A peak** before solving.
 
 ## What should match
 

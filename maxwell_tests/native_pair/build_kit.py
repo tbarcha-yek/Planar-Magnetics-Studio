@@ -4,8 +4,8 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
 ARCHIVE = HERE / "PM_FWX_01_Native_Maxwell.zip"
-FILES = ("15_build_native_pair.py", "16_compare_native_pair.py", "_pair.py",
-         "_measure.py", "README.md")
+FILES = ("15_build_native_pair.py", "16_compare_native_pair.py", "17_export_native_layers.py",
+         "_pair.py", "_measure.py", "README.md", "LAYERS.md")
 SHARED = ("_r2_geometry.py", "_read_matrix.py")
 
 
