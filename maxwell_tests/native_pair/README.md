@@ -10,6 +10,8 @@ Use AEDT 2026 R1.4 for both designs. The builder makes one project, draws the va
 4. With that project active, use Global coordinates and mm in both designs. Finish any Fields Calculator work because the reader clears the stack. Run **16_compare_native_pair.py** once. It temporarily adds and removes non-model measurement boxes and calculator expressions. It reads both saved solutions without solving or saving.
 5. Open **comparison.txt** in `runs\compare_native_*`. Keep the two convergence tables. The same folder includes `comparison.csv`, a log and each design's convergence export and pass losses when available.
 
+If an earlier build stopped with `Unexpected pri Type` and `Winding Group`, extract the updated ZIP into a fresh folder and rerun script 15. Both scripts use the updated `_pair.py`. The winding category alone cannot confirm the drive mode. If the log asks for a winding drive check, open **PM_Wall_TOmega → Excitations** and verify that **pri** and **sec** both use **Current**, solid conductors, one parallel branch and 0° phase. Check **pri = 0 A** and **sec = 1 A peak** before solving.
+
 ## What should match
 
 Both designs have the same 5-turn P1, 2-turn S1 with three parallel foils per turn, 36 plated barrels, 11 copper layers, ungapped ferrite halves and polyimide board. The four 1.955 mm diameter solid copper leads rise from z = 2.04 to 11.82 mm. The full circular ends lie on the upper face of the vacuum region. Each winding is one united copper solid. Check the four end faces and the directions in Solver View.

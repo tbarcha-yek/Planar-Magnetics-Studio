@@ -30,6 +30,8 @@ class NativePairTests(TestCase):
         self.desktop.NewProject.return_value = self.project
         self.desktop.GetActiveProject.return_value = self.project
         self.designs, self.bounds, self.an = {}, {}, {}
+        self.winding_props = {}
+        self.mode_key = "Winding Type"
         self.project.SetActiveDesign.side_effect = lambda name: self.designs[name]
         self.project.GetTopDesignList.side_effect = lambda: list(self.designs)
         self.project.GetActiveDesign.side_effect = lambda: self.designs[self.tw]
@@ -72,7 +74,10 @@ class NativePairTests(TestCase):
                 if k+":=" in values:
                     props[key][k] = float(values[k+":="][0])
             if kind == "Winding Group":
-                props[key].update({"Type": "Current", "Is Solid": True})
+                props[key].update({"Type": kind, "Is Solid": values["IsSolid:="]})
+                if self.mode_key:
+                    props[key][self.mode_key] = values["Type:="]
+                self.winding_props[key] = props[key]
             else:
                 props[key]["Excitation Model"] = "Single Potential"
         for op, tag in [("AssignWindingGroup","Winding Group"), ("AssignCoilTerminal","CoilTerminal"),
@@ -148,6 +153,33 @@ class NativePairTests(TestCase):
             self.assertEqual([x[2] for x in ent[1:]], ["pri", "sec"])
             if label == self.ap:
                 self.assertEqual(m[1][-1], "pri_ref,sec_ref")
+
+    def test_winding_group_alone_needs_manual_mode_check_and_validates_both(self):
+        self.mode_key = None
+        folder = self.pair["run"](self.desktop, "build")
+        log = (Path(folder)/"run_log.txt").read_text()
+        for name in ("pri", "sec"):
+            self.assertIn("CHECK Verify %s winding drive is Current" % name, log)
+        for label in (self.tw, self.ap):
+            self.designs[label].ValidateDesign.assert_called_once()
+        self.winding_props["sec"]["Current"] = 0.
+        with self.assertRaisesRegex(ValueError, "sec Current"):
+            self.pair["verify"](self.designs[self.tw], self.tw, lambda msg: None)
+
+    def test_winding_mode_readback_variants_and_invalid_drives(self):
+        self.run_build()
+        pri = self.winding_props["pri"]
+        del pri["Winding Type"]
+        for key in ("Excitation Type", "WindingType", "Type"):
+            with self.subTest(key=key):
+                with patch.dict(pri, {key: "Current"}):
+                    notes = []
+                    self.pair["verify"](self.designs[self.tw], self.tw, notes.append)
+                    self.assertFalse(any(n.startswith("CHECK") for n in notes))
+                    for invalid in ("Voltage", "External"):
+                        pri[key] = invalid
+                        with self.assertRaisesRegex(ValueError, invalid):
+                            self.pair["verify"](self.designs[self.tw], self.tw, notes.append)
 
     def test_bad_displacement_and_wrong_solver(self):
         tw, ap = self.run_build()

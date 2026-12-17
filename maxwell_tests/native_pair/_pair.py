@@ -205,6 +205,37 @@ def choice(d, name, prop, allowed, log):
         raise ValueError("Unexpected %s %s on %s: %s" % (name, prop, d.GetName(), value))
 
 
+def verify_winding_drive(d, name, log):
+    # AssignWindingGroup takes Type:=Current, but the tree's Type can be
+    # the object category. GetExcitations already checks that separately.
+    try:
+        node = d.GetChildObject("Excitations").GetChildObject(name)
+        keys = list(node.GetPropNames() or [])
+    except Exception:
+        keys = []
+    confirmed = False
+    for key in keys:
+        if simple(key) not in ("windingtype", "excitationtype", "type"):
+            continue
+        try:
+            value = node.GetPropValue(key)
+        except Exception:
+            continue
+        if value is None or not str(value).strip():
+            continue
+        log("%s %s %s = %s" % (d.GetName(), name, key, value))
+        mode = simple(value)
+        if mode in ("windinggroup", "winding"):
+            continue
+        if mode not in ("current", "0"):
+            raise ValueError("Unexpected %s %s on %s: %s. Expected Current." %
+                             (name, key, d.GetName(), value))
+        confirmed = True
+    if not confirmed:
+        log("CHECK Verify %s winding drive is Current under Excitations in %s. "
+            "No drive mode readback. Properties %s" % (name, d.GetName(), keys))
+
+
 def state(b, method, body):
     try:
         value = str(getattr(b, method)(body)).lower().strip()
@@ -248,7 +279,7 @@ def verify(d, label, log):
         else:
             if "winding" not in simple(kinds[name]):
                 raise ValueError("Expected a T-Omega winding on "+body)
-            choice(d, name, "Type", ("current", "0"), log)
+            verify_winding_drive(d, name, log)
             choice(d, name, "Is Solid", ("true", "1"), log)
             for pin in (signal, ret):
                 tag = name+pin[2:]
