@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Optional native AEDT IronPython field export for the original solved foil kit.
-Read PROBE.md first. This clears the transient Fields Calculator stack.
-For offline reprocessing only: python 03_probe_foil_J.py --reduce <export folder>
+"""Optional native AEDT IronPython field export for the solved PM_FWX_01 S1 kit.
+Place beside the matching reader 02 CSV. Activate the saved Maxwell 3D design
+in Global coordinates and mm. Tools > Run Script clears the calculator stack.
+The script samples LastAdaptive into a new folder without solving or saving.
+Offline reprocessing of valid SI field files only
+    python 03_probe_foil_J.py --reduce <export folder>
 """
 from __future__ import division
 import io
@@ -27,6 +30,7 @@ REF = 'foil_measurements.csv'
 HEADER = 'case_id,frequency_hz,layer,real_A_peak,imag_A_peak,loss_mW,solid_loss_mW'
 AXES = (('x', [1., 0., 0.]), ('y', [0., 1., 0.]), ('z', [0., 0., 1.]))
 PARTS = ('Real', 'Imag')
+XYZ_TOL_M = 2.e-8
 join = os.path.join
 
 
@@ -90,30 +94,47 @@ def directions():
         yield j, math.cos(angle), math.sin(angle)
 
 
+def grid_points(n):
+    angles = list(directions())
+    for r, z, area in cells(n):
+        for j, c, s in angles:
+            yield r*c, r*s, z
+
+
+def write_points(pts, points_m):
+    # In this mm model, Maxwell evaluated the original Unit=m input as mm.
+    # Supply the numeric coordinates in the model's own units. All geometry,
+    # field checks, area/volume weights and reported profiles remain SI.
+    with io.open(pts, 'w', encoding='ascii') as f:
+        f.write(u'Unit=mm\n')
+        for x, y, z in points_m:
+            f.write(u'%.15g %.15g %.15g\n' % (1000.*x, 1000.*y, 1000.*z))
+
+
+def export_component(fields, pts, path, vector, part, log):
+    log('Export ' + os.path.basename(path))
+    fields.CalcStack('clear')
+    try:
+        fields.EnterQty('J')
+        fields.EnterVector(vector)
+        fields.CalcOp('Dot')
+        fields.CalcOp(part)
+        fields.ExportToFile(path, pts, SOLUTION, ['Freq:=', '500000Hz', 'Phase:=', '0deg'],
+            ['NAME:ExportOption', 'IncludePtInOutput:=', True,
+             'RefCSName:=', 'Global', 'PtInSI:=', True, 'FieldInRefCS:=', False])
+        check(os.path.isfile(path) and os.path.getsize(path), 'Missing export ' + path)
+    finally:
+        fields.CalcStack('clear')
+
+
 def export_layer(fields, root, n, log):
     stem = join(root, 'L%02d' % n)
     pts = stem + '.pts'
-    with io.open(pts, 'w', encoding='ascii') as f:
-        f.write(u'Unit=m\n')
-        for r, z, area in cells(n):
-            for j, c, s in directions():
-                f.write(u'%.15g %.15g %.15g\n' % (r*c, r*s, z))
+    write_points(pts, grid_points(n))
     for axis, vector in AXES:
         for part in PARTS:
             path = stem + '_J' + axis + '_' + part + '.fld'
-            log('Export ' + os.path.basename(path))
-            fields.CalcStack('clear')
-            try:
-                fields.EnterQty('J')
-                fields.EnterVector(vector)
-                fields.CalcOp('Dot')
-                fields.CalcOp(part)
-                fields.ExportToFile(path, pts, SOLUTION, ['Freq:=', '500000Hz', 'Phase:=', '0deg'],
-                    ['NAME:ExportOption', 'IncludePtInOutput:=', True,
-                     'RefCSName:=', 'Global', 'PtInSI:=', True, 'FieldInRefCS:=', False])
-                check(os.path.isfile(path) and os.path.getsize(path), 'Missing export ' + path)
-            finally:
-                fields.CalcStack('clear')
+            export_component(fields, pts, path, vector, part, log)
 
 
 def samples(path):
@@ -135,6 +156,59 @@ def samples(path):
             started = True
             check(len(words) == 4, 'Need XYZ and one scalar in %s:%d' % (path, line_no))
             yield tuple(number(w) for w in words)
+
+
+def matched_values(path, points):
+    """Require a bijection in SI. Never repair bad field samples by scaling XYZ."""
+    values = [None] * len(points)
+    lookup = None
+    name = os.path.basename(path)
+    def key(xyz):
+        # This grid's nearest points are over 10 um apart. A 1 um rounded
+        # index only locates candidates. The original 20 nm check still applies.
+        return tuple(int(round(v*1.e6)) for v in xyz)
+    def error(a, b):
+        return max(abs(a[0]-b[0]), abs(a[1]-b[1]), abs(a[2]-b[2]))
+    count = 0
+    for i, row in enumerate(samples(path)):
+        if i >= len(points):
+            raise ValueError('Extra sample in ' + name)
+        xyz = row[:3]
+        k = i
+        if error(xyz, points[i]) > XYZ_TOL_M:
+            if lookup is None:
+                lookup = dict((key(pt), j) for j, pt in enumerate(points))
+                check(len(lookup) == len(points), 'Ambiguous point grid')
+            k = lookup.get(key(xyz))
+            if k is None or error(xyz, points[k]) > XYZ_TOL_M:
+                raise ValueError('%s row %d has XYZ %s m. Expected %s m at this row. '
+                                 'Check the mm point file and SI export. Resample the saved solution.'
+                                 % (name, i+1, xyz, points[i]))
+        if values[k] is not None:
+            raise ValueError('Duplicate XYZ in %s at row %d' % (name, i+1))
+        values[k] = row[3]
+        count += 1
+    check(count == len(points), '%s has %d samples, expected %d' % (name, count, len(points)))
+    return values
+
+
+def check_export(fields, root, log):
+    # Test in the interior of the driven L01 foil, far from faceted rims.
+    # Jx has a substantial real component across the +Y section for this case.
+    pilot = join(root, 'check')
+    os.mkdir(pilot)
+    pts = join(pilot, 'L01.pts')
+    path = join(pilot, 'L01_Jx_Real.fld')
+    points = [(r*math.cos(a), r*math.sin(a), 10*.000197 + h*THICK)
+              for r in (.005, .007, .009) for h in (.25, .75)
+              for a in (.4*math.pi, .6*math.pi)]
+    write_points(pts, points)
+    log('L01 check. Input mm, expected first XYZ in m = %s' % (points[0],))
+    export_component(fields, pts, path, AXES[0][1], 'Real', log)
+    values = matched_values(path, points)
+    peak = max(abs(v) for v in values)
+    log('L01 XYZ verified at %d points. Max abs(real Jx) = %.12g A/m^2' % (len(values), peak))
+    check(peak > 1., 'Negligible L01 real Jx at all test points. Check copper and saved S1 fields.')
 
 
 def references(root):
@@ -192,7 +266,8 @@ def add_orders(orders, name, values, weight, basis):
 
 def reduce_layer(root, n, out):
     paths = [join(root, 'L%02d_J%s_%s.fld' % (n, axis, part)) for axis, _ in AXES for part in PARTS]
-    streams = [samples(path) for path in paths]
+    points = list(grid_points(n))
+    components = [matched_values(path, points) for path in paths]
     angles = list(directions())
     basis = angular_basis(angles)
     orders = dict((key, dict(azimuthal=0., radial=0., axial=0.))
@@ -207,13 +282,8 @@ def reduce_layer(root, n, out):
         w = 500. * TAU * r * area / (NA * SIGMA)
         az, jr, jz = [], [], []
         for j, c, s in angles:
+            values = [component[count] for component in components]
             count += 1
-            values = []
-            for path, stream in zip(paths, streams):
-                row = next(stream, None)
-                if row is None or max(abs(row[0]-r*c), abs(row[1]-r*s), abs(row[2]-z)) > 2e-8:
-                    raise ValueError('Missing, reordered or wrong SI coordinates at point %d in %s' % (count, path))
-                values.append(row[3])
             x, y, ax = [complex(values[k], values[k+1]) for k in (0, 2, 4)]
             phi, radial = y*c - x*s, x*c + y*s
             if x == y == ax == 0j:
@@ -232,8 +302,7 @@ def reduce_layer(root, n, out):
         mean_heat += w * NA * abs(mean)**2
         var_heat += w * NA * variance
         csv_row(out, [n, r, z, area, mean.real, mean.imag, variance])
-    for stream in streams:
-        check(next(stream, None) is None, 'Surplus sample rows')
+    check(count == len(points), 'Incomplete layer reduction')
     total = sum(heat)
     check(total > 0 and abs(total - (mean_heat + var_heat + jr_heat + jz_heat)) < 1e-8 * total,
           'Invalid power decomposition')
@@ -294,6 +363,8 @@ def run(desktop, folder):
         log('Active design ' + DESIGN + ', ' + SOLUTION + ', 500000 Hz')
         if os.path.isfile(join(folder, REF)):
             shutil.copyfile(join(folder, REF), join(root, REF))
+            references(root)
+        check_export(fields, root, log)
         for n in LAYERS:
             export_layer(fields, root, n, log)
         log('All raw exports complete. Starting reduction.')
