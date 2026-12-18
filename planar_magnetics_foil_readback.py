@@ -174,25 +174,50 @@ def verify(desktop, root, log, warn):
     return design, check_cores(boundary, editor, root, log, warn)
 
 
-def sample(report, kind, context, expr):
+class MissingSample(ValueError):
+    """An empty report can be retried. Contradictory data must stop the export."""
+
+
+def report_values(method, *args):
+    """Some AEDT interfaces raise a COM error instead of returning an empty array."""
+    try:
+        values = method(*args)
+    except Exception as exc:
+        raise MissingSample("Report data unavailable: %s" % exc)
+    return list(values) if values is not None else []
+
+
+def sample(report, kind, context, expr, fixed_hz=None):
     """Exactly one real SI sample at the requested frequency and nominal variation."""
-    families = ["Freq:=", ["All"]]
+    families = ["Freq:=", [fixed_hz or "All"]]
     if kind == "Fields":
         families += ["Phase:=", ["0deg"]]
-    rows = list(report.GetSolutionDataPerVariation(kind, SOLUTION, context, families, [expr]) or [])
+    rows = report_values(report.GetSolutionDataPerVariation, kind, SOLUTION, context, families, [expr])
     try:
+        if not rows:
+            raise MissingSample("No saved variation for " + expr)
         if len(rows) != 1:
             raise ValueError("Expected one saved variation for " + expr)
         row = rows[0]
-        freq = [float(x) for x in row.GetSweepValues("Freq", True)]
+        freq = [float(x) for x in report_values(row.GetSweepValues, "Freq", True)]
         target = CASE["frequency_hz"]
-        if len(freq) != 1 or not abs(freq[0] - target) <= max(1.e-6, 1.e-8 * target):
+        # A fixed Fields request can omit the axis. Only field_value() makes
+        # that request, after SolidLoss verified the one LastAdaptive frequency.
+        if not freq and not (kind == "Fields" and fixed_hz):
+            raise MissingSample("Missing Freq for " + expr)
+        if freq and (len(freq) != 1 or not abs(freq[0] - target) <= max(1.e-6, 1.e-8 * target)):
             raise ValueError("Expected a single %.12g Hz sample for %s, got %s" % (target, expr, freq))
-        real = [float(x) for x in row.GetRealDataValues(expr, True)]
+        real = [float(x) for x in report_values(row.GetRealDataValues, expr, True)]
+        if not real:
+            raise MissingSample("Missing data for " + expr)
         if len(real) != 1 or math.isnan(real[0]) or math.isinf(real[0]):
-            raise ValueError("Missing or non-finite field result for " + expr)
-        if row.IsDataComplex(expr) and [float(x) for x in row.GetImagDataValues(expr, True)] != [0.]:
-            raise ValueError("Expected a real result for " + expr)
+            raise ValueError("Ambiguous or non-finite field result for " + expr)
+        if row.IsDataComplex(expr):
+            imag = [float(x) for x in report_values(row.GetImagDataValues, expr, True)]
+            if not imag:
+                raise MissingSample("Missing imaginary data for " + expr)
+            if imag != [0.]:
+                raise ValueError("Expected a real result for " + expr)
         return real[0]
     finally:
         for row in rows:
@@ -216,13 +241,13 @@ def log_history(report, kind, context, expr, last_w, log):
         if len(rows) != 1:
             raise ValueError("Expected one pass history")
         row = rows[0]
-        passes = [float(v) for v in row.GetSweepValues("Pass", True)]
-        losses = [float(v) for v in row.GetRealDataValues(expr, True)]
+        passes = [float(v) for v in (row.GetSweepValues("Pass", True) or [])]
+        losses = [float(v) for v in (row.GetRealDataValues(expr, True) or [])]
         if (not passes or len(passes) != len(losses) or len(set(passes)) != len(passes)
                 or any(p < 1 or p != int(p) for p in passes)
                 or any(not v > 0. or math.isinf(v) for v in losses)
                 or (row.IsDataComplex(expr) and
-                    [float(v) for v in row.GetImagDataValues(expr, True)] != [0.]*len(passes))):
+                    [float(v) for v in (row.GetImagDataValues(expr, True) or [])] != [0.]*len(passes))):
             raise ValueError("Invalid pass history")
         history = dict(zip(passes, losses))
         for p in sorted(history):
@@ -295,7 +320,43 @@ def solid_mw(report, legacy, log, warn):
     raise ValueError("Missing solved SolidLoss. " + " | ".join(reasons))
 
 
-def integral(fields, report, label, component):
+def calculator_value(fields, expr, frequency, unit):
+    """Evaluate the same real integral directly when the report has no data."""
+    values = ["Freq:=", frequency, "Phase:=", "0deg"]
+    fields.CalcStack("clear")
+    fields.CopyNamedExprToStack(expr)
+    fields.ClcEval(SOLUTION, values)
+    result = list(fields.GetTopEntryValue(SOLUTION, values) or [])
+    if len(result) != 1:
+        raise ValueError("Expected one calculator value in %s, got %s" % (unit, result))
+    # The stack returns strings. Accept a bare SI scalar or a matching unit.
+    match = re.match(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(\S*)$",
+                     (u"%s" % result[0]).strip())
+    scales = {"": 1., unit: 1., "m"+unit: 1.e-3, "u"+unit: 1.e-6,
+              u"\u00b5"+unit: 1.e-6, u"\u03bc"+unit: 1.e-6, "n"+unit: 1.e-9}
+    if not match or match.group(2) not in scales:
+        raise ValueError("Invalid calculator value in %s: %s" % (unit, result))
+    number = float(match.group(1)) * scales[match.group(2)]
+    if math.isnan(number) or math.isinf(number):
+        raise ValueError("Non-finite calculator value in " + unit)
+    return number
+
+
+def field_value(fields, report, expr, label, component, log):
+    name = label + " " + (component or "OhmicLoss")
+    frequency = "%.16gHz" % CASE["frequency_hz"]
+    try:
+        return sample(report, "Fields", [], expr)
+    except MissingSample as exc:
+        log("%s: %s. Retrying at %s, 0deg." % (name, exc, frequency))
+    try:
+        return sample(report, "Fields", [], expr, frequency)
+    except MissingSample as exc:
+        log("%s: %s. Using Fields Calculator at %s, 0deg." % (name, exc, frequency))
+    return calculator_value(fields, expr, frequency, "A" if component else "W")
+
+
+def integral(fields, report, label, component, log):
     expr = "PM_foil_" + uuid.uuid4().hex[:12]
     fields.CalcStack("clear")
     try:
@@ -314,9 +375,12 @@ def integral(fields, report, label, component):
         fields.CalcOp("Integrate")
         fields.AddNamedExpression(expr, "Fields")
         try:
-            return sample(report, "Fields", [], expr)
+            return field_value(fields, report, expr, label, component, log)
         finally:
             fields.DeleteNamedExpr(expr)
+    except Exception as exc:
+        log("Failed at %s %s: %s" % (label, component or "OhmicLoss", exc))
+        raise
     finally:
         fields.CalcStack("clear")
 
@@ -329,10 +393,15 @@ def measure(design, legacy, log, warn):
     for layer, port in CASE["foils"]:
         label = "L%02d" % layer
         log("Reading %s, %s" % (label, port))
-        real, imag, watts = [integral(fields, report, label, part) for part in ("Real", "Imag", None)]
+        real, imag, watts = [integral(fields, report, label, part, log) for part in ("Real", "Imag", None)]
         if watts < 0.:
             raise ValueError("Negative copper loss on " + label)
+        log("%s Real=%.12g A, Imag=%.12g A, OhmicLoss=%.12g mW" %
+            (label, real, imag, watts * 1000.))
         rows.append((CASE["case_id"], CASE["frequency_hz"], layer, real, imag, watts * 1000., total))
+    heat = sum(row[5] for row in rows)
+    log("Foil sum = %.12g mW, difference from SolidLoss = %+.6g%%" %
+        (heat, 100.*(heat/total - 1.)))
     return rows
 
 
