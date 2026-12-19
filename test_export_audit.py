@@ -34,6 +34,18 @@ class ExportAuditTests(unittest.TestCase):
         windings = [tk.Winding("P1", "primary", primary), tk.Winding("S1", "secondary", secondary)]
         return tk.WindingPlan("transformer", windings), tk.Stackup(["P1"] * primary + ["S1"] * secondary)
 
+    def test_stack_thickness_matches_half_ounce_copper_and_fractional_dielectric(self):
+        plan, _ = self.transformer(4, 2)
+        stack = tk.Stackup(["P1"] * 4 + ["S1"] * 2, "0.5 oz", 0.1275)
+        path = self.base / "half_ounce.kicad_pcb"
+        tk.export_kicad(path, self.d, plan, stack)
+        board = path.read_text(encoding="utf-8")
+        layers = re.findall(r'\(type "(?:core|copper)"\) \(thickness ([0-9.]+)\)', board)
+        thickness = float(re.search(r'\(general \(thickness ([0-9.]+)\)', board)[1])
+        self.assertEqual(len(layers), 11)
+        self.assertAlmostEqual(sum(map(float, layers)), thickness)
+        self.assertAlmostEqual(thickness, stack.total_thickness_mm())
+
     def test_standard_kicad_board_has_terminal_pins_and_turn_link_vias(self):
         plan, stack = self.transformer(2, 1)
         path = self.base / "standard.kicad_pcb"
@@ -190,6 +202,17 @@ class ExportAuditTests(unittest.TestCase):
         self.assertEqual(script.count("oModule.AssignSink("), 1)
         self.assertIn('"Selections:=", "CORE_TOP,CORE_BOT"', script)
         self.assertEqual(sidecar.read_bytes(), old_reference)
+
+    def test_eddy_without_loss_model_selects_no_core_bodies(self):
+        plan, stack = self.transformer(2, 1)
+        files = tk.export_maxwell_eddy_comparison(self.base, self.d, plan, stack, core=self.core)
+        for mode, path in files.items():
+            with self.subTest(mode=mode):
+                source = Path(path).read_text(encoding="utf-8")
+                calls = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call)
+                         and isinstance(n.func, ast.Attribute) and n.func.attr == "SetCoreLoss"]
+                self.assertEqual([[ast.literal_eval(arg) for arg in n.args] for n in calls],
+                                 [[[], False]])
 
     def test_inductor_eddy_drive_has_a_single_group(self):
         plan = tk.WindingPlan("inductor", [tk.Winding("P1", "primary", 3, 2)])

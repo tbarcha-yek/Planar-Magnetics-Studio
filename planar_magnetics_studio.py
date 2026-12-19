@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.29.0 Refine the magnetic return model and quadrature loss reporting.
   v7.28.1 View editable Maxwell Circuit schematics and an offline preview.
   v7.28.0 Export a Maxwell foil circuit and compare individual currents and heat.
   v7.27.0 Winding analysis with transverse copper currents and foil-edge effects.
@@ -3006,14 +3007,14 @@ class CoilApp(tk.Tk):
         # the floating core are part of the estimate; the plates alone remain
         # available for comparison with earlier versions.
         models = ("plates, far layers and core", "adjacent plates only")
-        bottom = self.pcb_c_bot_mm
+        bottom, bond = self.pcb_c_bot_mm, self.t_adh_um
 
         def render(fig, p):
             if p["f"] <= 0:
                 raise ValueError("Frequency must be positive.")
             result = render_cap_fig(fig, d, plan, stack, f_hz=p["f"] * 1e3,
                                     core=core if p["model"] == models[0] else None,
-                                    pcb_bottom_clearance_mm=bottom)
+                                    pcb_bottom_clearance_mm=bottom, t_adh_um=bond)
             result["has_barrier"] = bool(plan.of_role("secondary"))
             return result
 
@@ -3162,7 +3163,8 @@ class CoilApp(tk.Tk):
                 path, d, plan, stack, core=cores[prm["core"]],
                 unit=None if prm["unit"] == units[0] else prm["unit"],
                 core_dims=core_dims, pcb_bottom_clearance_mm=self.pcb_c_bot_mm,
-                reference=references[prm["reference"]], unit_required=True)
+                reference=references[prm["reference"]], unit_required=True,
+                t_adh_um=self.t_adh_um)
         except (ValueError, OSError) as exc:
             messagebox.showerror("Q3D layer matrix", str(exc), parent=self); return
         return self._analysis_window(

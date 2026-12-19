@@ -137,6 +137,35 @@ class NarrowPulseTests(_Bench):
             self.assertAlmostEqual(got["ac_resolved"], min(w["ac_resolved"] for w in got["windings"].values()),
                                    places=15)
 
+    def test_unequal_edges_and_a_near_null_harmonic(self):
+        plan, stack, _gap = self.forward
+        r_turn = pm.turn_dcr_fdm(self.wide, "2 oz", 100.)
+
+        def pulse(amp, edge):
+            return [(0., edge, 0., amp), (edge, .5, amp, amp), (.5, .5+edge, amp, 0.)]
+
+        def loss(segments, count):
+            return pm.copper_loss_waveforms(self.wide, plan, stack, 500e3, segments, 100.,
+                                             core=self.core, harmonics=count, R_turn_dc=r_turn)
+
+        for edge in (.025, .026, .027):
+            waves = {"P1": pulse(1., .005), "S1": pulse(-2.5, edge)}
+            short = loss(waves, 40)
+            long = loss(waves, 2000)
+            for name in waves:
+                estimated = short["windings"][name]["P_W"]
+                resolved = long["windings"][name]["P_W"] - long["windings"][name]["P_ac_rest_W"]
+                self.assertLessEqual(estimated, resolved)
+                self.assertAlmostEqual(estimated / resolved, 1., delta=.02)
+
+        # An open winding has no transport current even when the other
+        # winding's high-frequency field heats it.
+        waves = {"P1": iter(pulse(1., .005))}
+        open_port = loss(waves, 40)["windings"]["S1"]
+        self.assertEqual(open_port["I_rms"], 0.)
+        self.assertGreater(open_port["P_ac_rest_W"], 0.)
+        self.assertTrue(math.isfinite(open_port["R_top_ohm"]))
+
     def test_more_harmonics_never_lower_the_total(self):
         plan, stack, _gap = self.forward
         r_turn = pm.turn_dcr_fdm(self.wide, "2 oz", 25.0)

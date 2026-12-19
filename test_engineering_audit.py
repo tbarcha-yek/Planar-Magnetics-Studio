@@ -34,6 +34,16 @@ class EngineeringAuditTests(unittest.TestCase):
         inputs.update(kwargs)
         return pm.operating_point(**inputs)
 
+    def test_numpy_currents_cannot_mask_a_failed_operating_point(self):
+        import planar_magnetics_visuals as visuals
+        result = self.op(V_on=np.float64(24.), waveform="sine",
+                         I_rms={"P": np.float64(0.), "S": np.float64(12.)})
+        self.assertIs(result["windings"]["S"]["J_ok"], False)
+        self.assertTrue(all(value is None or type(value) is bool for _, value in result["checks"]))
+        summary = visuals.summarize_op(result, self.plan, pm.winding_colors(self.plan))
+        self.assertIn("S foil current density", summary["over"])
+        self.assertEqual(summary["badge"][1], "bad")
+
     def test_ungapped_forward_zero_start_is_explicitly_conditional(self):
         result = self.op(t_adh_um=5)
         self.assertEqual(result['flux_basis'], 'assumed_zero')

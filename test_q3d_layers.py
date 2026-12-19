@@ -368,6 +368,20 @@ class MatrixReaderTests(unittest.TestCase):
             fh.write(newline.join(lines).encode(encoding))
         return path
 
+    def test_indefinite_block_rejected_even_beside_large_unrelated_net(self):
+        names = ["P1_t1_L01", "P1_t1_L02", "GND"]
+        for own in (99., 99.99):
+            c = np.array([[own, -100., 0.], [-100., own, 0.], [0., 0., 1.e10]])
+            for scale in (1., 1e-6):
+                with self.assertRaisesRegex(ValueError, "negative energy"):
+                    tk.read_capacitance_matrix(self.write(["C Units:pF"] + table(names, c * scale)))
+
+    def test_floating_network_shunt_roundoff_is_removed(self):
+        names = ["P1_t1_L01", "P1_t1_L02"]
+        c = np.array([[99.99999, -100.], [-100., 99.99999]])
+        got = tk.read_capacitance_matrix(self.write(table(names, c)))["C_pF"]
+        np.testing.assert_allclose(got.sum(axis=1), 0., atol=1e-12)
+
     def test_full_export_with_units_and_a_conductance_section(self):
         lines = ["DesignVariation:", "Setup1:LastAdaptive", "Problem Type:C",
                  "C Units:fF, G Units:mSie", "Reduce Matrix:Original", "Frequency: 350000 Hz", "",
@@ -454,6 +468,16 @@ class MatrixReaderTests(unittest.TestCase):
 # ------------------------------------------------------------------------------
 class ReductionTests(_Design):
     SAMPLES = 72000
+
+    def test_invalid_parallel_layer_energy_cannot_appear_as_positive_self_capacitance(self):
+        plan = tk.WindingPlan("inductor", [tk.Winding("P1", "primary", 1, 2)])
+        stack = tk.Stackup(["P1", "P1"], layer_turns=[1, 1])
+        names = ["P1_t1_L01", "P1_t1_L02"]
+        c = np.array([[99., -100.], [-100., 99.]])
+        with self.assertRaisesRegex(ValueError, "negative energy"):
+            tk.reduce_layer_capacitance(names, c, self.d, plan, stack)
+        c += np.eye(2)
+        self.assertAlmostEqual(tk.reduce_layer_capacitance(names, c, self.d, plan, stack)["seen"]["P1"], 0.)
 
     def physical(self, order, cores=2, seed=3, reference=True):
         """A full net matrix with every coupling present: neighbours strongly,

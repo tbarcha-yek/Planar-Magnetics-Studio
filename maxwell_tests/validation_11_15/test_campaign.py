@@ -100,7 +100,8 @@ class Launcher(unittest.TestCase):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         self.root = Path(td.name)
-        for f in ("settings.json","reference.json","studio.json","evaluate.py","campaign_driver.py"):
+        for f in ("settings.json","reference.json","studio.json","studio_7_28_1.json",
+                  "evaluate.py","campaign_driver.py"):
             shutil.copy(HERE/f,self.root/f)
         script = str(self.root/"campaign_driver.py")
         self.run_case = runpy.run_path(script)["run"]
@@ -187,6 +188,46 @@ class Launcher(unittest.TestCase):
         for change in (dict(mesh="fine"),dict(rz_split="free"),dict(series="B")):
             self.build(11,drive="OPP",**change)
             self.assertFalse((self.read().parent/"matrix.json").exists())
+
+    def test_old_cases_remain_verifiable_and_use_one_prediction_table(self):
+        # Deliberately distinguish new board targets from the archived ones.
+        table = self.root/"studio.json"
+        rows = json.loads(table.read_text())
+        for row in rows["board"].values():
+            for key in row:
+                if key.endswith("_mW"):
+                    row[key] *= 1.02
+        table.write_text(json.dumps(rows))
+        for drive in ("S","P","OPP","Q"):
+            path = self.build(15,drive=drive).parent/"case.json"
+            if drive in ("S","Q"):
+                old = driver["config"](15,dict(settings,drive=drive),driver["LEGACY_REVISION"])
+                path.write_text(json.dumps(old))
+            original = path.read_bytes()
+            out = self.read()
+            self.assertEqual(path.read_bytes(),original)
+            record = json.loads((out.parent/"result.json").read_text())
+            self.assertEqual(record["case"],json.loads(original))
+            self.assertEqual(record["studio"],rows["board"][drive])
+            self.assertIn(record["studio_version"],out.read_text())
+        self.assertIn("7.28.1",out.read_text())
+        self.assertIn("%.7f" % rows["board"]["Q"]["pcb_mW"], out.read_text())
+        matrix = json.loads((out.parent/"matrix.json").read_text())
+        self.assertEqual(matrix["studio_version"],record["studio_version"])
+        self.assertEqual(matrix["studio_R_mohm"],
+                         e["matrix"]({k:v["total_mW"] for k,v in rows["board"].items()})["R_mohm"])
+        old["studio"]["total_mW"] += .01
+        path.write_text(json.dumps(old))
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            self.read()
+
+    def test_reject_unversioned_table_and_unknown_case_revision(self):
+        spec = driver["config"](15,settings)
+        with self.assertRaisesRegex(ValueError, "revision"):
+            driver["verify"](dict(spec,revision="unknown"))
+        shutil.copy(self.root/"studio_7_28_1.json",self.root/"studio.json")
+        with self.assertRaisesRegex(ValueError, "studio.json"):
+            self.build(15)
 
     def test_unrelated_or_invalid_project(self):
         path = self.build(11)

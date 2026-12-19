@@ -42,7 +42,7 @@ def _currents(values):
 
 
 def matching_heat(reference, currents):
-    """Only compare measured region losses at the same signed RMS drive.
+    """Match RMS drives up to a simultaneous reversal of all currents.
 
     Allow the six-decimal inputs shown in Studio. A different current ratio
     can move heat between windings, including into an open winding.
@@ -52,11 +52,38 @@ def matching_heat(reference, currents):
         measured = _currents(measured)
         if len(measured) != len(amps) or len(heat) != len(amps):
             raise ValueError("Each Maxwell drive needs one current and loss per winding.")
-        if all(abs(i - j) <= 5.1e-7 for i, j in zip(amps, measured)):
+        # A common 180-degree shift preserves every Joule integral.
+        # The sign must be common to all ports to preserve mutual terms.
+        if any(all(abs(i - sign*j) <= 5.1e-7 for i, j in zip(amps, measured))
+               for sign in (1., -1.)):
             if any(p is not None and (not math.isfinite(p) or p < 0) for p in heat):
                 raise ValueError("Winding losses must be nonnegative and finite.")
             return tuple(heat)
     return None
+
+
+def validate_reference(reference, n):
+    """Require complete real R and L tables to be reciprocal and passive.
+
+    Blank entries are unknown, so a partial table cannot be tested as a
+    full matrix. A zero eigenvalue is valid for ideal coupling.
+    """
+    for key, label in (("R_mohm", "Resistance"), ("L_uH", "Inductance")):
+        table = reference.get(key)
+        if table is None:
+            continue
+        if np.shape(table) != (n, n):
+            raise ValueError(f"Expected a {n} by {n} winding matrix.")
+        if any(v is None for row in table for v in row):
+            continue
+        matrix = np.asarray(table, dtype=float)
+        if not np.isfinite(matrix).all() or not np.allclose(matrix, matrix.T, atol=0., rtol=1e-10):
+            raise ValueError(f"{label} must be finite and symmetric.")
+        # Scale before factoring to retain the same test in any units.
+        scale = np.max(np.abs(matrix))
+        if scale and np.linalg.eigvalsh(matrix / scale)[0] < -1e-10:
+            raise ValueError(f"{label} matrix has a negative eigenvalue. "
+                             "Check units, polarity and rounding. Use more digits.")
 
 
 def _matrix(n, studio, maxwell, scale, comparable=True):
@@ -98,6 +125,7 @@ def compare(report, mode, currents, reference=None):
     if len(amps) != n:
         raise ValueError("Enter one RMS current per winding.")
     reference = reference or {}
+    validate_reference(reference, n)
     resistance = _matrix(n, report["R_ohm"], reference.get("R_mohm"), 1e3)
     # Jumper L uses PCB flux alone. A Maxwell closure includes its own field.
     inductance = _matrix(n, report.get("L_field_H"), reference.get("L_uH"), 1e6,

@@ -55,6 +55,18 @@ class ReferenceEntryTests(unittest.TestCase):
         self.assertEqual(ref["L_uH"], [[None, -.064], [-.064, None]])
         self.assertEqual(ref["drives"], [((1., -2.5), (None, 0.))])
 
+    def test_bad_matrix_stays_editable_and_cancel_discards_it(self):
+        def check(win, fields, apply):
+            for n, text in ((1, "194.5"), (3, "77.8"), (5, "31.1")):
+                fields[n].insert(0, text)
+            apply.invoke()
+            self.assertTrue(win.winfo_exists())
+            self.assertTrue(any("negative eigenvalue" in w.cget("text")
+                                for w in children(win) if isinstance(w, (tk.Label, ttk.Label))))
+            win.destroy()
+
+        self.assertIsNone(self.open_form(check))
+
     def test_invalid_inputs_can_be_corrected_in_place(self):
         def check(win, fields, apply):
             apply.invoke()

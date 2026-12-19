@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.28.1  (__version__ below)
+TOOLKIT VERSION v7.29.0  (__version__ below)
+  v7.29.0 Refine the angular magnetic return and preserve phase in the
+      PCB and lead loss split for quadrature excitation.
   v7.28.1 Draw a native Maxwell Circuit page per winding, verify its exported
       netlist before attachment and provide the same wiring as an SVG preview.
   v7.28.0 Maxwell external circuits and per-foil current and loss validation.
@@ -994,7 +996,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.28.1"
+__version__ = "7.29.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -1725,7 +1727,7 @@ def via_current_check(d, plan, stack, I_rms: dict,
         out["windings"][w.name] = {
             "I_per_barrel_A": Ib, "J_A_mm2": Ib / A_mm2,
             "margin": I_chart / Ib if Ib > 0 else float("inf"),
-            "ok": Ib <= I_chart}
+            "ok": bool(Ib <= I_chart)}
     return out
 
 
@@ -3756,7 +3758,7 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     a = L.append
     a('(kicad_pcb (version 20231014) (generator "pcbnew") '
       '(generator_version "8.0")')
-    a('  (general (thickness %.3f) (legacy_teardrops no))'
+    a('  (general (thickness %.6f) (legacy_teardrops no))'
       % stack_height_mm(nl, stack.cu_weight, stack.dielectric_mm))
     a('  (paper "A4")')
     a('  (title_block (comment 1 "planar_magnetics_toolkit v%s - '
@@ -3783,11 +3785,11 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     a('  (setup')
     a('    (stackup')
     for i in range(nl):
-        a('      (layer "%s" (type "copper") (thickness %.3f))'
+        a('      (layer "%s" (type "copper") (thickness %.6f))'
           % (names[i], zthick))
         if i < nl - 1:
             a('      (layer "dielectric %d" (type "core") '
-              '(thickness %.3f) (material "%s") (epsilon_r %.3f) '
+              '(thickness %.6f) (material "%s") (epsilon_r %.3f) '
               '(loss_tangent %.4f))'
               % (i + 1, stack.dielectric_mm, stack.diel_name or "dielectric",
                  stack.er, stack.tan_d))
@@ -5452,6 +5454,33 @@ def _harmonic_layer_loss(plan, stack, currents, above, R_turn_dc, skin, proximit
     return out
 
 
+def _waveform_tail_loss(plan, stack, segments, spectra, above, R_turn_dc, skin, proximity):
+    """Unresolved AC foil loss at fixed Dowell coefficients, excluding vias.
+
+    Each layer's current and field are linear in the simultaneous port
+    currents. Two-point Gauss integration over the joint breakpoints is
+    exact for their squares. Parseval then isolates the omitted harmonics,
+    including proximity heat in a winding that carries no terminal current.
+    """
+    edges = sorted({0., 1.} | {x for wave in segments.values() for a, b, _, _ in wave
+                              for x in (a, b)})
+    index = {x: k for k, x in enumerate(edges)}
+    dt = np.diff(edges)[:, None]
+    t = np.asarray(edges[:-1])[:, None] + dt * (.5 + np.array([-.5, .5]) / np.sqrt(3.))
+    time, resolved = {}, {}
+    for name, wave in segments.items():
+        y = np.zeros_like(t)
+        for a, b, lo, hi in wave:
+            if b > a:
+                span = slice(index[a], index[b])
+                y[span] = lo + (hi - lo) * ((t[span] - a) / (b - a))
+        time[name] = (y - spectra[name]["mean"]) * np.sqrt(dt / 2.)
+        resolved[name] = np.sqrt(2.) * spectra[name]["c"]
+    full = _harmonic_layer_loss(plan, stack, time, above, R_turn_dc, skin, proximity)
+    inside = _harmonic_layer_loss(plan, stack, resolved, above, R_turn_dc, skin, proximity)
+    return {n: max(0., float(np.sum(full[n]) - np.sum(inside[n]))) for n in spectra}
+
+
 def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
                           f0_hz: float, waveforms: dict, temp_C: float = 20.0,
                           core: CoreDims = None, harmonics: int = None,
@@ -5472,19 +5501,19 @@ def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
     edge keeps adding loss beyond any cut-off, more slowly each decade.
     Net ampere-turns return through the core as in ac_resistance().
 
-    v7.10.1: the AC current that lies above the sum is no longer left out.
-    Its square (the AC current squared less what the harmonics carry) is
-    billed in each winding at the resistance that winding shows over the
-    top tenth of the sum, and never below the skin-effect resistance at
-    the top frequency. Resistance only rises above there, so the result is
-    a lower estimate, and the total can no longer fall below I_rms^2 x
-    R_dc (a pulse of 0.05 % duty at 1 kHz keeps a fifth of its AC current
-    inside 200 harmonics; up to v7.10.0 the other four fifths cost nothing).
+    Above the cutoff, estimate skin and proximity loss from the omitted
+    mean squares of the layer currents and fields. Use current-squared
+    weighted Dowell coefficients from the top tenth of the sum, with a
+    skin-only floor at the cutoff. This preserves the former weighting
+    for proportional pulses. For different pulse shapes it retains the
+    cross terms without dividing proximity loss by a near-null current.
+    This is a lower estimate within this 1D model.
 
     Returns per winding I_rms, I_dc, I_ac_rms, R_dc_ohm, P_dc_W, P_ac_W
     (1-D, no 3-D factor, the rest included), P_ac_rest_W (the part of it
-    billed for the current above the sum), R_top_ohm (the resistance that
-    part met), P_W, ac_resolved (the share of the AC current squared that
+    above the cutoff), R_top_ohm (effective tail loss per unresolved A²,
+    or the skin and via floor if there is no unresolved terminal current),
+    P_W, ac_resolved (the share of the AC current squared that
     the summed harmonics carry) and R_ac_eff_ohm = P_ac_W over the AC
     current squared; and for the set ac_resolved (the smallest share among
     the windings that carry AC), P_ac_rest_W, net_dc_At and net_ac_rms_At,
@@ -5506,8 +5535,8 @@ def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
     dc = winding_dcr(d, plan, stack, temp_C, grid_mm, R_turn=R_turn_dc)
     returned, above = _mmf_return_shares(mmf_return, stack, core, gap_mm, t_adh_um,
                                          mat, pcb_bottom_clearance_mm)
-    spectra = {w.name: waveform_spectrum(waveforms.get(w.name, ()), harmonics)
-               for w in plan.windings}
+    segments = {w.name: tuple(waveforms.get(w.name, ())) for w in plan.windings}
+    spectra = {name: waveform_spectrum(wave, harmonics) for name, wave in segments.items()}
     t = CU_WEIGHTS_UM[stack.cu_weight] / 1000.0
     eta = ((d.r_out_win - d.r_in_win)
            / ((core.dout_nom - core.din_nom) / 2)) if porosity else 1.0
@@ -5515,8 +5544,7 @@ def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
     by_harmonic = []
     net_ac_sq = 0.0
     top = max(3, harmonics // 10)              # the harmonics that stand for what lies above
-    top_loss = {w.name: 0.0 for w in plan.windings}
-    top_sq = {w.name: 0.0 for w in plan.windings}
+    top_sq = top_skin = top_proximity = 0.0
     for k in range(1, harmonics + 1):
         cur = {n: np.sqrt(2.0) * sp["c"][k - 1] for n, sp in spectra.items()}
         phi = (t / skin_depth_mm(k * f0_hz, temp_C)) * np.sqrt(eta)
@@ -5527,15 +5555,20 @@ def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
             part = loss[w.name] + abs(cur[w.name]) ** 2 * dc["windings"][w.name]["R_link_vias"]
             ac[w.name] += part
             total += part
-            if k > harmonics - top:
-                top_loss[w.name] += part
-                top_sq[w.name] += abs(cur[w.name]) ** 2
+        if k > harmonics - top:
+            weight = sum(abs(i)**2 for i in cur.values())
+            top_sq += weight
+            top_skin += weight * skin
+            top_proximity += weight * proximity
         by_harmonic.append(total)
         net_ac_sq += abs(sum(w.turns * cur[w.name] for w in plan.windings)) ** 2
     out = {"harmonics": int(harmonics), "f_top_hz": harmonics * f0_hz, "f0_hz": f0_hz,
            "windings": {}, "P_ac_by_harmonic_W": by_harmonic, "mmf_return": returned,
            "net_dc_At": float(sum(w.turns * spectra[w.name]["mean"] for w in plan.windings)),
            "net_ac_rms_At": float(np.sqrt(net_ac_sq))}
+    tail = _waveform_tail_loss(plan, stack, segments, spectra, above, R_turn_dc,
+                               top_skin / top_sq if top_sq else skin,
+                               top_proximity / top_sq if top_sq else proximity)
     shares, rest_total = [], 0.0
     for w in plan.windings:
         sp = spectra[w.name]
@@ -5547,9 +5580,9 @@ def copper_loss_waveforms(d: Derived, plan: WindingPlan, stack: Stackup,
         # the current above the sum: skin effect alone at the top frequency is the least it meets
         rest_sq = max(ac_sq - got, 0.0) if ac_sq > 1e-30 else 0.0
         R_top = (R_dc - row["R_link_vias"]) * skin + row["R_link_vias"]
-        if top_sq[w.name] > 1e-9 * ac_sq:
-            R_top = max(R_top, top_loss[w.name] / top_sq[w.name])
-        P_rest = rest_sq * R_top
+        P_rest = max(rest_sq * R_top, tail[w.name] + rest_sq * row["R_link_vias"])
+        if rest_sq > 0:
+            R_top = P_rest / rest_sq
         P_ac = ac[w.name] + P_rest
         rest_total += P_rest
         resolved = min(1.0, got / ac_sq) if ac_sq > 1e-30 else 1.0
@@ -6478,7 +6511,8 @@ SKIP_EDGE_FACTOR = 0.15    # around the edges of the sheet between: k * eps0 * e
 
 def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
                        core: CoreDims, pcb_bottom_clearance_mm: float = None,
-                       grid_mm: float = 0.05, fill_er: float = 1.0) -> dict:
+                       grid_mm: float = 0.05, fill_er: float = 1.0,
+                       t_adh_um: float = 0.0) -> dict:
     """Capacitances beside the adjacent plates (v7.9.1): every copper layer
     to the core, and copper layers that have one copper layer between them.
 
@@ -6506,8 +6540,9 @@ def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
     has none (its slit, mostly), and s their spacing.
     Sheets further apart are left out (0.05 to 0.2 pF in the same runs).
 
-    The board sits centered in the window unless pcb_bottom_clearance_mm
-    places it. The core is one conductor here; whether it floats or is
+    The board sits centered in the nominal window unless pcb_bottom_clearance_mm
+    places it. A bondline lifts only the upper plate by t_adh_um, as in the
+    3D geometry. The core is one conductor here; whether it floats or is
     tied down is decided where the matrix is reduced.
     Returns {"core_pF": {layer: pF}, "face_pF": {layer: pF}, "edge_pF",
     "skip": [{"layers": (a, b), "C_pF", "area_mm2", "s_mm"}], gaps, totals};
@@ -6517,6 +6552,8 @@ def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
     "buried_top_mm" / "buried_bottom_mm" the blank board over the outer
     copper on each side.
     """
+    if not np.isfinite(t_adh_um) or t_adh_um < 0:
+        raise ValueError("Adhesive thickness must be finite and nonnegative.")
     if not np.isfinite(fill_er) or fill_er < 1.0:
         raise ValueError("fill permittivity must be finite and at least 1")
     placements, _, _ = assemble_stack3d(d, plan, stack)
@@ -6540,6 +6577,7 @@ def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
     # overlaps the yoke. Check the entire laminate before adding cover layers.
     if min(bottom, top) < -1e-9:
         raise ValueError("PCB bottom clearance and board thickness must fit in the core window.")
+    top += t_adh_um * 1e-3
     w = d.r_out_win - d.r_in_win
     plate = _polygon_grid_mask(core_plate_outline_mmc(core, mmc=False), xs, xs)
 
@@ -6591,7 +6629,8 @@ def stray_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
 def winding_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
                          f_hz: float = None, grid_mm: float = 0.05,
                          palmer: bool = True, core: CoreDims = None,
-                         pcb_bottom_clearance_mm: float = None) -> dict:
+                         pcb_bottom_clearance_mm: float = None,
+                         t_adh_um: float = 0.0) -> dict:
     """Inter- and intra-winding capacitances from the interface caps.
 
     v7.9.1, core=CoreDims: the pair, barrier and self values include the
@@ -6720,7 +6759,8 @@ def winding_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
            "er": stack.er, "tan_d": stack.tan_d, "strays": None, "plates_only": None}
     if core is not None:
         whole = winding_capacitance_network(d, plan, stack, grid_mm, palmer, core=core,
-                                            pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+                                            pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
+                                            t_adh_um=t_adh_um)
         seen = whole["seen"]
         out["plates_only"] = {"C_iso_pF": C_iso, "C_pairs_pF": dict(C_pairs),
                               "self": {n: v["C_self_pF"] for n, v in self_C.items()}}
@@ -6745,7 +6785,7 @@ def winding_capacitances(d: Derived, plan: WindingPlan, stack: Stackup,
         h = 1e-3
         up, down = (winding_capacitance_network(d, plan, stack, grid_mm, palmer, core=core,
                                                 pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
-                                                air_scale=1.0 + step)["seen"] for step in (h, -h))
+                                                t_adh_um=t_adh_um, air_scale=1.0 + step)["seen"] for step in (h, -h))
         in_air = {key: (up[key] - down[key]) / (2.0 * h) for key in up}
         lossy_iso = max(C_iso - in_air.get("barrier", 0.0), 0.0) if C_iso > 0 else 0.0
         lossy_self = {name: max(r["C_self_pF"] - in_air[name], 0.0) for name, r in self_C.items()}
@@ -6767,7 +6807,8 @@ def winding_capacitance_network(d: Derived, plan: WindingPlan, stack: Stackup,
                                 grid_mm: float = 0.05, palmer: bool = True,
                                 core: CoreDims = None,
                                 pcb_bottom_clearance_mm: float = None,
-                                air_scale: float = 1.0) -> dict:
+                                air_scale: float = 1.0,
+                                t_adh_um: float = 0.0) -> dict:
     """Capacitances between the winding TERMINALS, from the field energy
     of the interfaces with every winding carrying its own voltage (v7.8).
 
@@ -6819,7 +6860,7 @@ def winding_capacitance_network(d: Derived, plan: WindingPlan, stack: Stackup,
     if core is not None:
         layers = layer_capacitance_matrix(d, plan, stack, grid_mm, palmer, core=core,
                                           pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
-                                          air_scale=air_scale)
+                                          t_adh_um=t_adh_um, air_scale=air_scale)
         held = reduce_layer_capacitance(layers["names"], layers["C_pF"], d, plan, stack,
                                         core="floating")
         names_t, matrix = held["terminals"], held["C_pF"]
@@ -6881,7 +6922,7 @@ _OTHER_UNITS = re.compile(r"\b([LRGZ])\s*Units?\s*:\s*([A-Za-zµ]+)", re.I)
 _OTHER_MATRIX_TITLE = re.compile(
     r"^(?:(?:AC|DC|DCPlus|DC\s*\+\s*AC)\s+)?(?:Inductance|Resistance|Conductance|Impedance|"
     r"Admittance|Reluctance)\s+Matrix\b[^\t,0-9]*$", re.I)
-CAP_MATRIX_SLACK = 0.02            # a row sum or an eigenvalue this far below zero is no solver noise
+CAP_MATRIX_SLACK = 0.02            # historical row-sum screen, independent of passivity
 EXPECTED_FILE_MARK = "ANALYTIC EXPECTATION"
 
 
@@ -6889,7 +6930,8 @@ def layer_capacitance_matrix(d: Derived, plan: WindingPlan, stack: Stackup,
                              grid_mm: float = 0.05, palmer: bool = True,
                              core: CoreDims = None,
                              pcb_bottom_clearance_mm: float = None,
-                             core_net: bool = True, air_scale: float = 1.0) -> dict:
+                             core_net: bool = True, air_scale: float = 1.0,
+                             t_adh_um: float = 0.0) -> dict:
     """The toolkit's own estimate as a layer-by-layer matrix: one net per
     copper layer, named as the AEDT builds name them, in the Maxwell form
     (diagonal = sum of the couplings of that layer, off-diagonal = minus
@@ -6915,7 +6957,8 @@ def layer_capacitance_matrix(d: Derived, plan: WindingPlan, stack: Stackup,
     row = {pl.layer + 1: k for k, pl in enumerate(order)}
     extra = None
     if core is not None:
-        extra = stray_capacitances(d, plan, stack, core, pcb_bottom_clearance_mm, grid_mm)
+        extra = stray_capacitances(d, plan, stack, core, pcb_bottom_clearance_mm, grid_mm,
+                                    t_adh_um=t_adh_um)
     with_core = bool(extra) and core_net
     size = len(order) + (1 if with_core else 0)
     C = np.zeros((size, size))
@@ -6940,6 +6983,27 @@ def layer_capacitance_matrix(d: Derived, plan: WindingPlan, stack: Stackup,
             "core_net": with_core}
 
 
+def _passive_layer_capacitance(matrix):
+    """Avoid hiding an indefinite winding block behind a large unrelated net."""
+    if not np.isfinite(matrix).all() or not np.allclose(matrix, matrix.T, rtol=1e-10, atol=0.):
+        raise ValueError("The layer capacitance matrix must be finite and symmetric.")
+    diagonal = np.diag(matrix)
+    if (diagonal < 0).any() or np.any(matrix[diagonal == 0] != 0):
+        raise ValueError("A coupled net needs a positive diagonal capacitance.")
+    # Text rounding can leave tiny negative shunts on a floating network.
+    # Repair only those shunts and never mutate an imported caller array.
+    deficit = -matrix.sum(axis=1)
+    adjust = (deficit > 0) & (deficit <= 1e-6 * diagonal)
+    if adjust.any():
+        matrix = matrix + np.diag(np.where(adjust, deficit, 0.))
+    scale = np.sqrt(np.where(diagonal > 0, diagonal, 1.))
+    normalized = matrix / scale[:, None] / scale[None, :]
+    if matrix.size and np.linalg.eigvalsh(normalized)[0] < -1e-10:
+        raise ValueError("The capacitance matrix would store negative energy. "
+                         "Check the exported units, signs and numeric precision.")
+    return matrix
+
+
 def read_capacitance_matrix(path: str, unit: str = None) -> dict:
     """Read a capacitance matrix written by Q3D (Results > Solution Data >
     Matrix > Export Matrix) or pasted from its matrix table.
@@ -6959,10 +7023,9 @@ def read_capacitance_matrix(path: str, unit: str = None) -> dict:
         G units and no C unit is refused, whatever its numbers look like;
       - the physics: in the Maxwell form every net's row sum is its
         capacitance to the reference and the matrix is the stored energy,
-        so a row sum below -CAP_MATRIX_SLACK of its diagonal or an
-        eigenvalue below -CAP_MATRIX_SLACK of the largest is refused
-        (a field solve misses zero by far less; [[1, -10], [-10, 1]] pF
-        does not);
+        so check the row sums and independently require nonnegative
+        energy. Sub-ppm shunt deficits from rounded text are treated
+        as zero, as in the distributed capacitance model.
       - the origin: "origin" is "expected" for a file this toolkit wrote
         itself (write_q3d_expected_layer_matrix() heads it ANALYTIC
         EXPECTATION), "solve" otherwise. Reading the toolkit's own file
@@ -7090,12 +7153,7 @@ def read_capacitance_matrix(path: str, unit: str = None) -> dict:
             "(its own coefficient is %.4g pF). Check that the table is the capacitance "
             "matrix of the solve, complete and in one form."
             % (names[worst], rows[worst], diagonal[worst]))
-    eigen = np.linalg.eigvalsh(M)
-    if eigen[0] < -CAP_MATRIX_SLACK * eigen[-1]:
-        raise ValueError(
-            "This is not the capacitance matrix of a set of conductors: some set of net "
-            "voltages would store negative energy (smallest eigenvalue %.4g pF against "
-            "%.4g pF for the largest)." % (eigen[0], eigen[-1]))
+    M = _passive_layer_capacitance(M)
     origin = "expected" if any(EXPECTED_FILE_MARK in ln for ln in lines[:12]) else "solve"
     return {"names": names, "C_pF": M, "unit": label, "unit_from": unit_from,
             "form": form, "origin": origin}
@@ -7222,6 +7280,7 @@ def reduce_layer_capacitance(names: list, C_pF, d: Derived, plan: WindingPlan,
     C_pF = np.asarray(C_pF, dtype=float)
     if C_pF.shape != (len(names), len(names)):
         raise ValueError("The matrix must be square, one row per net.")
+    C_pF = _passive_layer_capacitance(C_pF)
     placements, _, _ = assemble_stack3d(d, plan, stack)
     order = sorted(placements, key=lambda pl: pl.layer)
     by_layer = {pl.layer + 1: pl for pl in order}
@@ -7365,7 +7424,8 @@ def reduce_q3d_layer_matrix(matrix_path: str, d: Derived, plan: WindingPlan,
                             palmer: bool = True, core_dims: CoreDims = None,
                             pcb_bottom_clearance_mm: float = None,
                             reference: str = "floating",
-                            unit_required: bool = False) -> dict:
+                            unit_required: bool = False,
+                            t_adh_um: float = 0.0) -> dict:
     """Read a Q3D layer matrix, reduce it to the winding terminals and set
     it beside this toolkit's own estimate of the same quantities.
 
@@ -7398,7 +7458,7 @@ def reduce_q3d_layer_matrix(matrix_path: str, d: Derived, plan: WindingPlan,
                                    reference)
     estimate = layer_capacitance_matrix(d, plan, stack, grid_mm, palmer, core=core_dims,
                                         pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
-                                        core_net=bool(fea["core"]))
+                                        t_adh_um=t_adh_um, core_net=bool(fea["core"]))
     app = reduce_layer_capacitance(estimate["names"], estimate["C_pF"], d, plan, stack,
                                    core if core_dims is not None else "floating", reference)
     if source["unit_from"] == "assumed" and unit_required:
@@ -7585,7 +7645,8 @@ def write_q3d_expected_layer_matrix(txt_path: str, d: Derived,
                                     plan: WindingPlan, stack: Stackup,
                                     core: CoreDims = None,
                                     pcb_bottom_clearance_mm: float = None,
-                                    core_net: bool = True) -> str:
+                                    core_net: bool = True,
+                                    t_adh_um: float = 0.0) -> str:
     """The toolkit's estimate of the one-net-per-layer capacitance matrix
     in the layout of a Q3D matrix export, so the two compare cell by cell
     and read_capacitance_matrix() reads either. Written beside the script
@@ -7595,7 +7656,7 @@ def write_q3d_expected_layer_matrix(txt_path: str, d: Derived,
     core_net=False is for a model built without its core."""
     estimate = layer_capacitance_matrix(d, plan, stack, core=core,
                                         pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
-                                        core_net=core_net)
+                                        t_adh_um=t_adh_um, core_net=core_net)
     names, C = estimate["names"], estimate["C_pF"]
     net = reduce_layer_capacitance(names, C, d, plan, stack)
     if estimate["core_net"]:
@@ -7629,7 +7690,8 @@ def write_q3d_expected_layer_matrix(txt_path: str, d: Derived,
 def render_cap_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                    f_hz: float = None, grid_mm: float = 0.05,
                    core: CoreDims = None,
-                   pcb_bottom_clearance_mm: float = None) -> dict:
+                   pcb_bottom_clearance_mm: float = None,
+                   t_adh_um: float = 0.0) -> dict:
     """STANDARD DELIVERABLE: capacitance report.
 
     Left: per-interface plate capacitances (bars, colored by inter/intra).
@@ -7639,7 +7701,8 @@ def render_cap_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
     them and the path through the floating core (winding_capacitances()).
     """
     res = winding_capacitances(d, plan, stack, f_hz, grid_mm, core=core,
-                               pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+                               pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
+                               t_adh_um=t_adh_um)
     ax1, ax2 = fig.subplots(1, 2, width_ratios=[3, 2])
     ifaces = res["interfaces"]
     xs = np.arange(len(ifaces))
@@ -9260,12 +9323,12 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
             "P_ac_rest_W": part["P_ac_rest_1d_W"] * acr_3d_factor,
             "P_cu_W": P_w, "ac_resolved": part["ac_resolved"],
             "J_avg_A_mm2": J_avg, "J_pk_A_mm2": J_pk,
-            "J_ok": J_pk <= J_limit_A_mm2,
+            "J_ok": bool(J_pk <= J_limit_A_mm2),
             "via_A_per_barrel": barrel["I_per_barrel_A"] if barrel else None,
             "via_margin": barrel["margin"] if barrel else None,
             "via_ok": barrel["ok"] if barrel else None,
             "circulating_risk": part["circulating_risk"]}
-    B_ok = util < 1.0 if util is not None else None
+    B_ok = bool(util < 1.0) if util is not None else None
     checks = [("Flux at the smallest core section", B_ok)]
     checks += [("%s foil current density" % n, w["J_ok"]) for n, w in winds.items()]
     checks += [("%s via barrels" % n, w["via_ok"]) for n, w in winds.items()]
@@ -9553,7 +9616,7 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
     if layers_as_nets:
         return _write_q3d_layer_script(path, src[:a], src[b:], d, plan, stack,
                                        placements, adaptive_freq_hz, include_core,
-                                       core=core,
+                                       core=core, t_adh_um=t_adh_um,
                                        pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
     Rv = meta["via_ring_r"]
     L = []
@@ -9676,7 +9739,7 @@ _SIDECAR_FAILED = ("The analytic reference could not be calculated for this desi
 
 def _write_q3d_layer_script(path, head, tail, d, plan, stack, placements,
                             adaptive_freq_hz, include_core, core=None,
-                            pcb_bottom_clearance_mm=None) -> str:
+                            pcb_bottom_clearance_mm=None, t_adh_um=0.0) -> str:
     """Finish the one-net-per-layer Q3D script: nets, capacitance-only
     setup, and the expected layer matrix beside it."""
     import os
@@ -9742,7 +9805,7 @@ def _write_q3d_layer_script(path, head, tail, d, plan, stack, placements,
         report = Path(scratch) / "matrix.txt"
         try:
             write_q3d_expected_layer_matrix(
-                report, d, plan, stack, core=core,
+                report, d, plan, stack, core=core, t_adh_um=t_adh_um,
                 pcb_bottom_clearance_mm=pcb_bottom_clearance_mm, core_net=include_core)
         except (ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
             report.write_text(_SIDECAR_FAILED % exc, encoding="utf-8")
@@ -10604,7 +10667,10 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
              "CoreLoss report is meaningful" if _cl else
              "Steinmetz owns core loss analytically"))
         w("try:")
-        w('    oModule.SetCoreLoss(["CORE_BOT", "CORE_TOP"], %s)' % _cl)
+        # SetCoreLoss selects the bodies by name. Its second parameter
+        # controls feedback on the field, independently of that selection.
+        w('    oModule.SetCoreLoss(["CORE_BOT", "CORE_TOP"], True)' if _cl else
+          '    oModule.SetCoreLoss([], False)')
         w("except Exception:")
         w("    pass")
     if sweep_start_hz == sweep_stop_hz == f_hz:
@@ -11219,7 +11285,8 @@ def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
     cp = coupling(d, plan, stack, A_L_nH=A_L_nH, gap_mm=0.0, core=core)
     dc = winding_dcr(d, plan, stack, temp_C)
     around = dict(core=core if strays else None,
-                  pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+                  pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
+                  t_adh_um=t_adh_um)
     caps = winding_capacitances(d, plan, stack, **around)
     names = list(cp["names"])
     L = np.array(cp["L_H"], dtype=float)

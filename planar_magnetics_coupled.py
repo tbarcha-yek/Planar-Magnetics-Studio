@@ -9,7 +9,9 @@ orthonormal polynomials through the thickness. The annular magnetic problem
 couples the angular averages of these same currents. The remaining harmonics
 use the free-space kernel and a transverse yoke response. The plated
 model resolves the finite yoke footprint for matched ER/EQ cores, including separated faces.
-All components share one impedance solve.
+In the finite-yoke model the angular mean of the window field responds
+to current redistribution. Higher angular orders use the separate yoke
+and return projections. All components share one impedance solve.
 """
 from functools import lru_cache
 import numpy as np
@@ -202,7 +204,18 @@ def _grid(g, mesh, order, core_mesh):
     return x*.001, np.r_[z,y[-1]]*.001
 
 
-def _meridian(g, mesh, core_mesh, grid, radial, slices, order, copper_radius=0., box=None):
+def _relax(inductance, weights, sign=-1.):
+    """Eliminate the energy-normalized scalar degrees of freedom.
+
+    Completing the square in qᵀq - 2 qᵀ W i gives −WᵀW. Use strips
+    to avoid allocating another dense fine-mesh inductance matrix.
+    """
+    for start in range(0,len(inductance),128):
+        rows = slice(start,start+128)
+        inductance[rows] += sign * (weights[:,rows].T @ weights)
+
+
+def _meridian(g, mesh, core_mesh, grid, radial, slices, order, copper_radius=0., box=None, *, reactions=None):
     """Project the magnetostatic coenergy via the same sources on both sides."""
     re, ze = grid
     r,z = (re[1:]+re[:-1])/2,(ze[1:]+ze[:-1])/2
@@ -249,14 +262,29 @@ def _meridian(g, mesh, core_mesh, grid, radial, slices, order, copper_radius=0.,
         delta = b-wall_b
         shift = lu.solve(delta)
         correction = 2*np.pi*(src.T @ shift + .5*(delta @ shift)*mmf)
+    if reactions is not None and core_mesh:
+        from planar_magnetics_reaction import responses
+        # D has zero column sums. Its flux is independent of the gauge.
+        # src already subtracts b per turn. Shift to the log-distributed
+        # reference used by the air solve before projecting the departure.
+        for boundary in ([False, True] if box else [False]):
+            trace, ref, _ = responses(g,mesh,re,ze,copper_radius,box if boundary else None)
+            shift = lu.solve(trace) if trace.shape[1] else trace
+            weights = 2*np.pi*((src.T @ shift).T + np.outer(shift.T @ (b-ref),mmf))
+            reactions[boundary] = trace, weights
+        _relax(gram, reactions[False][1])
+
     def spacers(currents, boundary=False):
         rhs = src @ currents
         if boundary and delta is not None:
             rhs += np.outer(delta,mmf @ currents)
+        if reactions:
+            trace, weights = reactions[bool(boundary and box)]
+            rhs -= trace @ (weights @ currents)
         field = lu.solve(rhs.real) + 1j*lu.solve(rhs.imag)
         halo = slice(ir[0]-1,ir[-1]+2)
         return _spacer_inductances(re[ir[0]-1:ir[-1]+3], ze, _MU0*mu[halo],
-            np.asarray(g.spacer_z_mm)*.001,field.reshape(*shape,-1)[halo],np.eye(len(slices)))
+            np.asarray(g.spacer_z_mm)*.001,field.reshape(*shape,-1)[halo],np.eye(currents.shape[1]))
     return .5*(gram+gram.T), spacers, correction
 
 
@@ -460,8 +488,12 @@ def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=(), lea
         joint = joint_midplane_mm(g)
         if abs(lead_fixture.wall+lead_fixture.bottom-2*joint) < 1.e-9:
             box = (*lead_fixture.half_widths, lead_fixture.wall-joint)
+    # The simple axial via model uses infinite horizontal image planes.
+    # React at the exposed window only for the finite-yoke approximation.
+    reactions = {} if plated else None
     meridian, spacers, delta = _meridian(
-        g, mesh, core_mesh, grid, radial, slices, order, coords[-1] if plated else 0., box)
+        g, mesh, core_mesh, grid, radial, slices, order, coords[-1] if plated else 0., box,
+        reactions=reactions)
     boundary_terms = None
     if core_mesh:
         args = (g, mesh, coords, pitch, layers, d, chirality, order, panels)
@@ -472,7 +504,8 @@ def _operators(dimensions, layers, g, mesh, chirality, core_mesh, panels=(), lea
             wall_h, pin_end, _ = _return_harmonics(
                 *args, wall_fields[2], lead_fixture, pin_fields[2], box, edge_basis=edge_basis)
             h, _, face_linkage = _return_harmonics(*args, fields[2], edge_basis=edge_basis)
-            boundary_terms = (delta + wall_h - h, (panels,moments,wall_fields,None))
+            boundary_terms = (delta + wall_h - h, (panels,moments,wall_fields,None),
+                              reactions[False][1], reactions[True][1])
         else:
             h, pin_end, face_linkage = _return_harmonics(
                 *args, fields[2] if plated else None, lead_fixture,
@@ -556,9 +589,13 @@ def _solve(d, foils, meta, geometry, f_hz, rho, mesh, top, core_mesh, plated=Fal
         1 if meta["chirality"]=="CW" else -1, core_mesh, panels, lead_fixture,
         axial_panels, axial_radius)
     if boundary and boundary_terms:
-        delta, plating = boundary_terms
+        delta, plating, free_modes, box_modes = boundary_terms
         ports = [s.start for s in slices]
         inductance = inductance.copy()
+        # Substitute the box response. Its boundary is independent of
+        # the standalone PCB result, even when the mesh is cached.
+        _relax(inductance,free_modes,sign=1.)
+        _relax(inductance,box_modes)
         inductance[ports,:] += delta
         inductance[:,ports] += delta[:,None]
     rates = rho/thickness

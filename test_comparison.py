@@ -50,6 +50,25 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["total"].maxwell, 33.)
         self.assertEqual(result["total_source"], "From Maxwell R")
 
+    def test_common_reversal_preserves_region_weights_and_total_source(self):
+        for drive in ((1., -2.), (0., 1.)):
+            first = compare(self.report, "boundary", drive, self.reference)
+            other = compare(self.report, "boundary", tuple(-i for i in drive), self.reference)
+            self.assertEqual(first, other)
+            self.assertEqual(other["total_source"], "Sum of winding losses")
+        self.assertIsNone(matching_heat(self.reference, (-1., -2.)))
+
+    def test_nonpassive_manual_matrix_never_scores_green(self):
+        for key in ("R_mohm", "L_uH"):
+            for scale in (1e-6, 1., 1e6):
+                # Loss of precision in a strongly coupled pair can make
+                # the stored energy negative even when each entry agrees.
+                bad = np.array([[194.5, 77.8], [77.8, 31.1]]) * scale
+                with self.assertRaisesRegex(ValueError, "negative eigenvalue"):
+                    compare(self.report, "boundary", (1., -2.5), {key: bad})
+                ideal = np.array([[4., -2.], [-2., 1.]]) * scale
+                compare(self.report, "boundary", (1., -2.), {key: ideal})
+
     def test_open_winding_loss_and_series_heat_are_counted_once(self):
         self.report["fixture_R_ohm"] = {"P": .001, "S": .002}
         result = compare(self.report, "boundary", (0., 1.), self.reference)

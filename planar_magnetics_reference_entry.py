@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import planar_magnetics_help as guide
-from planar_magnetics_comparison import matching_heat
+from planar_magnetics_comparison import matching_heat, validate_reference
 
 
 def _reading(text, signed):
@@ -143,6 +143,13 @@ def ask_reference(parent, names, title, currents, initial=None):
             for i, j in pairs:
                 matrix[i][j] = matrix[j][i] = values[key, i, j]
             result[key] = matrix if any(matrix[i][j] is not None for i, j in pairs) else None
+        try:
+            validate_reference(result, n)
+        except ValueError as exc:
+            result = None
+            error.configure(text=str(exc))
+            error.pack(fill="x", pady=(0, 5), before=buttons)
+            return "break"
         win.destroy()
         return "break"
 

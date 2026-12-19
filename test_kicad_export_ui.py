@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import planar_magnetics_studio as studio
+import planar_magnetics_toolkit as pm
 
 
 def descendants(widget):
@@ -34,6 +35,9 @@ class KiCadExportUITests(unittest.TestCase):
             app.on_continue()
             app.on_continue2()
             app.on_continue3()
+            # Loading an older example must not stamp its version on new output.
+            self.assertTrue(app.title().endswith("v" + pm.__version__))
+            self.assertEqual(app._settings_to_dict()["app_version"], pm.__version__)
             controls = {w.cget("text"): w for w in descendants(app.page_stack3d)
                         if isinstance(w, (ttk.Button, ttk.Checkbutton))}
             self.assertNotIn("KiCad test board", controls)
@@ -48,6 +52,8 @@ class KiCadExportUITests(unittest.TestCase):
                     option.invoke()
                     board_button.invoke()
                     exposed = board.read_text()
+                for text in (covered, exposed):
+                    self.assertIn("planar_magnetics_toolkit v" + pm.__version__, text)
                 covered_pads = [line for line in covered.splitlines() if "(pinfunction " in line]
                 exposed_pads = [line for line in exposed.splitlines() if "(pinfunction " in line]
                 self.assertTrue(covered_pads)

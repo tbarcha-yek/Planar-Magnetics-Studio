@@ -1,6 +1,8 @@
 # Graphical Maxwell Circuit and individual foil validation
 
-Studio 7.28.1 draws an editable **Foil_Circuit** schematic in the same AEDT project as the **Foils_…** Maxwell 3D design. Each populated layer has an independent solid winding. Every series turn occupies a column, and the foils in parallel share two rails. The test isolates current sharing in an ideal annular winding. It excludes slits, pad extensions, vias, leads and jumper copper.
+Studio draws an editable **Foil_Circuit** schematic in the same AEDT project as the **Foils_…** Maxwell 3D design. Each populated layer has an independent solid winding. Every series turn occupies a column, and the foils in parallel share two rails. The test isolates current sharing in an ideal annular winding. It excludes slits, pad extensions, vias, leads and jumper copper.
+
+New exports from Studio 7.29.0 use the [angular return model](MAGNETIC_RETURN_729.md). The packaged 7.28.1 case below retains its original predictions and project identity. Keep each case with its matching prediction files.
 
 ## Inspect PM_FWX_01 without solving
 

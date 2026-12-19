@@ -369,7 +369,9 @@ def _coupled_core_description(model):
     if model.get("mu_r") == 1.:
         return "Air core · axisymmetric return"
     if model["core_3d"]:
-        return "3D core and air return · high-permeability ferrite"
+        if "current-dependent" in model.get("net_mmf", ""):
+            return "3D core · current-dependent mean return · high-permeability ferrite"
+        return "3D core and air · high-permeability ferrite"
     return "Axisymmetric fallback · 3D return requires matching ferrite halves"
 
 

@@ -218,7 +218,12 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
     if core_mesh:
         post_gap = geometry.pole_z_mm[1][0] - geometry.pole_z_mm[0][1]
         leg_gap = geometry.leg_z_mm[1][0] - geometry.leg_z_mm[0][1]
-        model_parts.update(net_mmf="3D core and air potential · azimuthally averaged window",
+        description = "3D core and air potential"
+        if solver == "rings":
+            description += " · coupled angular return"
+        elif solver == "plated":
+            description += " · current-dependent mean return"
+        model_parts.update(net_mmf=description,
                            gap_fringing=("joint potential in winding window"
                                          if post_gap or leg_gap else "ungapped"),
                            post_gap_mm=post_gap, leg_gap_mm=leg_gap)

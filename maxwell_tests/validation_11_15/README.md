@@ -2,6 +2,14 @@
 
 [PM_FWX_01_11_15.zip](PM_FWX_01_11_15.zip) contains the complete AEDT kit. **Start with experiment 11 and the supplied settings.** Use AEDT 2026 R1 with Maxwell 2D, Maxwell 3D and, for the free ring circuits, Maxwell Circuit. The launchers run in AEDT's embedded IronPython. No pip install, Studio checkout, prior project or 10d results are needed.
 
+## Updating an existing series
+
+Revision r2 uses Studio 7.29.0. To continue a solved r1 series, back up the original kit, close any running scripts and extract the updated kit separately. Copy the new scripts, libraries, README and prediction tables into the original kit folder. Keep your own `settings.json`, the entire `runs` directory and the original project locations. Do not replace a case manifest. Open each saved project, activate its solved design and run the updated `16_read_active.py`. A comparison refresh requires no new field solve.
+
+The reader checks r1 case identities against the archived predictions. New summaries, per-foil comparisons and the Studio matrix use current predictions for all drives. Existing read folders keep their original content. For a consistent series, use the same solver, mesh, material and adaptive settings for every drive.
+
+In Q, use P1 = 1 A and S1 = +2.5j A peak. PCB heat and lead heat each include the imaginary off-diagonal of that region’s loss matrix. The terms cancel in the combined loss. Correcting that split alone leaves the terminal power and drive phases unchanged.
+
 ## First run
 
 1. Extract the whole ZIP to a short writable path such as `C:\PM`. Keep the helper folders, JSON files and scripts together. Open AEDT. An empty session is fine.
@@ -45,10 +53,10 @@ All values use peak amperes, a common positive azimuthal sense and exp(+jωt). O
 
 | Drive | P1 | S1 | Independent air, mW | Independent closed, mW | Studio ER rings, mW | Studio PCB with leads, mW |
 |---|---:|---:|---:|---:|---:|---:|
-| S | 0 | 1 | 3.211329 | 3.100989 | 2.930180 | 4.081185 |
-| P | 1 | 0 | 24.025464 | 23.543630 | 22.648386 | 26.420880 |
-| OPP | 1 | −2.5 | 12.772170 | 12.784712 | 12.782964 | 24.015748 |
-| Q | 1 | +2.5j | 44.096272 | 42.924808 | 40.962013 | 51.928284 |
+| S | 0 | 1 | 3.211329 | 3.100989 | 3.221973 | 4.211063 |
+| P | 1 | 0 | 24.025464 | 23.543630 | 24.401952 | 27.161749 |
+| OPP | 1 | −2.5 | 12.772170 | 12.784712 | 12.781608 | 24.012708 |
+| Q | 1 | +2.5j | 44.096272 | 42.924808 | 44.539285 | 53.480895 |
 
 These are predictions, with no measured Maxwell outcomes embedded in the targets. The independent RZ control applies only to 11, 12 and approximately 13. Studio uses the same simplified geometry for these controls. The Studio columns above refer to experiments 14 and 15. The standard Studio predictions stay fixed when refining Maxwell. The experimental 07 return model is separate.
 
@@ -82,7 +90,7 @@ With mW and peak amperes, the estimate in mΩ uses R11 = 2P, R22 = 2S and R12 = 
 
 ## Reproducibility and support
 
-The included predictions are computed offline with the 7.28.1 field kernels on branch v7.28.0. AEDT needs only the extracted ZIP. The developer sources, tests and packaging script live under `maxwell_tests/validation_11_15` in the repository. From that directory in a Studio Python environment, run `python -B -m unittest discover` and `python build_kit.py`. To regenerate the prediction tables, run `python reference_fem.py` and `python studio_targets.py` separately outside AEDT. Each prints JSON to stdout. Compare against reference.json and studio.json before replacing anything.
+Studio 7.29.0 generates the included predictions offline. The file `studio_7_28_1.json` is an immutable compatibility snapshot for r1 projects. AEDT needs only the extracted ZIP. The developer sources, tests and packaging script live under `maxwell_tests/validation_11_15` in the repository. From that directory in a Studio Python environment, run `python -B -m unittest discover` and `python build_kit.py`. To regenerate the prediction tables, run `python reference_fem.py` and `python studio_targets.py` separately outside AEDT. Each prints JSON to stdout. Compare against reference.json and studio.json before replacing anything.
 
 If a build fails, keep its run.log and request.json. For a solved case, share summary.txt, foils.csv if available, and the read log. These scripts have offline geometry, schematic and result-reader tests. They still require confirmation in a licensed AEDT session.
 

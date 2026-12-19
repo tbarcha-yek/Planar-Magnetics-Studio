@@ -19,7 +19,7 @@ FILES = [
     "17_probe_rings_3D.py", "campaign_driver.py", "evaluate.py", "rz_build.py",
     "rz_read.py", "rings_build.py", "rings_read.py", "pcb_build.py",
     "rings_lib/__init__.py", "rings_lib/er.py", "rings_lib/circuit.py",
-    "settings.json", "reference.json", "studio.json", "README.md",
+    "settings.json", "reference.json", "studio.json", "studio_7_28_1.json", "README.md",
 ]
 
 

@@ -88,6 +88,34 @@ class LayerCapacitanceTests(unittest.TestCase):
         shifted = _network(d, pcb_bottom_clearance_mm=.1)
         self.assertGreater(-shifted["raw_C_F"][1, 2], -net["raw_C_F"][1, 2])
 
+    def test_upper_plate_bondline_agrees_across_outputs(self):
+        d = load_design(TRANSFORMER)
+        geo = (d.geometry, d.plan, d.stack)
+        room = d.core.window_total_nom - d.stack.total_thickness_mm()
+        for bottom in (None, .1):
+            with self.subTest(bottom=bottom), tempfile.TemporaryDirectory() as tmp:
+                kw = dict(t_adh_um=100., pcb_bottom_clearance_mm=bottom)
+                lt = pm.ltspice_model(*geo, d.core, d.material, **kw)
+                lower = room/2 if bottom is None else bottom
+                self.assertAlmostEqual(lt["strays"]["gap_bottom_mm"], lower)
+                self.assertAlmostEqual(lt["strays"]["gap_top_mm"], room - lower + .1)
+                net = _network(d, **kw)
+                self.assertAlmostEqual(lt["strays"]["core_pF"][1],
+                                       -net["raw_C_F"][0, -1]*1e12)
+                t = _terminal_map(d, 3)
+                c = t.T @ distributed_capacitance(net, 3)["C_F"] @ t
+                np.testing.assert_allclose(lt["C_matrix_F"], c, atol=1e-22, rtol=1e-12)
+                path = Path(tmp) / "bond.py"
+                pm.export_q3d_script(str(path), *geo, core=d.core, mat=d.material,
+                                     layers_as_nets=True, **kw)
+                txt = path.with_name("bond_expected_layer_matrix.txt")
+                result = pm.reduce_q3d_layer_matrix(txt, *geo, core_dims=d.core, **kw)
+                for key in ("app", "fea"):
+                    np.testing.assert_allclose(result[key]["C_pF"], c*1e12, atol=1e-6)
+        for bad in (-1., np.nan, np.inf):
+            with self.assertRaisesRegex(ValueError, "Adhesive"):
+                pm.stray_capacitances(*geo, d.core, t_adh_um=bad)
+
     def test_replay_of_studio_expected_file(self):
         d = load_design(TRANSFORMER)
         path = TRANSFORMER.parent / "PM_FWX_01_q3d_layers_expected_layer_matrix.txt"

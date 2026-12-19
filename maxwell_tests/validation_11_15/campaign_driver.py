@@ -14,7 +14,9 @@ import uuid
 from os.path import join, dirname
 
 HERE = dirname(os.path.abspath(__file__))
-REVISION = "PM_FWX_01_11_15_r1"
+REVISION = "PM_FWX_01_11_15_r2"
+LEGACY_REVISION = "PM_FWX_01_11_15_r1"
+STUDIO_VERSION = "7.29.0"
 BUILDERS = {11:"rz_build",12:"rz_build",13:"rings_build",14:"rings_build",15:"pcb_build"}
 READERS = {11:"rz_read",12:"rz_read",13:"rings_read",14:"rings_read",15:"pcb_build"}
 CONTROLS = {11:"air",12:"closed",13:"closed"}
@@ -42,7 +44,22 @@ def save(path, data):
     write(path, json.dumps(data, sort_keys=True, indent=2, allow_nan=False))
 
 
-def config(n, settings):
+def studio_rows(n, mode, revision=REVISION):
+    """Keep archived r1 predictions exclusively for validating original manifests."""
+    if revision == LEGACY_REVISION:
+        table = load(join(HERE,"studio_7_28_1.json"))
+    elif revision == REVISION:
+        table = load(join(HERE,"studio.json"))
+        if table.get("studio_version") != STUDIO_VERSION:
+            raise ValueError("Use studio.json supplied with this kit for Studio "+STUDIO_VERSION)
+    else:
+        raise ValueError("Unknown case revision")
+    if n in CONTROLS:
+        return table[CONTROLS[n]][mode]
+    return table["er" if n==14 else "board"]
+
+
+def config(n, settings, revision=REVISION):
     if n not in BUILDERS or set(settings) != set(("drive","mesh","rz_split","series")):
         raise ValueError("Check experiment and the four keys in settings.json")
     drive, mesh = settings["drive"],settings["mesh"]
@@ -57,9 +74,8 @@ def config(n, settings):
     core = CONTROLS.get(n)
     ref = load(join(HERE,"reference.json"))[core] if core else None
     target = ref["cases"][drive] if ref else None
-    table = load(join(HERE,"studio.json"))
-    studio = (table[core][mode] if core else table["er" if n==14 else "board"])[drive]
-    return dict(studio=studio, revision=REVISION, experiment=n, drive=drive, mesh=mesh, mode=mode,
+    studio = studio_rows(n, mode, revision)[drive]
+    return dict(studio=studio, revision=revision, experiment=n, drive=drive, mesh=mesh, mode=mode,
                 fixed=mode=="fixed", series=series, frequency_hz=500000, temp_C=100,
                 ports=E["pairs"](E["DRIVES"][drive]),
                 currents=target["currents"] if target else None,
@@ -74,7 +90,7 @@ def group(spec):
 def verify(spec):
     cfg = dict(drive=spec["drive"], mesh=spec["mesh"], series=spec["series"],
                rz_split=spec["mode"] if spec["experiment"] < 13 else "fixed")
-    if config(spec["experiment"],cfg) != spec:
+    if config(spec["experiment"],cfg,spec.get("revision")) != spec:
         raise ValueError("Case is inconsistent with this version of the kit")
 
 
@@ -185,13 +201,15 @@ def details(spec, data, check):
             out.append("%-18s %12.7f   %12s  %9s" % (label,data[key],
                 optional((spec["target"] or {}).get(key),"%.7f"),
                 optional(check.get("delta_pct",{}).get(key),"%+.3f%%")))
-    out += ["","Studio vs Maxwell     Studio mW       delta"]
+    out += ["","Studio vs Maxwell     Studio mW       delta     v"+STUDIO_VERSION]
     for key,label in (("total_mW","Total"),("primary_mW","P1"),("secondary_mW","S1"),
                       ("pcb_mW","Board"),("leads_mW","Leads")):
         if data.get(key) is not None and key in spec["studio"]:
             model = spec["studio"][key]
             diff = optional(E["delta"](model,data[key]),"%+.3f%%")
             out.append("%-18s %12.7f   %9s" % (label,model,diff))
+    if spec["revision"] == LEGACY_REVISION:
+        out.append("Comparing the original 7.28.1 case with current predictions.")
     if spec["experiment"] in (11, 12):
         out += ["", "RZ readback",
                 "Foil heat       " + (data.get("foil_source") or "unavailable"),
@@ -288,7 +306,11 @@ def combine(root, spec, current):
     if spec["experiment"]>=13 and None in weights:
         rows.append("Live LossAdaptiveCtrl unavailable. Verify common settings manually.")
     m = E["matrix"](dict((k,latest[k]["data"]["total_mW"]) for k in ORDER), spec["R_target_mohm"])
-    studio = E["matrix"](dict((k,latest[k]["case"]["studio"]["total_mW"]) for k in ORDER))
+    # An r1 solution may be acquired alongside r2 solutions. Reduce all
+    # Maxwell totals as saved and compare with one consistent Studio version.
+    predictions = studio_rows(spec["experiment"],spec["mode"])
+    studio = E["matrix"](dict((k,predictions[k]["total_mW"]) for k in ORDER))
+    m["studio_version"] = STUDIO_VERSION
     m["studio_R_mohm"] = studio["R_mohm"]
     if spec["fixed"]:
         # Prescribing currents from a separate model can give a complex
@@ -323,11 +345,16 @@ def export(d, path, spec, log):
     data = module(READERS[spec["experiment"]])["read"](d,path,log,spec)
     data["loss_weight"] = check_weight(d,spec,log)
     check = E["evaluate"](spec,data,spec["target"])
-    foil_csv(join(path,"foils.csv"),spec,data,check)
+    # Never rewrite the old manifest. Keep measured data and predictions
+    # separately so a new read can compare old solves without reanalysis.
+    prediction = studio_rows(spec["experiment"],spec["mode"])[spec["drive"]]
+    comparison = dict(spec,studio=prediction)
+    foil_csv(join(path,"foils.csv"),comparison,data,check)
     root = dirname(path)
-    record = dict(case=spec, data=data, checks=check, time=time.time(),
+    record = dict(case=spec, studio_version=STUDIO_VERSION, studio=prediction,
+                  data=data, checks=check, time=time.time(),
                   project=os.path.basename(root),folder=os.path.basename(path))
-    lines = details(spec,data,check)
+    lines = details(comparison,data,check)
     write(join(path,"summary.txt"),"\n".join(lines))
     try:
         rows,matrix = combine(root,spec,record)

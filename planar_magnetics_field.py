@@ -1,4 +1,4 @@
-"""Axisymmetric harmonic eddy-current solution for individually excited annular foils.
+"""Harmonic eddy-current solution for individually excited annular foils.
 
 Foil ports have a common positive azimuthal sense. Their RMS complex currents
 describe net currents; induced eddies are resolved inside the copper even at
@@ -244,13 +244,18 @@ def _spacer_inductances(r_edges, z_edges, mu, spans_m, field, voltage):
 
 
 @lru_cache(maxsize=8)
-def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mirror=False, core_mesh=None):
+def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mirror=False,
+                core_mesh=None, angular_return=True):
     """Solve for all foil ports. Higher refinement increases interface resolution.
 
     region_resistance[k] is Hermitian and positive semidefinite. Its quadratic
     form gives the RMS Joule loss in foil k for arbitrary complex foil currents.
     In a reciprocal lossless-magnetic medium the summed matrix is real.
     Returned arrays are read-only so a repeated request can reuse the solution.
+
+    With a 3D core, angular_return=False reproduces the pre-7.29 ring
+    diagnostic (prescribed mean boundary, no angular eddy currents). The
+    ordinary axisymmetric solve with core_mesh=None never uses angular modes.
     """
     if not np.isfinite(f_hz) or f_hz < 0:
         raise ValueError("Winding-loss frequency must be finite and nonnegative.")
@@ -281,7 +286,7 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mi
     else:
         r_edges, z_edges = _mesh(geometry, rho, f_hz, refinement)
         if core_mesh:
-            from planar_magnetics_return import window_edges, return_source, window_response
+            from planar_magnetics_return import window_edges, return_source
             r_edges, z_edges = window_edges(geometry, r_edges, z_edges)
         r = .5 * (r_edges[1:] + r_edges[:-1])
         z = .5 * (z_edges[1:] + z_edges[:-1])
@@ -321,8 +326,15 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mi
         if core_mesh:
             source, permeance = return_source(geometry, core_mesh, r_edges, z_edges)
             with _factor_context():
-                fields, voltage, saved_current = window_response(
-                    matrix, cells, conductances, observed, source, omega)
+                if angular_return:
+                    from planar_magnetics_ring_modes import ring_response
+                    fields, voltage, saved_current, modal_regions, modal_spaces = ring_response(
+                        geometry, core_mesh, r_edges, z_edges, rho, matrix, cells, conductances,
+                        observed, source, omega)
+                else:
+                    from planar_magnetics_return import window_response
+                    fields, voltage, saved_current = window_response(
+                        matrix, cells, conductances, observed, source, omega)
             voltage += 1j*omega*permeance
             offsets = np.r_[0, np.cumsum([len(idx) for idx in cells])]
         else:
@@ -340,6 +352,8 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mi
             _MU0 * mu[r_start:r_stop, z_start:z_stop], np.asarray(dielectric_spans_mm(bounds))*.001,
             fields.reshape(r_stop-r_start, z_stop-z_start, n), np.eye(n) if core_mesh else voltage,
         )
+        if core_mesh and angular_return:
+            spacers += modal_spaces
         spacers.setflags(write=False)
         regions = np.empty((n, n, n), dtype=complex)
         if resolve_mirror:
@@ -357,6 +371,10 @@ def solve_foils(geometry, f_hz, resistivity_ohm_m, *, refinement=1.0, resolve_mi
                 weighted[:, k] -= np.sqrt(g) * dc[k]
                 sample = weighted.reshape(len(ir), -1, n)
                 mirror[k] = np.einsum("r,rzi,rzj->ij", fractions, sample.conj(), sample)
+        if core_mesh and angular_return:
+            regions += modal_regions
+            if not np.allclose(regions.sum(axis=0), .5*(voltage + voltage.conj().T), atol=1.e-10, rtol=1.e-7):
+                raise ArithmeticError("Angular and mean foil powers do not balance at the ports.")
         # Reciprocity makes Im(sum of regional loss matrices) vanish. Form
         # loss from the Joule integrals to avoid subtracting large reactive
         # voltages at a high-Q port. Use only the field solve for reactance.

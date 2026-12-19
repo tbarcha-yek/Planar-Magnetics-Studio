@@ -6,7 +6,6 @@ all azimuths. Segmentation uses piecewise linear foil voltage and uniform
 capacitance per azimuth. Thus a single turn can have capacitive current to
 one end of a floating core and back from the other end.
 """
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -78,9 +77,7 @@ def layer_network(d, plan, stack, core, *, gap_mm=0., t_adh_um=0.,
     if path is None:
         # A bondline lifts the upper plate. The center-post recess does
         # not change the separation of the plates in the edge estimate.
-        if t_adh_um:
-            core = replace(core, window_nom=core.window_nom + t_adh_um*1e-3 / core.wound_halves)
-        est = pm.layer_capacitance_matrix(d, plan, stack, core=core,
+        est = pm.layer_capacitance_matrix(d, plan, stack, core=core, t_adh_um=t_adh_um,
                                           pcb_bottom_clearance_mm=bottom)
         raw = _isolated(est["C_pF"] * 1e-12)
         # Only the fraction of face capacitance whose energy is inside

@@ -1,7 +1,7 @@
-"""Developer-only precomputation with Studio 7.28.1. Python 3 outside AEDT.
+"""Developer-only precomputation with Studio. Python 3 outside AEDT.
 
-Run from a checkout of the v7.28.0 branch. Only the model is used, never a
-Maxwell measurement. The script prints predicted copper loss as JSON.
+Run inside the Studio checkout. Only the model is used, never a Maxwell
+measurement. The script prints predicted copper loss as JSON.
 """
 from pathlib import Path
 import sys
@@ -14,6 +14,7 @@ from evaluate import DRIVES, pairs, vector
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from planar_magnetics_field import solve_foils
+from planar_magnetics_toolkit import __version__, matrix_copper_loss
 import benchmark_boundary_2026 as bench
 
 
@@ -66,16 +67,27 @@ def fixture(matrix, pcb=None):
     results = {}
     for name, drive in DRIVES.items():
         i = np.array(drive)
+        rms = dict(zip(matrix["names"], i/np.sqrt(2.)))
         def heat(m):
             return 500*(i.conj()@m@i).real
-        def region(port):
-            return heat(np.array(matrix["regions_ohm"][port]) +
-                        1j*np.array(matrix["regions_imag_ohm"][port]))
-        row = dict(total_mW=heat(matrix["R_ohm"]),primary_mW=region("P1"),secondary_mW=region("S1"))
+        whole = matrix_copper_loss(matrix, rms)
+        row = dict(total_mW=1000*whole["P_W"],
+                   primary_mW=1000*whole["windings"]["P1"]["P_W"],
+                   secondary_mW=1000*whole["windings"]["S1"]["P_W"])
         np.testing.assert_allclose(row["total_mW"],row["primary_mW"]+row["secondary_mW"],rtol=1e-7)
         if pcb is not None:
-            row["pcb_mW"] = heat(pcb["R_ohm"])
-            row["leads_mW"] = row["total_mW"]-row["pcb_mW"]
+            # The PCB and pins have opposite imaginary skew terms. Only
+            # the whole terminal loss cancels them for a quadrature drive.
+            board = matrix_copper_loss(pcb, rms)
+            row["pcb_mW"] = 1000*board["P_W"]
+            row["leads_mW"] = 0.
+            for port in matrix["names"]:
+                pins = heat(np.asarray(matrix["fixture_regions_ohm"][port]) +
+                            1j*np.asarray(matrix["fixture_regions_imag_ohm"][port]))
+                row["leads_mW"] += pins
+                np.testing.assert_allclose(1000*board["windings"][port]["P_W"] + pins,
+                                           1000*whole["windings"][port]["P_W"],rtol=1e-7,atol=1e-10)
+            np.testing.assert_allclose(row["pcb_mW"]+row["leads_mW"],row["total_mW"],rtol=1e-7)
         else:
             current = (np.array(matrix["sheet_current_real"])+1j*np.array(matrix["sheet_current_imag"]))@i
             np.testing.assert_allclose(C.T@current,B@drive,atol=1e-7)
@@ -90,6 +102,7 @@ def fixture(matrix, pcb=None):
 def generate():
     reference = json.loads((HERE/"reference.json").read_text())
     data = {core: control(core,reference[core]) for core in ("air","closed")}
+    data["studio_version"] = __version__
     design = bench.load_design(bench.TRANSFORMER)
     data["er"] = fixture(design.matrix(500.,solver="rings",mesh="standard",terminal_feed="ideal"))
     pcb, wall = bench.solve("standard","plated")

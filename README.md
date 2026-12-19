@@ -1,4 +1,8 @@
-# Planar Magnetics Studio 7.28.1
+# Planar Magnetics Studio 7.29.0
+
+**Magnetic return and quadrature loss.** The [angular return model](MAGNETIC_RETURN_729.md) resolves nonuniform eddy currents around closed ER and EQ foils, including open-winding heat. The [Maxwell experiments 11–15 kit](maxwell_tests/validation_11_15/README.md) compares saved solves against the new predictions and preserves the phase-dependent loss split between the PCB and leads. Use the updated reader with an existing solution to refresh its comparison.
+
+This release also checks passive reference matrices before comparison, carries the bondline through the capacitance and Q3D paths, preserves half-ounce copper thickness in KiCad and improves the 1D estimate of harmonics above the cutoff when winding waveforms differ. See the [release audit and validation limits](AUDIT_7_29.md).
 
 **Graphical Maxwell Circuit.** The build script opens an editable **Foil_Circuit** design with one page per winding. Inspect the circuit without solving or open [the PM_FWX_01 preview](maxwell_tests/foil_circuit/PM_FWX_01_Foil_Schematic_v7.28.1.svg) outside AEDT. The script checks and attaches the drawing’s exported netlist. Use **Design review → Export → Maxwell foil circuit** to test how current divides among parallel layers. The fixture connects a solid ring per foil and drives one selected winding. Open **Compare foil currents** to see individual peak current, phase, copper loss and winding totals against the saved Studio prediction. [Run the PM_FWX_01 example and review the limits](FOIL_CIRCUIT.md).
 
@@ -86,7 +90,7 @@ Each spacer extends from one occupied foil face to the next over their common wi
 
 The same set of currents describes redistribution in the plane, through the copper thickness and between parallel foils. The calculation includes the slit, individual contact rims, via barrel paths and their partial inductances. The coupled model needs SciPy and runs at one frequency per solve.
 
-For matching ferrite halves, the 3D return includes the center-post cut and the adhesive joint. Adhesive separates the outer legs as well as the posts. The potential drop at the joint drives a fringing field in the winding window. Asymmetric pairs such as ER + I retain the axisymmetric approximation. See **Drive and model → Magnetic return** for the calculation used. Spacer energy uses the axisymmetric part of the field.
+For matching ferrite halves, the 3D return includes the center-post cut and the adhesive joint. Adhesive separates the outer legs as well as the posts. The potential drop at the joint drives a fringing field in the winding window. Asymmetric pairs such as ER + I retain the axisymmetric approximation. See **Drive and model → Magnetic return** for the calculation used. The PCB models report the axisymmetric part of spacer energy. The angular ring model also includes the nonuniform field energy in each spacer.
 
 For the Maxwell comparison, use the same core, material, layer stack, position, frequency and temperature. The UI accepts **RMS** currents. Divide Maxwell peak currents by √2 for comparable watts. For PM_FWX_01 the balanced case uses +0.707107 A and −1.767767 A RMS.
 
