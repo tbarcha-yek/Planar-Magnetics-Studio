@@ -61,6 +61,18 @@ def boxes(ed):
 
 
 class BuildRZ(unittest.TestCase):
+    def test_constant_outer_potential_has_no_position_frame(self):
+        # AEDT 2026 R1.4 rejects a named coordinate system for a constant.
+        _, _, ed, b, _, _ = project()
+        rz_build._outer_boundary(ed, b)
+        b.AssignVectorPotential.assert_called_once()
+        bc = b.AssignVectorPotential.call_args.args[0]
+        self.assertEqual(bc[0], "NAME:Outer_A0")
+        self.assertEqual(prop(bc, "Edges"), [5, 6, 7])
+        self.assertEqual(prop(bc, "Phase"), "0deg")
+        self.assertEqual(prop(bc, "Value"), "0")
+        self.assertEqual(prop(bc, "CoordinateSystem"), "")
+
     def test_geometry_box_eddy_and_setup(self):
         for case, mesh, limit in [(11, "standard", "0.023mm"), (12, "fine", "0.0115mm")]:
             p, d, ed, b, m, a = project()

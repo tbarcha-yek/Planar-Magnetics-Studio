@@ -100,9 +100,11 @@ def _outer_boundary(editor, boundary):
         if edge <= 0 or edge in edges:
             raise RuntimeError("Could not locate the three outer RZ edges")
         edges.append(edge)
+    # Only a position-dependent potential can specify a named frame.
+    # For a constant, pass the same empty string as Maxwell2d in PyAEDT.
     boundary.AssignVectorPotential(["NAME:Outer_A0", "Edges:=", edges,
                                     "Phase:=", "0deg", "Value:=", "0",
-                                    "CoordinateSystem:=", "Global"])
+                                    "CoordinateSystem:=", ""])
 
 
 def _windings(boundary, currents, log):
