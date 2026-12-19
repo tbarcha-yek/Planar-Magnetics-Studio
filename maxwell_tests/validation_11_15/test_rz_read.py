@@ -28,6 +28,9 @@ class Fields:
 
     def __init__(self):
         self.stack = []
+        self.rejected = []
+        self.no_dot = False
+        self.components = []
 
     def CalcStack(self, command):
         assert command == 'clear'
@@ -42,7 +45,18 @@ class Fields:
     def EnterSurf(self, body):
         self.stack.append(('section', body))
 
+    def EnterVector(self, vector):
+        self.stack.append(tuple(vector))
+
     def CalcOp(self, op):
+        if op in ('ScalarPhi', 'ScalarR') or (self.no_dot and op == 'Dot'):
+            self.rejected.append(op)
+            raise RuntimeError('Unknown calculator operation ' + op)
+        if op == 'Dot':
+            op = {(1.,0.,0.):'ScalarX', (0.,1.,0.):'ScalarY',
+                  (0.,0.,1.):'ScalarZ'}[self.stack.pop()]
+        if op.startswith('Scalar'):
+            self.components.append(op)
         self.stack.append(op)
 
     def ClcEval(self, sol, args):
@@ -63,7 +77,7 @@ class Fields:
             return ['%.16g uW' % (1.e6*watts(n)*self.heat_scale)]
         if self.no_current:
             raise RuntimeError('No surface integral')
-        assert self.stack[:2] == ['J','ScalarPhi'] and self.stack[-1] == 'Integrate'
+        assert self.stack[:2] == ['J','ScalarY'] and self.stack[-1] == 'Integrate'
         value = getattr(current(n), self.stack[2].lower())
         return ['%.16g mA' % (1.e3*value)]
 
@@ -72,7 +86,7 @@ class Fields:
         if self.no_export:
             raise RuntimeError('No export on this build')
         quantity, component, part = self.stack
-        assert (quantity,component) in [('J','ScalarPhi'), ('B','ScalarR'), ('B','ScalarZ')]
+        assert (quantity,component) in [('J','ScalarY'), ('B','ScalarX'), ('B','ScalarZ')]
         xyz = Path(pts).read_text().splitlines()
         assert xyz[0] == 'Unit=mm' and len(xyz)==1+48*6*11
         with open(filename,'w') as stream:
@@ -83,8 +97,8 @@ class Fields:
                 n = 6-round(z/.000197)
                 t = (z-(6-n)*.000197)/T
                 assert abs(t)<.5
-                field = {'ScalarPhi': (current(n)+SLOPE*t)/AREA,
-                         'ScalarR': SLOPE/(AREA*T*1j*math.tau*500000*SIGMA),
+                field = {'ScalarY': (current(n)+SLOPE*t)/AREA,
+                         'ScalarX': SLOPE/(AREA*T*1j*math.tau*500000*SIGMA),
                          'ScalarZ': 1.e-5j}[component]
                 x = 1000*r if self.wrong_xyz else r
                 stream.write('%.12g 0 %.12g %.12g\n' % (x,z,getattr(field,part.lower())))
@@ -141,6 +155,8 @@ class ReadRZ(unittest.TestCase):
 
     def test_cylindrical_loss_planar_current_and_tilt(self):
         data = self.read()
+        self.assertEqual(self.fields.rejected, [])
+        self.assertEqual(self.fields.components, ['ScalarY']*24+['ScalarX']*2+['ScalarZ']*2)
         self.assertEqual(data['foil_source'],'OhmicLoss RZIntegrate')
         self.assertAlmostEqual(data['total_mW'],1000*self.total)
         self.assertEqual(len(data['depth_uW']),11)
@@ -156,6 +172,16 @@ class ReadRZ(unittest.TestCase):
         self.design.Analyze.assert_not_called()
         self.design.Save.assert_not_called()
         self.assertEqual(len(list(Path(self.folder).glob('rz_fields_*/six_slices.csv'))),1)
+
+    def test_component_fallback_keeps_complex_currents_and_depth(self):
+        first = self.read()
+        self.fields.no_dot = True
+        retry = self.read()
+        self.assertIn('Dot', self.fields.rejected)
+        for key in ('currents','sampled_currents','depth_uW','Br_depth_uW','Bz_sheet_uW'):
+            self.assertEqual(len(retry[key]), 11)
+            self.assertEqual(first[key], retry[key])
+        self.assertTrue(any('ScalarY' in line for line in self.logs))
 
     def test_closed_free_and_legacy_integrate(self):
         self.spec.update(experiment=12,fixed=False)

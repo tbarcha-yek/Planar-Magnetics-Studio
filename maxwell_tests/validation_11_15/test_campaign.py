@@ -133,6 +133,26 @@ class Launcher(unittest.TestCase):
     def read(self):
         return Path(self.run_case(self.desktop,"read"))
 
+    def test_partial_read_identifies_missing_channels_without_losing_heat(self):
+        self.build(11)
+        def partial(design, path, log, spec):
+            return dict(total_mW=spec["target"]["total_mW"],
+                        foil_mW=spec["target"]["foil_mW"], foil_source="OhmicLoss RZIntegrate",
+                        currents=None, depth_uW=None)
+        self.run_case.__globals__["module"] = lambda name: dict(read=partial)
+        out = self.read()
+        summary = out.read_text()
+        self.assertIn("OhmicLoss RZIntegrate", summary)
+        self.assertIn("Maxwell vs RZ   Largest foil loss difference L01  +0.000%", summary)
+        self.assertIn("Studio vs Maxwell   Largest foil loss difference L06  +0.459%", summary)
+        self.assertIn("Foil currents   unavailable", summary)
+        self.assertIn("REVIEW Six-slice depth unavailable", summary)
+        self.assertIn("REVIEW Current integrals unavailable", summary)
+        self.assertEqual(self.desktop.AddMessage.call_args.args[2], 1)
+        self.assertIn("run.log", self.desktop.AddMessage.call_args.args[3])
+        self.assertTrue((out.parent/"foils.csv").is_file())
+        self.d.Analyze.assert_not_called()
+
     def test_sweep_and_immutable_reads(self):
         for n in range(11,16):
             for k in ("S","Q","OPP","P"):

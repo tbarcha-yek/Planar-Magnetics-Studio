@@ -124,26 +124,35 @@ def _foil_heat(fields, report, reader, total, log):
     raise ValueError('Need a saved RZ solution with eleven foil or winding losses. See read log.')
 
 
+# The foil section and all sample points lie on x = r > 0, y = 0.
+# In this plane the cylindrical basis (r, phi, z) is exactly (+X, +Y, +Z).
+# Use the vector projection from 09. Keep the Cartesian calculator buttons
+# as an alternative. Cylindrical expression labels need not be CalcOp names.
+AXES = {'Phi': ('ScalarY', [0., 1., 0.]), 'R': ('ScalarX', [1., 0., 0.]),
+        'Z': ('ScalarZ', [0., 0., 1.])}
+
+
 def _select(fields, quantity, component, part, use_dot):
+    button, vector = AXES[component]
     fields.EnterQty(quantity)
     if use_dot:
-        fields.EnterVector({'ScalarPhi': [0., 1., 0.], 'ScalarR': [1., 0., 0.],
-                            'ScalarZ': [0., 0., 1.]}[component])
+        fields.EnterVector(list(vector))
         fields.CalcOp('Dot')
     else:
-        fields.CalcOp(component)
+        fields.CalcOp(button)
     fields.CalcOp(part)
 
 
 def _currents(fields, log):
-    for use_dot in (False, True):
+    for use_dot in (True, False):
+        method = 'Y projection' if use_dot else AXES['Phi'][0]
         try:
             rows = []
             for n in LAYERS:
                 parts = []
                 for part in ('Real', 'Imag'):
                     fields.CalcStack('clear')
-                    _select(fields, 'J', 'ScalarPhi', part, use_dot)
+                    _select(fields, 'J', 'Phi', part, use_dot)
                     fields.EnterSurf('Foil_L%02d' % n)
                     fields.CalcOp('Integrate')  # XY, no 2*pi*r
                     parts.append(_scalar(fields, 'A'))
@@ -153,21 +162,27 @@ def _currents(fields, log):
             largest = max(abs(i) for i in turns[1::2] + [sum(turns[0::4]), sum(turns[2::4])])
             if not .5 < largest < 3.:
                 raise ValueError('Implausible turn peak %.9g A. Check XY integration.' % largest)
+            log('Jphi section integrals via %s. All eleven foils read.' % method)
             return rows
         except Exception as exc:
-            log('Jphi section integral via %s unavailable. %s' %
-                ('Y projection' if use_dot else 'ScalarPhi', exc))
+            log('Jphi section integral via %s unavailable on L%02d (%s). %s' %
+                (method, n, part, exc))
         finally:
             fields.CalcStack('clear')
     return None
 
 
 def _export(fields, directory, pts, points, probe, quantity, component, log):
-    for use_dot in (False, True):
+    label = quantity + component
+    button = AXES[component][0]
+    # Keep the working ScalarZ export. Use direct projections for Jphi and Br.
+    first_dot = component != 'Z'
+    for use_dot in (first_dot, not first_dot):
+        method = 'Dot' if use_dot else button
         try:
             data = []
             for part in ('Real', 'Imag'):
-                name = quantity + component[6:] + ('_dot_' if use_dot else '_') + part + '.fld'
+                name = label + ('_dot_' if use_dot else '_') + part + '.fld'
                 path = os.path.join(directory, name)
                 fields.CalcStack('clear')
                 _select(fields, quantity, component, part, use_dot)
@@ -177,12 +192,14 @@ def _export(fields, directory, pts, points, probe, quantity, component, log):
                 data.append(probe['matched_values'](path, points))
             vals = [complex(a,b) for a,b in zip(*data)]
             if not any(vals):
-                raise ValueError('All %s samples were zero' % component)
+                raise ValueError('All %s samples were zero' % label)
+            log('%s via %s. Read %d complex samples.' % (label, method, len(vals)))
             return vals
         except Exception as exc:
-            if use_dot:
+            log('%s via %s unavailable (%s). %s' % (label, method, part, exc))
+            if use_dot != first_dot:
                 raise
-            log('Retrying %s with vector projection. %s' % (component, exc))
+            log('Retrying %s with %s.' % (label, button if use_dot else 'Dot'))
         finally:
             fields.CalcStack('clear')
 
@@ -199,12 +216,12 @@ def _sample(fields, out_dir, foil_mW, currents, log):
     log('Sampling saved fields into ' + directory)
     pts = os.path.join(directory, 'grid.pts')
     probe['write_points'](pts, points)
-    j = _export(fields, directory, pts, points, probe, 'J', 'ScalarPhi', log)
+    j = _export(fields, directory, pts, points, probe, 'J', 'Phi', log)
     # Br/Bz are optional. A J-only run still resolves six slices.
     br = bz = None
     try:
-        br = _export(fields, directory, pts, points, probe, 'B', 'ScalarR', log)
-        bz = _export(fields, directory, pts, points, probe, 'B', 'ScalarZ', log)
+        br = _export(fields, directory, pts, points, probe, 'B', 'R', log)
+        bz = _export(fields, directory, pts, points, probe, 'B', 'Z', log)
     except Exception as exc:
         log('No independent B reconstruction. %s' % exc)
 

@@ -192,6 +192,18 @@ def details(spec, data, check):
             model = spec["studio"][key]
             diff = optional(E["delta"](model,data[key]),"%+.3f%%")
             out.append("%-18s %12.7f   %9s" % (label,model,diff))
+    if spec["experiment"] in (11, 12):
+        out += ["", "RZ readback",
+                "Foil heat       " + (data.get("foil_source") or "unavailable"),
+                "Foil currents   " + (data.get("current_source") or "unavailable")]
+        if not data.get("depth_uW"):
+            out.append("REVIEW Six-slice depth unavailable. See this read folder's run.log.")
+        elif not (data.get("Br_depth_uW") and data.get("Bz_sheet_uW")):
+            out.append("REVIEW Jphi slices available. B reconstruction unavailable. See run.log.")
+        else:
+            out.append("Six-slice Jphi and Br/Bz reconstruction available.")
+        if data.get("current_source") == "48 x 6 sampled Jphi quadrature":
+            out.append("REVIEW Using sampled currents because section integrals were unavailable.")
     if data.get("depth_uW") and spec["target"]:
         out.append("Depth from six samples in uW      Maxwell       RZ sampled     RZ integrated")
         for i in (0,10,1,5):
@@ -207,8 +219,16 @@ def details(spec, data, check):
     if "foil_delta_pct" in check:
         errors = check["foil_delta_pct"]
         i = max(range(11),key=lambda k: abs(errors[k]))
-        out.append("Largest relative foil loss difference L%02d  %+.3f%%." % (i+1, errors[i]))
-        out.append("Foils within 5 percent   %d / 11" % sum(abs(x)<=5 for x in errors))
+        out.append("Maxwell vs RZ   Largest foil loss difference L%02d  %+.3f%%." % (i+1, errors[i]))
+        out.append("Maxwell vs RZ   Foils within 5 percent   %d / 11" % sum(abs(x)<=5 for x in errors))
+        if spec["experiment"] in (11, 12):
+            errors = [E["delta"](s, m) for s,m in zip(spec["studio"]["foil_mW"],data["foil_mW"])]
+            if len(errors) == 11 and None not in errors:
+                i = max(range(11),key=lambda k: abs(errors[k]))
+                out.append("Studio vs Maxwell   Largest foil loss difference L%02d  %+.3f%%." %
+                           (i+1, errors[i]))
+                out.append("Studio vs Maxwell   Foils within 5 percent   %d / 11" %
+                           sum(abs(x)<=5 for x in errors))
     if spec["fixed"]:
         out.append("Prescribed complex currents. This test bypasses current sharing.")
     if spec["experiment"] == 13:
@@ -319,7 +339,7 @@ def export(d, path, spec, log):
         lines.append("REVIEW matrix unavailable. Check the read log.")
     write(join(path,"summary.txt"),"\n".join(lines))
     save(join(path,"result.json"),record)
-    return join(path,"summary.txt")
+    return join(path,"summary.txt"), any(line.startswith("REVIEW ") for line in lines)
 
 
 def run(desktop, action):
@@ -366,11 +386,15 @@ def run(desktop, action):
                 raise ValueError("17 is for the 3D ring designs in 13 and 14 only")
             root = tempfile.mkdtemp(prefix=action+"_",dir=project)
             log(REVISION+"   "+spec["design"])
+            review = False
             if action=="read":
-                output = export(d,root,spec,log)
+                output, review = export(d,root,spec,log)
             else:
                 output = module("rings_read")["run_probes"](desktop,root,log,spec)
-            notify(0,"Read complete. "+output)
+            if review:
+                notify(1,"Read finished with items to review. See run.log beside "+output)
+            else:
+                notify(0,"Read complete. "+output)
         else:
             raise ValueError("Unknown campaign action")
         log("Output "+output)
