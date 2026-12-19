@@ -1,5 +1,9 @@
 # Maxwell transformer tests
 
+## PM_FWX_01 experiments 11–15
+
+[Download the complete 11–15 ZIP](validation_11_15/PM_FWX_01_11_15.zip) and follow the [run guide](validation_11_15/README.md). Start with **11_build_air_RZ.py** in AEDT 2026 R1, analyze Setup1, save, then run **16_read_active.py**. Builders create new projects and stop before analysis. The kit covers 2D air and closed-core controls, matched 3D rings, the ER return and the routed PCB with wall leads. No earlier solve is required.
+
 ## External circuit and foil currents
 
 [PM_FWX_01 external foil circuit](foil_circuit/PM_FWX_01_Foil_Circuit_v7.28.1.zip) uses a new T-Ω project, S1 at 1 A peak and P1 open. Open **Foil_Circuit** in the new project to inspect the P1 and S1 pages without solving. See the [schematic preview](foil_circuit/PM_FWX_01_Foil_Schematic_v7.28.1.svg). The 11 independent solid rings have ideal series and parallel links. Follow the [run guide](../FOIL_CIRCUIT.md) for the build, saved-field readback and Studio comparison. Keep the native PCB results separate.
