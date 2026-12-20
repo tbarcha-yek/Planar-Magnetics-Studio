@@ -2,7 +2,6 @@
 """Planar Magnetics Studio extreme cases. AEDT IronPython 2.7 and Python 3."""
 from __future__ import division
 import binascii
-import glob
 import io
 import json
 import os
@@ -87,8 +86,8 @@ def canonical(path):
     return os.path.normcase(os.path.realpath(os.path.abspath(path)))
 
 
-def active(desktop, root, spec):
-    p = desktop.GetActiveProject()
+def checked_design(p, root, spec):
+    """Check the exact project handle that the caller will operate on."""
     if (not p or canonical(p.GetPath()) != canonical(root) or p.GetName() != basename(root)
             or not os.path.isfile(join(root,basename(root)+".aedt"))):
         raise ValueError("Activate the original project in its generated folder.")
@@ -96,6 +95,10 @@ def active(desktop, root, spec):
     if not d or d.GetName().split(";")[-1] != spec["design"]:
         raise ValueError("Activate "+spec["design"]+" and try again.")
     return d
+
+
+def active(desktop, root, spec):
+    return checked_design(desktop.GetActiveProject(),root,spec)
 
 
 def check_manifest(path):
@@ -112,7 +115,11 @@ def check_manifest(path):
 def latest(path, log):
     """Keep the latest complete read per drive. Ignore stale or unrelated cases."""
     result = {}
-    for root in sorted(glob.glob(join(path, "X??_*"))):
+    # A real directory can contain '[' or ']' and must never become a glob.
+    for name in sorted(os.listdir(path)):
+        if not re.match(r"^X[0-9]{2}_",name):
+            continue
+        root = join(path,name)
         if not os.path.isfile(join(root,"case.json")):
             continue
         try:
@@ -120,7 +127,12 @@ def latest(path, log):
         except Exception as exc:
             log("CHECK Skipping "+basename(root)+"  "+str(exc))
             continue
-        for f in sorted(glob.glob(join(root, "read_*", "result.json"))):
+        for child in sorted(os.listdir(root)):
+            if not child.startswith("read_"):
+                continue
+            f = join(root,child,"result.json")
+            if not os.path.isfile(f):
+                continue
             try:
                 r = load(f)
                 if r["spec"] != s or r["project"] != basename(root) or r["folder"] != basename(dirname(f)):
@@ -174,8 +186,9 @@ def pairs(results, folder):
     csv(join(folder,"paired.csv"),rows)
 
 
-def plan(results, folder):
+def plan(results, folder, queue=None):
     keys = [tuple(k) for k in BOOK["screen"]]
+    pending = dict(((r["case"],r["drive"]),r) for r in (queue or []))
     all_rows = []
     snapshot = ["PM EXT 01   Studio "+BOOK["version"]+"   500 kHz   100 C",
                 "Percent errors relative to Maxwell. Leads and projected L are diagnostic.",
@@ -186,9 +199,11 @@ def plan(results, folder):
     for i,(code,drive) in enumerate(keys+sorted(set(results)-set(keys))):
         target = BOOK["cases"][code]["drives"][drive]["total_mW"]
         r = results.get((code,drive),{})
+        step = pending.get((code,drive),{})
+        status = r.get("status",step.get("status","PENDING"))
         grade = r.get("grade",{})
         total = r.get("data",{}).get("total_mW")
-        src = r["project"]+"/"+r["folder"] if r else ""
+        src = r["project"]+"/"+r["folder"] if r else step.get("project","")
         if r:
             detail = grade["rows"]
             if not all_rows:
@@ -208,19 +223,23 @@ def plan(results, folder):
                              fmt(errors.get("PCB")),fmt(errors.get("Leads")),matrix("R"),matrix("L"),
                              largest(r["spec"]["names"]),fmt(proj)))
         elif i<len(keys):
-            snapshot.append("%s %-4s pending" % (code,drive))
-        rows.append([i+1 if i<len(keys) else "", code, drive, r.get("status","PENDING"),
+            snapshot.append("%s %-4s %-7s %s" % (code,drive,status,step.get("action","")))
+        rows.append([i+1 if i<len(keys) else "", code, drive, status,
                      target, total, (100.*(target/total-1.) if total else None),
                      grade.get("max_error_pct"),grade.get("pass_drift_pct"),
-                     " | ".join(grade.get("missed",[])), " | ".join(grade.get("issues",[])),src])
+                     " | ".join(grade.get("missed",[])),
+                     " | ".join(grade.get("issues",[])) if r else step.get("detail",""),src])
     csv(join(folder,"screen.csv"),rows)
     pairs(results, folder)
     nxt = next_run(results)
     text = ("Next screen run   %s %s" % nxt if nxt else
             "All nine screen drives read. Review every MISS and REVIEW before drawing conclusions.")
+    csv(join(folder,"all_comparisons.csv"),all_rows or [
+        ["case","drive","status","source","metric","unit","maxwell","studio",
+         "studio_minus_maxwell","error_pct","role","result"]])
+    if queue is not None:
+        return snapshot
     write(join(folder,"overview.txt"),"\n".join(snapshot+["",text,""]))
-    if all_rows:
-        csv(join(folder,"all_comparisons.csv"),all_rows)
     return text
 
 
@@ -234,20 +253,39 @@ def build(desktop, root, spec, log):
     p = desktop.NewProject()
     if not p:
         raise RuntimeError("Could not create a project")
-    p.SaveAs(path,False)
+    if p.SaveAs(path,False) is False:
+        raise RuntimeError("Could not create project file.")
     if canonical(p.GetPath()) != canonical(root) or p.GetName()!=name:
         raise RuntimeError("Check project location before continuing.")
     module("native")["build"](p,spec["design"],spec,geom,log)
     p.SetActiveDesign(spec["design"])
     d = active(desktop,root,spec)
-    p.Save()
+    if p.Save() is False:
+        raise RuntimeError("Could not save project before validation.")
     if int(d.ValidateDesign()) != 1:
         for msg in desktop.GetMessages(name,spec["design"],2) or []:
             log(msg)
         raise ValueError("Maxwell validation failed. Inspect the errors before analysis.")
-    p.Save()
+    if p.Save() is False:
+        raise RuntimeError("Could not save validated project.")
     save(join(root,"case.json"),spec)
     return path
+
+
+def write_metrics(root, spec, data, check):
+    """Produce the case reports from measurements, including on a resumed run."""
+    csv(join(root,"comparison.csv"),check["rows"])
+    csv(join(root,"solid_loss_by_pass.csv"),[["pass","SolidLoss_mW"]]+(data.get("history_mW") or []))
+    if data.get("R_mohm") is not None and data.get("L_uH") is not None:
+        csv(join(root,"native_matrix.csv"),[["row","col","R_mohm","L_uH"]]+[
+            [a,b,data["R_mohm"][i][j],data["L_uH"][i][j]]
+            for i,a in enumerate(spec["names"]) for j,b in enumerate(spec["names"])])
+    output = join(root,"summary.txt")
+    lines = ["%s   %s   Studio %s   series %s   %d passes"%(spec["case"],spec["drive"],
+             spec["version"],spec["series"],spec["passes"]),
+             BOOK["cases"][spec["case"]]["title"]+"   500 kHz   100 C   peak A", "",check["summary"]]
+    write(output,"\n".join(lines)+"\n")
+    return output,lines
 
 
 def read(d, spec, root, log):
@@ -261,19 +299,9 @@ def read(d, spec, root, log):
             log("Optional "+method+" unavailable. "+str(exc))
     data = module("native")["read"](d,spec,geom,log)
     check = SCORE(spec,data)
-    csv(join(root,"comparison.csv"),check["rows"])
-    csv(join(root,"solid_loss_by_pass.csv"),[["pass","SolidLoss_mW"]]+data["history_mW"])
-    if data.get("R_mohm") is not None and data.get("L_uH") is not None:
-        csv(join(root,"native_matrix.csv"),[["row","col","R_mohm","L_uH"]]+[
-            [a,b,data["R_mohm"][i][j],data["L_uH"][i][j]]
-            for i,a in enumerate(spec["names"]) for j,b in enumerate(spec["names"])])
     record = dict(time=time.time(),spec=spec,project=basename(dirname(root)),folder=basename(root),
                   status=check["status"],data=data)
-    output = join(root,"summary.txt")
-    lines = ["%s   %s   Studio %s   series %s   %d passes"%(spec["case"],spec["drive"],
-             spec["version"],spec["series"],spec["passes"]),
-             BOOK["cases"][spec["case"]]["title"]+"   500 kHz   100 C   peak A", "",check["summary"]]
-    write(output,"\n".join(lines)+"\n")
+    output,lines = write_metrics(root,spec,data,check)
     save(join(root,"result.json"),record)
     results = latest(dirname(dirname(root)),log)
     nxt = plan(results,root)

@@ -26,7 +26,7 @@ def build(destination):
             files[name] = (HERE / name).read_bytes()
     files["START_HERE.html"] = render(book).encode("utf-8")
     destination.mkdir(parents=True, exist_ok=True)
-    path = destination / "PM_Extreme_Validation_r2.zip"
+    path = destination / "PM_Extreme_Validation_r3.zip"
     for name, content in files.items():
         if name.endswith(".py"):
             tree = ast.parse(content, filename=name)
@@ -43,8 +43,16 @@ def build(destination):
     with ZipFile(path) as z:
         assert z.testzip() is None and len(z.namelist()) == len(files)
         assert all(z.read("PM_Extreme/"+name) == value for name,value in files.items())
-    (destination / "PM_Extreme_Guide_r2.html").write_bytes(files["START_HERE.html"])
-    print(path, len(files), "files")
+    (destination / "PM_Extreme_Guide_r3.html").write_bytes(files["START_HERE.html"])
+    patch = destination / "PM_Extreme_Update_r3.zip"
+    with ZipFile(patch,"w") as z:
+        for name in ("04_run_overnight.py","campaign.py","native.py","README.md","START_HERE.html"):
+            info = ZipInfo(name, date_time=(2026,12,19,0,0,0))
+            info.external_attr = 0o100644 << 16
+            z.writestr(info,files[name],compress_type=ZIP_DEFLATED,compresslevel=9)
+    with ZipFile(patch) as z:
+        assert z.testzip() is None and all(z.read(name)==files[name] for name in z.namelist())
+    print(path,len(files),"files",patch)
 
 
 if __name__=="__main__":

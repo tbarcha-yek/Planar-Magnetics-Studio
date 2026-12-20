@@ -1,12 +1,13 @@
 """Offline batch integration. Use the real campaign, score, queue, reports and paths."""
 import csv
+import io
 import json
 from pathlib import Path
 import runpy
 import shutil
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
@@ -232,3 +233,145 @@ class Overnight(unittest.TestCase):
         (self.folder/"STOP.txt").touch()
         self.assertEqual([r["status"] for r in self.batch()], ["PENDING"]*9)
         self.desktop.NewProject.assert_not_called()
+
+    def test_postsolve_message_query_failure_does_not_discard_solution(self):
+        first = SCREEN[0]
+        failed_queries = []
+
+        def messages(name, design, level):
+            p = self.open[name]
+            if p.key == first and p.solved:
+                failed_queries.append(name)
+                raise RuntimeError("Message Manager unavailable")
+            return []
+
+        self.desktop.GetMessages.side_effect = messages
+        rows = self.batch()
+        self.assertTrue(failed_queries)
+        self.assertEqual([e for e, k in self.events if k == first],
+                         ["build", "solve", "save", "read", "close"])
+        self.assertTrue((self.root/rows[0]["project"]/rows[0]["read_folder"]/"result.json").exists())
+        self.assertEqual([r["status"] for r in rows[1:]], ["PASS"]*8)
+
+    def test_reported_solver_error_preserves_returned_solution(self):
+        self.faults[SCREEN[0]] = "message"
+        rows = self.batch()
+        self.assertEqual([r["status"] for r in rows], ["ERROR"] + ["PASS"]*8)
+        self.assertEqual([e for e, k in self.events if k == SCREEN[0]],
+                         ["build", "solve", "save", "close"])
+
+    def test_project_switch_cannot_save_an_unrelated_project(self):
+        # r2 fetched an unchecked handle immediately after checking the active
+        # project. Simulate AEDT returning a different handle on that query.
+        def switch():
+            if self.desktop.GetActiveProject.call_count == 4:
+                return self.user
+            return self.active
+
+        self.desktop.GetActiveProject.side_effect = switch
+        rows = self.batch()
+        self.assertGreaterEqual(self.desktop.GetActiveProject.call_count, 4)
+        self.user.Save.assert_not_called()
+        self.assertEqual([r["status"] for r in rows[1:]], ["PASS"]*8)
+
+    def test_locked_progress_log_does_not_abort_queue(self):
+        original = io.open
+        locked = []
+
+        def lock_after_first_solve(path, *args, **kwargs):
+            if str(path).endswith("overnight.log") and ("solve", SCREEN[0]) in self.events:
+                locked.append(path)
+                raise PermissionError("Log in use")
+            return original(path, *args, **kwargs)
+
+        with patch.object(io, "open", side_effect=lock_after_first_solve):
+            rows = self.batch()
+        self.assertTrue(locked)
+        self.assertEqual([r["status"] for r in rows], ["PASS"]*9)
+        self.assertEqual([k for e, k in self.events if e == "save"], SCREEN)
+
+    def test_resume_in_literal_bracket_directory(self):
+        kit = self.folder/"PM [trial]"
+        kit.mkdir()
+        for item in self.folder.iterdir():
+            if item != kit:
+                item.rename(kit/item.name)
+        self.root = kit/self.root.relative_to(self.folder)
+        self.folder = kit
+        self.settings = kit/"settings.json"
+        self.assertEqual([r["status"] for r in self.batch()], ["PASS"]*9)
+        self.assertEqual([r["action"] for r in self.batch()], ["SKIP"]*9)
+        self.assertEqual(self.events, [])
+
+    def test_status_screen_archive_agree_after_errors(self):
+        self.faults = {SCREEN[0]: "invalid", SCREEN[3]: "solve", SCREEN[5]: "review",
+                       SCREEN[6]: "miss", SCREEN[8]: "read"}
+        rows = self.batch()
+        report = self.root/"overnight"
+        with ZipFile(report/"reports.zip") as z:
+            for f in ("status.csv","screen.csv","overview.txt","all_comparisons.csv"):
+                self.assertEqual(z.read(f),(report/f).read_bytes())
+            screen = list(csv.DictReader(io.StringIO(z.read("screen.csv").decode())))
+            self.assertEqual([r["status"] for r in rows],[r["status"] for r in screen])
+            self.assertIn("Synthetic solver exception",screen[3]["issues"])
+            self.assertIn("ERROR 3",z.read("overview.txt").decode())
+            self.assertIn("REVIEW 1",z.read("overview.txt").decode())
+        self.assertNotIn("Snapshot failed",(report/"overnight.log").read_text())
+
+    def test_resume_recovers_missing_tables_and_summary_without_solving(self):
+        self.batch()
+        archived = self.root/"overnight"/"reports.zip"
+        with ZipFile(archived) as z:
+            matrix = z.read("X07_P/native_matrix.csv")
+        case = next(self.root.glob("X07_P_*/read_*"))
+        for f in ("native_matrix.csv","summary.txt","comparison.csv"):
+            (case/f).unlink()
+        self.batch()
+        self.assertFalse(self.events)
+        with ZipFile(archived) as z:
+            self.assertEqual(matrix,z.read("X07_P/native_matrix.csv"))
+            self.assertIn(b"X07",z.read("X07_P/summary.txt"))
+            self.assertIn(b"Terminal",z.read("X07_P/comparison.csv"))
+        self.assertFalse((case/"native_matrix.csv").exists())
+
+    def test_preserve_previous_report_when_stopped_at_start(self):
+        self.faults = {k:"review" for k in SCREEN}
+        self.batch()
+        path = self.root/"overnight"/"reports.zip"
+        original = path.read_bytes()
+        (self.folder/"STOP.txt").touch()
+        self.batch()
+        self.assertEqual(path.read_bytes(),original)
+        self.assertFalse(self.events)
+
+    def test_locked_zip_retains_last_snapshot_and_new_alternate(self):
+        path = self.root/"overnight"/"reports.zip"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"old")
+        import os
+        replace = os.replace
+        def locked(source, target):
+            if Path(target) == path:
+                raise PermissionError("in use")
+            replace(source,target)
+        with patch.object(os,"replace",side_effect=locked):
+            self.assertEqual([r["status"] for r in self.batch()],["PASS"]*9)
+        self.assertEqual(path.read_bytes(),b"old")
+        alternate, = path.parent.glob("reports_*.zip")
+        with ZipFile(alternate) as z:
+            self.assertIn(b"PASS 9",z.read("overview.txt"))
+        self.assertIn(alternate.name,(path.parent/"overnight.log").read_text())
+
+    def test_save_error_reported_with_void_api_return(self):
+        def errors(name, design, level):
+            p = self.open[name]
+            if p.key == SCREEN[2] and p.saved:
+                return ["Disk error while saving"]
+            return []
+        self.desktop.GetMessages.side_effect = errors
+        rows = self.batch()
+        self.assertEqual(rows[2]["status"],"ERROR")
+        self.assertEqual(rows[2]["action"],"SAVE")
+        self.assertIn(rows[2]["project"],self.open)
+        self.assertNotIn(("read", SCREEN[2]), self.events)
+        self.assertEqual(rows[-1]["status"],"PASS")

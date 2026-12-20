@@ -1,13 +1,13 @@
-# Extreme-case validation · revision 2
+# Extreme-case validation · revision 3
 
 Eight independent board designs, nine initial solves and 43 available drive combinations. Studio 7.30.0 preview predictions are frozen in `catalog.json`. No Maxwell measurements are bundled. Each case folder contains the matching Studio design (`studio.json`) and native geometry code. No previous project, PM15 kit, PyAEDT installation or Studio installation is needed to run the scripts in AEDT.
 
 ## Overnight queue
 
-1. Extract the complete kit to a short writable location with space for nine saved field solutions. If you already extracted revision 1, copying only `04_run_overnight.py` beside its `campaign.py` also works. Keep your existing `runs` and `settings.json`.
+1. Extract the complete kit to a short writable location with space for nine saved field solutions. For an existing r1 or r2 kit, wait until the previous script exits. Copy the matching `04_run_overnight.py`, `campaign.py` and `native.py` together into that kit, or extract the r3 update ZIP directly beside `01_build_next.py`. Keep `runs` and `settings.json`. Do not swap files during a solve.
 2. In AEDT 2026 R1.4 choose **Tools → Run Script → 04_run_overnight.py** once. The script immediately starts the nine cases below in order. It builds, validates, analyzes Setup1, saves the solved project, reads the fields and matrices, and requests a normal close of each generated project. No manual Analyze or read steps are needed.
 3. Watch the first build enter SOLVE in `status.csv` or Message Manager. Leave AEDT running with a license available, enough disk space and sleep disabled. Use a dedicated session. Keep the project selection, calculator and files undisturbed. Avoid opening reports in programs that lock files until the run ends.
-4. In the morning open `runs/series_A/p12/overnight/overview.txt` for the default settings. Check `status.csv` for each stage and outcome and `overnight.log` for timestamps and errors. The script refreshes `reports.zip` after each case with the current overview, comparisons and available per-case numerical reports. Fields, AEDT projects, logs and raw JSON stay outside the ZIP. Inspect the reports before sharing.
+4. In the morning open `runs/series_A/p12/overnight/overview.txt` for the default settings. Check `status.csv` for each stage and outcome and `overnight.log` for timestamps and errors. The script refreshes `reports.zip` after each case with the current overview, comparisons and available per-case numerical reports. Fields, AEDT projects, logs and raw JSON stay outside the ZIP. If reports.zip is locked, check Message Manager for an alternate reports_*.zip at the end. Inspect the reports before sharing.
 
 The defaults are series A and 12 passes. Script 04 reads only `series` and `passes` from settings and always uses the nine screen drives. Each case gets one attempt per invocation. A handled build, solve, save or read error is recorded as ERROR and the queue advances. A modal prompt, hung solver, crash, exhausted disk or license interruption can still block unattended progress. The script cannot dismiss dialogs or force-stop a solver.
 
@@ -15,6 +15,14 @@ The defaults are series A and 12 passes. Script 04 reads only `series` and `pass
 - **Pause** by placing an empty `STOP.txt` beside the launcher. The current drive finishes first. Remove the file and rerun 04 to resume. The empty `overnight.lock` file can stay in place. The active lock releases on exit.
 - **Start a fresh series** by changing `series` to a new identifier. For one 16-pass follow-up, use script 03 as described below. Setting 16 with script 04 starts a separate nine-drive queue.
 - **Interpret the results** using the target and convergence checks below. FINISHED means the queue reached its end. Check all nine statuses before treating it as successful. If an aggregate file is locked or absent, the individual project and read folders remain the primary records.
+
+## Changes in revision 3
+
+- The launcher saves through a verified project handle. Solver errors reported after analysis still prevent grading. When it cannot confirm the solve or save, the launcher leaves the generated project open for recovery.
+- Temporary Message Manager or log failures no longer interrupt a successful solve. Check the logs and Message Manager for warnings. A locked or unavailable output folder can still prevent saving data.
+- Paths containing square brackets resume normally. The batch screen and status tables agree on failed runs. On resume, the ZIP regenerates missing numerical tables from the saved raw results. Previous read folders remain intact.
+- X07 now checks the difference between input and return current against 2 mA at 0.1 A peak. If you already read X07 with r1 or r2, use 02 in the saved X07 design to apply the stricter check without re-solving. Old completed results keep their original return-current check until re-read.
+- The drive vectors, projects to build, mesh settings, geometry and frozen Studio predictions match revision 2. The r3 changes were tested offline with simulated AEDT calls. Native AEDT execution is still required to confirm compatibility.
 
 ## Manual alternative
 

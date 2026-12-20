@@ -81,6 +81,8 @@ class Model:
         names, ports = self.names, self.spec["ports"]
         pos = 1. if self.geom["POSITIVE_END"] == "OUT" else -1.
         samples = [sign*v*.001 for port in ports for sign in (-pos, pos) for v in port]
+        if fault == "inductor_return":
+            samples[0] = -0.085 * 0.001
         for fraction in (1., .75, .25):
             samples.extend(fraction*(i+1)*self.geom["SIGMA_CU"]/500. for i in range(len(names)))
         self.report.GetAvailableReportTypes.return_value = ["AC Magnetic"]
@@ -226,3 +228,11 @@ class NativeCampaign(unittest.TestCase):
             self.assertAlmostEqual(data["leads_mW"][0], .25)
             self.assertFalse(model.groups["Non Model"])
             self.assertEqual(model.fr.DeleteNamedExpr.call_count, 14)
+
+    def test_inductor_rejects_fifteen_percent_return_imbalance(self):
+        model = Model(fixture(1),[[0.1,0.]])
+        model.build()
+        model.fields("inductor_return")
+        data = model.read()
+        self.assertAlmostEqual(data["ports"][0][0],0.1)
+        self.assertTrue(any("mismatch" in e and "0.002 A" in e for e in data["flags"]))

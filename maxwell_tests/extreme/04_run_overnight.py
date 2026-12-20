@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Run all nine extreme screen drives in AEDT 2026 R1.4, one at a time.
 
-Place beside campaign.py in the extracted PM_Extreme kit. Tools > Run Script
+Use the matching revision 3 PM_Extreme kit. Tools > Run Script
 starts the queue immediately. Leave STOP.txt beside this file for a clean
 stop between drives. Remove it and rerun to resume. Never launches AEDT
 from the command line, saves another project or deletes previous solutions.
@@ -23,6 +23,7 @@ SCREEN = [("X01","OPP"), ("X02","OPP"), ("X01","P"), ("X03","P"),
           ("X04","OPP"), ("X08","OPP"), ("X05","MIX"), ("X06","P"), ("X07","P")]
 COLUMNS = ["run","case","drive","status","action","seconds","project","read_folder","detail"]
 COMPLETE = ("PASS","MISS")
+IRON = sys.platform == "cli" or (os.name == "nt" and "IronPython" in sys.version)
 
 
 def stamp():
@@ -39,7 +40,7 @@ def message(desktop, level, text):
 @contextmanager
 def queue_lock(path):
     # OS-level exclusion releases automatically even after a crashed process.
-    if sys.platform == "cli" or (os.name == "nt" and "IronPython" in sys.version):
+    if IRON:
         from System.IO import File, FileAccess, FileMode, FileShare
         try:
             f = File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
@@ -85,32 +86,39 @@ def close_owned(desktop, c, root, before, log):
         log(u"CHECK Could not close the generated project. %s" % exc)
 
 
-def solve(desktop, design, name, log):
-    # native.build verifies the design has exactly one setup, Setup1.
-    # Both entry points block by default. Never issue a second solve on failure.
-    def errors():
+def errors(desktop, name, log):
+    try:
         return [u"%s"%v for v in (desktop.GetMessages(name, "", 2) or [])]
-    before = errors()
+    except Exception as exc:
+        log(u"CHECK Message Manager unavailable. %s"%exc)
+        return None
+
+
+def new_errors(before, after):
+    # Duplicate messages can be meaningful. Subtract only the old occurrences.
+    new = list(after or [])
+    for old in before or []:
+        if old in new:
+            new.remove(old)
+    return new
+
+
+def solve(design):
+    # native.build verifies the design has exactly one setup, Setup1.
+    # Both entry points block by default. Never repeat a solve on an exception.
     try:
         analyze = design.Analyze
     except AttributeError:
         analyze = None
+    return analyze("Setup1") if analyze is not None else design.AnalyzeAll()
+
+
+def append_log(desktop, c, filename, line):
+    # An open log viewer or a sharing violation must not prevent a save.
     try:
-        result = analyze("Setup1") if analyze is not None else design.AnalyzeAll()
-    finally:
-        new = errors()
-        for old in before:
-            if old in new:
-                new.remove(old)
-        for entry in new:
-            log(u"AEDT error   "+entry)
-    log("Analyze returned %s." % result)
-    # Some automation bindings return a success boolean instead of an integer.
-    # False and integer 0 compare equal in Python but have opposite meanings.
-    if result is False or (result is not None and result is not True and result != 0):
-        raise RuntimeError("Setup1 returned %s." % result)
-    if new:
-        raise RuntimeError(u"Setup1 reported an error. "+new[0])
+        c["write"](filename,u"%s\n"%line,"a")
+    except Exception as exc:
+        message(desktop,1,u"CHECK Cannot write %s. %s   %s"%(filename,exc,line))
 
 
 def one(desktop, c, path, spec, row, update, log):
@@ -122,31 +130,57 @@ def one(desktop, c, path, spec, row, update, log):
     os.mkdir(root)
     row["project"] = name
     def build_log(line):
-        c["write"](join(root,"run.log"),u"%s\n"%line,"a")
+        append_log(desktop,c,join(root,"run.log"),line)
     def stage(label):
         row["action"] = label
         log("%d/9   %s   %s" % (row["run"],name,label))
         update()
-    saved = False
+    may_close = True
     try:
         stage("BUILD")
         c["build"](desktop,root,spec,build_log)
         saved_spec = c["check_manifest"](root)
-        design = c["active"](desktop,root,saved_spec)
-        stage("SOLVE")
-        solve(desktop,design,name,build_log)
-        stage("SAVE")
-        c["active"](desktop,root,saved_spec)
+        # Keep the original generated handle. Never save whichever project
+        # happens to be active when a long solve finishes.
         p = desktop.GetActiveProject()
+        design = c["checked_design"](p,root,saved_spec)
+        stage("SOLVE")
+        before_solve = errors(desktop,name,build_log)
+        may_close = False
+        try:
+            status = solve(design)
+        except Exception:
+            for line in new_errors(before_solve,errors(desktop,name,build_log)):
+                build_log(u"AEDT error   "+line)
+            raise
+        after_solve = errors(desktop,name,build_log)
+        # Save before classifying a returned solve, even on a reported error.
+        # A failed save leaves this project open for manual recovery.
+        row["action"] = "SAVE"
+        c["checked_design"](p,root,saved_spec)
         if p.Save() is False:
             raise RuntimeError("Could not save the solved project.")
-        saved = True
+        after_save = errors(desktop,name,build_log)
+        save_errors = new_errors(after_solve,after_save)
+        if save_errors:
+            raise RuntimeError(u"AEDT error when saving. "+save_errors[0])
+        may_close = True
+        row["action"] = "SOLVE"
+        faults = new_errors(before_solve,after_solve)
+        for line in faults:
+            build_log(u"AEDT error   "+line)
+        build_log("Analyze returned %s. Project saved."%status)
+        # Some bindings use boolean success. Integer zero means success too.
+        if status is False or (status is not None and status is not True and status != 0):
+            raise RuntimeError("Setup1 returned %s."%status)
+        if faults:
+            raise RuntimeError(u"Setup1 reported an error. "+faults[0])
         stage("READ")
         design = c["active"](desktop,root,saved_spec)
         folder = tempfile.mkdtemp(prefix="read_",dir=root)
         row["read_folder"] = basename(folder)
         def read_log(line):
-            c["write"](join(folder,"run.log"),u"%s\n"%line,"a")
+            append_log(desktop,c,join(folder,"run.log"),line)
         summary,status,_ = c["read"](design,saved_spec,folder,read_log)
         read_log("Output "+summary)
         rec = c["load"](join(folder,"result.json"))
@@ -162,8 +196,8 @@ def one(desktop, c, path, spec, row, update, log):
         build_log(traceback.format_exc())
         raise
     finally:
-        if row["action"] == "SAVE" and not saved:
-            log("CHECK Save failed. Leaving this project open for recovery.")
+        if not may_close:
+            log("CHECK Solve or save not confirmed. Leaving "+name+" open for recovery.")
         else:
             close_owned(desktop,c,root,before,log)
 
@@ -180,27 +214,34 @@ def describe(row,record,action):
                detail=u" | ".join(grade["issues"]+grade["missed"]))
 
 
+def publish(src, dest):
+    """Replace a finished report in one operation on the same volume."""
+    if hasattr(os,"replace"):
+        os.replace(src,dest)
+    elif IRON and os.path.exists(dest):
+        from System.IO import File
+        File.Replace(src,dest,None)
+    else:
+        os.rename(src,dest)
+
+
 def reports(c, path, out, rows, records, state, log):
     # Build each snapshot in a new directory. Keep per-case reads independent
     # of these convenience copies, even if a user opens an older CSV in Excel.
     temp = tempfile.mkdtemp(prefix="snapshot_",dir=out)
     try:
-        c["plan"](records,temp)
+        table = c["plan"](records,temp,rows)
         c["csv"](join(temp,"status.csv"),[COLUMNS]+[[r[k] for k in COLUMNS] for r in rows])
         summary = join(temp,"overview.txt")
-        with open(summary,"rb") as f:
-            table = f.read().decode("utf-8").splitlines()[:4+len(SCREEN)]
         details = []
-        for i,row in enumerate(rows):
-            status = row["status"]
-            if status in ("ERROR","RUNNING","PENDING"):
-                table[4+i] = "%s %-4s %-7s %s"%(row["case"],row["drive"],status,row["action"])
+        for row in rows:
             if row["detail"]:
-                details.append(u"%s %-4s %s  %s"%(row["case"],row["drive"],status,row["detail"]))
+                details.append(u"%s %-4s %s  %s"%(row["case"],row["drive"],row["status"],row["detail"]))
         lines = ["PM Extreme   "+state+"   "+stamp(),counts(rows),""]+table
         lines += ["","REVIEW or ERROR requires investigation. MISS marks a measured target outside 5%."]+details
         c["write"](summary,u"\n".join(lines)+u"\n")
         names = sorted(os.listdir(temp))
+        archive = None
         try:
             import zipfile
             with zipfile.ZipFile(join(temp,"reports.zip"),"w",zipfile.ZIP_STORED) as z:
@@ -208,17 +249,33 @@ def reports(c, path, out, rows, records, state, log):
                     z.write(join(temp,f),f)
                 for key,r in sorted(records.items()):
                     src = join(path,r["project"],r["folder"])
-                    for f in ("summary.txt","comparison.csv","native_matrix.csv","solid_loss_by_pass.csv"):
-                        if os.path.isfile(join(src,f)):
-                            z.write(join(src,f),"%s_%s/%s"%(key[0],key[1],f))
+                    # Rebuild tables from the checked raw record, even if a
+                    # previous CSV is open in Excel or missing on resume.
+                    sub = join(temp,"%s_%s"%key)
+                    os.mkdir(sub)
+                    c["write_metrics"](sub,r["spec"],r["data"],r["grade"])
+                    for f in sorted(os.listdir(sub)):
+                        source = join(sub,f)
+                        if f == "summary.txt" and os.path.isfile(join(src,f)):
+                            source = join(src,f)
+                        z.write(source,"%s_%s/%s"%(key[0],key[1],f))
             names.append("reports.zip")
+            archive = join(out,"reports.zip")
         except Exception as exc:
             log(u"CHECK Report ZIP unavailable. Individual reports retained. %s"%exc)
         for f in names:
             try:
-                shutil.copyfile(join(temp,f),join(out,f))
+                publish(join(temp,f),join(out,f))
             except Exception as exc:
                 log(u"CHECK Could not refresh %s. %s"%(f,exc))
+                if f == "reports.zip":
+                    archive = None
+                    if state in ("FINISHED","STOPPED"):
+                        alternate = join(out,"reports_"+uuid.uuid4().hex[:8]+".zip")
+                        os.rename(join(temp,f),alternate)
+                        archive = alternate
+                        log(u"CHECK Use the new report archive "+archive)
+        return archive
     finally:
         shutil.rmtree(temp,ignore_errors=True)
 
@@ -226,9 +283,12 @@ def reports(c, path, out, rows, records, state, log):
 def execute(desktop, c, path, out, series, passes):
     def log(text):
         line = u"%s   %s"%(stamp(),text)
-        c["write"](join(out,"overnight.log"),line+u"\n","a")
+        append_log(desktop,c,join(out,"overnight.log"),line)
         message(desktop,0,line)
     log("Starting nine-drive queue. Series %s, %d passes."%(series,passes))
+    if os.path.isfile(join(HERE,"STOP.txt")) and os.path.isfile(join(out,"status.csv")):
+        log("STOP.txt found. Existing reports preserved. Remove STOP.txt to resume.")
+        return out
     rows = []
     latest = c["latest"](path,log)
     records = {}
@@ -248,7 +308,7 @@ def execute(desktop, c, path, out, series, passes):
 
     def snapshot(state):
         try:
-            reports(c,path,out,rows,records,state,log)
+            return reports(c,path,out,rows,records,state,log)
         except Exception:
             log(u"CHECK Snapshot failed. See original reads. "+traceback.format_exc())
 
@@ -277,16 +337,20 @@ def execute(desktop, c, path, out, series, passes):
         log("%d/9   %s %s   %s   %.1f s"%(row["run"],key[0],key[1],row["status"],row["seconds"]))
         update()
         snapshot("IN PROGRESS")
-    snapshot(state)
+    archive = snapshot(state)
     log(state+"   "+counts(rows))
-    message(desktop,1 if any(r["status"]!="PASS" for r in rows) else 0,
-            state+"   "+counts(rows)+"   "+out)
+    if not archive:
+        log("CHECK No updated archive. Use the individual project reads.")
+    message(desktop,1 if not archive or any(r["status"]!="PASS" for r in rows) else 0,
+            state+"   "+counts(rows)+"   "+(archive or out))
     return out
 
 
 def run(desktop):
     try:
         c = runpy.run_path(join(HERE,"campaign.py"))
+        if "checked_design" not in c or "write_metrics" not in c:
+            raise ValueError("Extract the full r3 update beside this launcher, including campaign.py and native.py.")
         if list(map(tuple,c["BOOK"]["screen"])) != SCREEN:
             raise ValueError("Wrong campaign. Use the original nine-drive catalog.")
         cfg = c["load"](join(HERE,"settings.json"))

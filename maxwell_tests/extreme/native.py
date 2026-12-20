@@ -261,7 +261,7 @@ def _ports(d, ed, spec, geom, log, flag):
     r = geom["PIN_RADIUS_MM"]
     centers = dict((tag, (float(x[:-2]), float(y[:-2]))) for tag, x, y in geom["WALL_PINS"])
     values = []
-    for name in spec["names"]:
+    for name,port in zip(spec["names"],spec["ports"]):
         xy = [centers[name+"_"+end] for end in ("IN", "OUT")]
         # A separating coordinate must exist for the rectangular cut.
         # EnterVol/Domain restricts J to this winding alone.
@@ -276,8 +276,13 @@ def _ports(d, ed, spec, geom, log, flag):
                         for op in ("Real", "Imag")]
             signed[end] = complex(a, b)
             log("Downward %s_%s = %.9g %+.9gj A peak." % (name, end, a, b))
-        if abs(signed["IN"]+signed["OUT"]) > .02:
-            flag(name+" lead current mismatch exceeds 0.02 A")
+        # Bound the discrepancy by 2% of drive, keeping the 20 mA cap
+        # for strong drives and the absolute limit on open windings.
+        drive = abs(complex(*port))
+        limit = min(.02,.02*drive) if drive else .02
+        mismatch = abs(signed["IN"]+signed["OUT"])
+        if mismatch > limit + 1.e-12:
+            flag("%s lead current mismatch %.7g A exceeds %.7g A"%(name,mismatch,limit))
         positive = signed[geom["POSITIVE_END"]]
         values.append([positive.real, positive.imag])
     return values
