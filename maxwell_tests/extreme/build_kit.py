@@ -8,7 +8,8 @@ from guide import render
 
 HERE = Path(__file__).resolve().parent
 FILES = ["README.md", "settings.json", "catalog.json", "01_build_next.py",
-         "02_read_active.py", "03_build_selected.py", "04_run_overnight.py", "campaign.py",
+         "02_read_active.py", "03_build_selected.py", "04_run_overnight.py",
+         "05_run_followups.py", "06_run_mesh_study.py", "campaign.py",
          "native.py", "native_fields.py", "score.py", "crosscheck.py"]
 
 

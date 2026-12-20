@@ -16,6 +16,40 @@ The defaults are series A and 12 passes. Script 04 reads only `series` and `pass
 - **Start a fresh series** by changing `series` to a new identifier. For one 16-pass follow-up, use script 03 as described below. Setting 16 with script 04 starts a separate nine-drive queue.
 - **Interpret the results** using the target and convergence checks below. FINISHED means the queue reached its end. Check all nine statuses before treating it as successful. If an aggregate file is locked or absent, the individual project and read folders remain the primary records.
 
+## Mesh study for X01 and X02 · experiments 06–10
+
+After 04 or 05 exits, put [06_run_mesh_study.py](06_run_mesh_study.py) beside `04_run_overnight.py` in the same revision 4 folder. This is the only new file required for the study. It uses the original case files and reads any usable series A, 12-pass OPP results. Leave `settings.json` and the original `runs` folder in place.
+
+1. In AEDT 2026 R1.4, open **Tools → Options → General Options → Desktop Configuration → Beta Options**. Enable **Maxwell 3D AC Magnetic Solution Refinement Control** for the loss-weight experiment. See [Ansys AC Magnetic Solver Settings](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v261/en/Subsystems/Maxwell/Content/Maxwell/ACMagneticSolverSettings.htm).
+2. Use a dedicated session with enough disk space for ten field solutions. Finish any Fields Calculator work first. Choose **Tools → Run Script → 06_run_mesh_study.py** once. It immediately builds, validates, solves, saves and reads X01 then X02 for each row below. The shared lock prevents 04, 05 and 06 from running together in this kit.
+3. Watch `runs/series_A/mesh_06_10/status.csv` or Message Manager. Place `STOP.txt` beside the launcher to pause after a job. Remove it and rerun 06 to resume. The launcher rechecks saved reads and skips valid READ results, including Studio misses. It retries incomplete, REVIEW or failed cases in fresh project folders. Diagnose repeated warnings before relaunching. No solved project is overwritten.
+4. Inspect **`runs/series_A/mesh_06_10/reports.zip`**. If the ZIP is locked, the final Message Manager entry identifies an alternate archive. Individual reports and logs remain in the study folder. The ZIP includes available native mesh and convergence exports, which can contain local metadata. Inspect before sharing.
+
+| Experiment | Model | Mesh request | Compare with |
+| --- | --- | --- | --- |
+| 06 | 2D axisymmetric rings | 11.5 µm maximum copper element length, 8 passes | Independent annular FEM |
+| 07 | Same rings and currents | 5.75 µm maximum copper element length, 8 passes | 06, total and each foil |
+| 08 | 3D closed rings | 0.50 mm copper length limit, 12 passes, energy weighting | 07, including each signed current |
+| 09 | Full PCB | 12 passes, energy weighting, three layers over 30 µm from each broad face of the two interface foils, 0.25 mm surface limit | Original 12-pass PCB |
+| 10 | Full PCB | 12 passes, original mesh without the 09 face operation, loss weight 1 | Original 12-pass PCB |
+
+All ten jobs use 500 kHz, copper at 100 °C and opposing peak drive (+1 A on four primary turns and −2 A on two secondary turns). X02 leaves L05–L07 empty. The ring controls use identical, prescribed complex currents within each case. The independent FEM enforces equal voltage across parallel rings. Neither the FEM heat nor Studio predictions fill missing Maxwell measurements. The full PCBs use the original ER geometry, pins and vias, so Maxwell determines current sharing. The 3D models request displacement current off.
+
+### Interpreting the results
+
+- **READ** means the data passed extraction checks. **REVIEW** flags suspect or incomplete evidence. **ERROR** identifies the failed stage. The separate Studio 5% grade applies only to the PCBs. Check the final two changes in SolidLoss (0.5% limit) and inspect any missing pass history.
+- `overview.txt` applies the **below 1%** refinement criterion to the total and every individual foil between 06 and 07. Compare 07 with 08 only after checking that criterion. The remote boundaries differ slightly in shape, a cylinder in RZ and a cube in 3D, both extending to 120 mm. Ring agreement alone cannot establish convergence at the PCB terminals or vias.
+- `results.csv` records the requested and observed loss weights. A blank observation means unknown. Experiment 10 requires confirmation before and after solving. Missing confirmation yields REVIEW. Inspect **Setup1 → Solver** for the original and new designs before attributing a change to weighting. Weight 0 is energy-only, 1 is loss-only. An unverified default can confound the comparison.
+- For 09, verify Mesh Feedback and a section through L04 and L05 (X01) or L04 and L08 (X02). Four confirmed face assignments prove where the request was applied. Actual tetrahedral coverage can vary. `comparisons.csv` evaluates 09 and 10 separately against the overnight solution when available. Both seeding and weighting change between 09 and 10.
+- `foils.csv` contains the annular currents and individual heat. PCB reports include terminal R and L, signed currents, winding, board and lead losses, and `slices.csv`. Each 70 µm slice includes the same winding's via and land copper at that height. Other via copper lies between slices. The opposing-drive L projection is a diagnostic sensitive to cancellation.
+- Without the original baseline folders, the study still runs all ten jobs. Missing baselines are listed in the overview. Use the original project and read logs to diagnose errors. The standard 02 reader expects a different manifest and cannot retry these specialized reads.
+
+### Offline audit
+
+Run `python -m unittest discover -s maxwell_tests/extreme` at the repository root. The tests simulate AEDT calls and cover both stack layouts, setup payloads, phase and normalization, failure isolation, restart and archive contents. Native execution still requires AEDT.
+
+Developers can run `python maxwell_tests/extreme/generate_mesh_reference.py --check` with NumPy and SciPy to check the embedded currents and heat. The DC limit, group currents, reciprocal impedance and power balance are independent checks. Increasing the mesh from 24 to 32 elements through the copper changed total ring loss by 0.00226% for X01 and 0.00307% for X02. The largest individual foil changes were 0.00731% and 0.00830%. These values describe the independent FEM only.
+
 ## Recover from the revision 3 BUILD error
 
 If all nine drives failed immediately with `TypeError: expected a character buffer object`, wait for the launcher to finish. Extract **PM_Extreme_Update_r4.zip** into the folder that contains `04_run_overnight.py` and accept the replacements. Rerun 04 with the same series and pass count. Leave the existing `runs` directory in place.
