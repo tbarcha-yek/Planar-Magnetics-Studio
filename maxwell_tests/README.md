@@ -1,5 +1,11 @@
 # Maxwell transformer tests
 
+## Extreme cases for Studio 7.30.0 preview
+
+[Download the extreme-case kit](extreme/PM_Extreme_Validation_r2.zip) and open **START_HERE.html** after extraction. The [run guide](extreme/README.md) covers the nine initial solves and optional matrix checks in AEDT 2026 R1.4. Use **04_run_overnight.py** for automatic serial builds, solves and reads. For manual operation use **01_build_next.py**, analyze and save **Setup1**, then run **02_read_active.py**. Use **03_build_selected.py** to repeat a specific drive.
+
+For developers, run `python -B -m unittest discover` in `maxwell_tests/extreme` and `python -B build_kit.py` to create the archive and guide in `dist`. The packaged AEDT scripts and offline tests use frozen 7.30.0 preview predictions and work independently of the installed Studio version. Recomputing those predictions with `python -B generate.py` requires the matching Studio 7.30.0 preview source and Python environment. Review any changes to the frozen cases before packaging.
+
 ## PM_FWX_01 experiments 11–15
 
 [Download the complete 11–15 ZIP](validation_11_15/PM_FWX_01_11_15.zip) and follow the [run guide](validation_11_15/README.md). Start with **11_build_air_RZ.py** in AEDT 2026 R1, analyze Setup1, save, then run **16_read_active.py**. Builders create new projects and stop before analysis. The kit covers 2D air and closed-core controls, matched 3D rings, the ER return and the routed PCB with wall leads. No earlier solve is required.

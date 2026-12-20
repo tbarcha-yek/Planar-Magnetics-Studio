@@ -1,0 +1,86 @@
+{
+  "app": "planar_magnetics_studio",
+  "settings_version": 3,
+  "app_version": "7.30.0",
+  "coil": {
+    "core": "EEQ 25 (EQ 25/5.6/18 x2)",
+    "material": "N97_simple",
+    "gap_mm": "0",
+    "adhesive_um": "0",
+    "margins": {
+      "pcb2core_bd": 0.15,
+      "pcb2core_din": 0.15,
+      "pcb2core_dout": 0.15,
+      "pcb2core_a": 0.15,
+      "cu2pcb_in": 0.3,
+      "cu2pcb_out": 0.3,
+      "cu2cu": 0.3,
+      "via_area_dia": 2.4,
+      "via_drill_mm": 0.5,
+      "via_plating_um": 35.0,
+      "vias_per_site": 4,
+      "cu2core_z": 0.2,
+      "r_fillet_outer": null,
+      "r_round_inner": null,
+      "slot_radius_mm": null,
+      "pcb2core_c": 0.15,
+      "pcb2core_use_global": true,
+      "pcb2core_global": 0.15,
+      "conformal_coated": true
+    },
+    "show_core": true,
+    "show_pcb": true,
+    "annotate": true
+  },
+  "winding": {
+    "kind": "Transformer",
+    "axis_mode": "fit",
+    "chirality": "CW",
+    "windings": [
+      {
+        "name": "P1",
+        "turns": 4,
+        "parallel": 1
+      },
+      {
+        "name": "S1",
+        "turns": 2,
+        "parallel": 2
+      }
+    ]
+  },
+  "stack": {
+    "cu_weight": "2 oz",
+    "diel_value": "5",
+    "diel_unit": "mil",
+    "diel_material": "Polyimide",
+    "pcb_placement": {
+      "mode": "centered",
+      "height_mm": null
+    },
+    "default_f_khz": "500",
+    "default_temp_C": "100",
+    "er": "3.4",
+    "tan_d": "0.002",
+    "layers": [
+      "P1",
+      "P1",
+      "P1",
+      "P1",
+      "S1",
+      "S1",
+      "S1",
+      "S1"
+    ],
+    "layer_turns": [
+      1,
+      2,
+      3,
+      4,
+      1,
+      2,
+      1,
+      2
+    ]
+  }
+}
