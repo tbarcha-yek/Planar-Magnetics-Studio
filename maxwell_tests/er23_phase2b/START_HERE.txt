@@ -1,0 +1,50 @@
+PLANAR MAGNETICS STUDIO | ER23 PHASE 2B | X01 AND X02
+Maxwell 3D AC Magnetic    500 kHz    100 C    AEDT 2026 R1.4
+
+RUN ONLY    RUN_ER23.py
+
+1. Let the 06-10 queue finish and its launcher exit. No results from 09
+   or 10 are needed as inputs. Keep the PM06 directory untouched.
+
+2. Extract this entire ZIP to a new, short, writable local path such
+   as C:\ER\PM2B. Keep all these files together. Do not run in a ZIP
+   viewer. No separate Python, Studio, Elmer, PyAEDT or prior projects
+   are needed. You need a licensed Maxwell 3D installation.
+
+3. Use a dedicated session of AEDT 2026 R1.4. Save any Fields Calculator
+   work first. Use the same beta option as experiment 08. Under Tools >
+   Options > General Options > General > Desktop Configuration > Beta
+   Options, enable Maxwell 3D AC Magnetic Solution Refinement Control.
+   Restart AEDT if you changed it. Allow disk space for 4 to 6 projects
+   with saved fields and leave the computer awake.
+
+4. In Tools > Run Script, select PM2B\RUN_ER23.py using native AEDT
+   IronPython. The launcher starts immediately. No manual Analyze or
+   second reader is needed. Leave AEDT and its calculator undisturbed.
+
+   X01_FIX and X02_FIX use the exact eight phase 2A control currents.
+   X01_FREE and X02_FREE use Maxwell's own equal-voltage current split.
+   A FREE2 project runs once per affected case if sharing shifts too far.
+   Missing or invalid matrix data block that case's dependent solve.
+
+5. Watch runs\base\status.csv or queue.log. Avoid locking files in Excel.
+   At completion, read runs\base\overview.txt and return just
+   runs\base\reports.zip for comparison. If a report is locked, check
+   queue.log for the new copy. The ZIP excludes .aedt files and fields.
+
+STOP OR RECOVER
+   Put an empty STOP.txt beside RUN_ER23.py for a stop between jobs.
+   Remove it and run RUN_ER23.py again in the same folder to resume.
+   A handled exception pauses the queue. Inspect queue.log and run.log.
+   Saved reads, including REVIEW, are retained. Review the report before
+   repeating a solve. Use READ_ACTIVE.py on a generated solved project
+   to retry extraction only, then resume the regular launcher.
+
+OPTIONAL ONLY
+   BUILD_ONLY.py    Generate two unsolved FIX previews for inspection.
+   RUN_REFINED.py   Additional mesh study after reviewing base results.
+   READ_ACTIVE.py   Re-read an original completed job without solving.
+
+The scripts leave previous projects and all 06-10 results alone. The
+separate PM2B lock cannot detect a running PM06 queue. See GUIDE.md for
+the model, checks, limitations and interpretation.

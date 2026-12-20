@@ -1,0 +1,7 @@
+/runs/
+/ER23.lock
+/STOP.txt
+/__pycache__/
+*.pyc
+*.aedt
+*.aedtresults/
