@@ -35,6 +35,9 @@ class PlatedIntegrationTests(unittest.TestCase):
             low = design.matrix(1.e-6, "plated", terminal_feed="maxwell_top")
         pcb = device["maxwell_top_board"]
         self.assertEqual(device["solver"], "plated")
+        self.assertIn("device terminals", device["model_warning"])
+        for plane in (pcb, pcb["maxwell_boundary"], low):
+            self.assertEqual(plane["model_warning"], "")
         self.assertTrue(pcb["terminal_via_regions_ohm"])
         self.assertLess(device["R_dc_ohm"]["S1"], pcb["R_dc_ohm"]["S1"])
         np.testing.assert_allclose(low["R_ohm"], np.diag(list(pcb["R_dc_ohm"].values())),

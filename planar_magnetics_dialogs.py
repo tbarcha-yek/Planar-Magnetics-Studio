@@ -171,6 +171,7 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
              "Maxwell Eddy Current comparison": "eddy",
              "Maxwell magnetostatic export": "magnetostatic",
              "LTspice export": "ltspice",
+             "Field inductance": "coupling",
              "Q3D export": "q3d_export",
              "Read Q3D layer matrix": "q3d"}.get(title, "export")
     win = tk.Toplevel(parent)
@@ -279,6 +280,18 @@ def ask_export(parent, title, fields, note=None, accept_label="Choose file…"):
         update_drive()
     else:
         layout(layout_width)
+
+    if "inductance" in entries and "field_f" in entries:
+        from planar_magnetics_inductance_ui import LOW, STATIC
+
+        def update_inductance(_event=None):
+            choice = entries["inductance"].get()
+            entries["field_f"].configure(state="disabled" if choice in (STATIC, LOW) else "normal")
+            entries["field_mesh"].configure(state="disabled" if choice == STATIC else "readonly")
+            if "leak" in entries:
+                entries["leak"].configure(state="readonly" if choice == STATIC else "disabled")
+        entries["inductance"].bind("<<ComboboxSelected>>", update_inductance)
+        update_inductance()
 
     if "nets" in entries and "sigma" in entries:
         # One net per layer builds the core as a conductor: its conductivity is fixed.
@@ -484,6 +497,11 @@ def _report_data(kind, result):
                  ("Model", model["kind"]),
                  ("Model, net MMF", model["net_mmf"]),
                  ("Model, gap fringing", model["gap_fringing"])]
+        if matrix.get("model_warning"):
+            facts.insert(0, ("Model caution", matrix["model_warning"]))
+        if matrix.get("mesh"):
+            facts.extend([("Resolution", matrix["mesh"].capitalize()),
+                          ("Main matrix terminals", "Device, excluding external feeds")])
         if model.get("core_3d"):
             facts.extend([("Post separation (µm)", f"{1000*model['post_gap_mm']:.6g}"),
                           ("Return leg separation (µm)", f"{1000*model['leg_gap_mm']:.6g}")])
@@ -810,7 +828,10 @@ def _report_data(kind, result):
             metrics.insert(1, ("Currents and volt-seconds", "Do not agree"))
         # v7.10.1: the DC part keeps its sign (secondaries against primaries), so the
         # ampere-turns entered can be added up from the table
-        table("Copper loss: the DC part on the DC resistance, the AC part on the 1-D layer model",
+        field = r.get("field_copper")
+        title = (f"Copper loss · {field['model']} · {field['mesh']} mesh · device terminals"
+                 if field else "Copper loss: the DC part on the DC resistance, the AC part on the 1-D layer model")
+        table(title,
               ("Winding", "RMS (A)", "DC (A)", "AC RMS (A)", "R dc (mΩ)", "R ac, effective (mΩ)",
                "DC loss (W)", "AC loss (W)", "Loss (W)"),
               ((n, _number(w["I_rms"]), "0" if not w["I_dc"] else f"{w['I_dc']:+.3f}",
@@ -818,6 +839,16 @@ def _report_data(kind, result):
                 _number(w["R_dc_ohm"], 4, 1e3), _number(w["R_ac_ohm"], 4, 1e3),
                 _number(w["P_dc_W"], 4), _number(w["P_ac_W"], 4), _number(w["P_cu_W"], 4))
                for n, w in r["windings"].items()))
+        if field:
+            table("AC coverage · effective resistance uses retained RMS current",
+                  ("Winding", "Retained RMS (A)", "Omitted RMS (A)", "AC mean square retained (%)"),
+                  ((n, _number(w["I_ac_solved_rms"], 6), _number(w["I_tail_rms"], 6),
+                    _number(w["ac_resolved"], 3, 100.)) for n, w in r["windings"].items()))
+            table("Harmonic copper heat · AC only",
+                  ("Harmonic", "kHz", *(f"{n} (mW)" for n in r["windings"]), "Total (mW)"),
+                  ((row["k"], f"{row['f_hz']/1e3:g}",
+                    *(_number(row["windings"][n], 6, 1e3) for n in r["windings"]),
+                    _number(row["P_W"], 6, 1e3)) for row in field["loss"]["rows"]))
         via = r.get("via")
         table("Checks at the RMS current entered",
               ("Winding", "J avg (A/mm²)", "J pk (A/mm²)", "J check", "Per via barrel (A)",
@@ -830,7 +861,7 @@ def _report_data(kind, result):
                for n, w in r["windings"].items()))
         rows = [
             ("Magnetizing inductance", _number(r["L_m_H"], 3, 1e6), "µH"),
-            ("On-pulse magnetizing current change", _number(r["dI_mag_A"], 4), "A"),
+            ("On-pulse current change", _number(r["dI_mag_A"], 4), "A"),
             ("Initial flux" + (" (assumed zero)" if r["flux_basis"] == "assumed_zero" else ""),
              _number(r["B_start_mT"], 2), "mT"),
             ("End of on-pulse flux", _number(r["B_end_mT"], 2), "mT"),
@@ -846,11 +877,23 @@ def _report_data(kind, result):
             ("Harmonics summed", str(wave["harmonics"]), f"to {wave['f_top_hz'] / 1e6:.3g} MHz"),
             # v7.10.1: how much of the AC current the sum holds, and what the rest was billed
             ("AC current squared inside the sum", f"{100 * wave.get('ac_resolved', 1.0):.2f}", "%"),
-            ("Copper loss billed for the rest, in the AC part", _number(wave.get("P_rest_W", 0.0), 4),
-             "W, a lower estimate"),
+            (("Heat above cutoff", "Omitted", "") if field else
+             ("Copper loss billed for the rest, in the AC part", _number(wave.get("P_rest_W", 0.0), 4),
+              "W, a lower estimate")),
             ("Net ampere-turns, DC", _number(r["net_dc_At"]), "A·turn"),
             ("Net ampere-turns, AC RMS", _number(r["net_ac_rms_At"]), "A·turn")]
-        near = r["core_loss"].get("near_join")
+        if r.get("ramp_inductance_H"):
+            rows.insert(1, ("Ramp L · 2D open self, 100 Hz", _number(r["ramp_inductance_H"], 4, 1e6), "µH"))
+        core = r["core_loss"]
+        rows.append(("Core loss method", core.get("method", "Steinmetz"), ""))
+        if core.get("igse_factor") is not None:
+            rows.extend([
+                ("Core loss, sine reference", _number(core["sine_P_W"], 6), "W"),
+                ("iGSE / sine", _number(core["igse_factor"], 4), "×"),
+                ("Reset voltage", _number(core["reset_V"], 4), "V"),
+                ("Core reset duration", _number(core["reset_duty"], 4, 100.), "% of cycle"),
+                ("Zero-voltage dwell", _number(core["dwell_duty"], 4, 100.), "% of cycle")])
+        near = core.get("near_join")
         if near:
             rows.append((f"Core loss by the band on the other side of {near['f_join_Hz'] / 1e3:g} kHz",
                          _number(near["Pv_other_kW_m3"], 1), "kW/m³"))
@@ -1091,8 +1134,9 @@ class AnalysisWindow(tk.Toplevel):
         def fit_status(event):
             # room for the button at any display scaling, so a long status line wraps before it
             reserve = max(160, self.copy_button.winfo_reqwidth() + 36)
-            if hasattr(self, "harmonics_button"):
-                reserve += self.harmonics_button.winfo_reqwidth() + 10
+            for key in ("harmonics_button", "field_button"):
+                if hasattr(self, key):
+                    reserve += getattr(self, key).winfo_reqwidth() + 10
             self.status_label.configure(wraplength=max(120, event.width - reserve))
         footer.bind("<Configure>", fit_status)
         self.tabs = ttk.Notebook(self)
@@ -1265,6 +1309,8 @@ class AnalysisWindow(tk.Toplevel):
         widths = []
         topics = {"solver": "acr", "ports": "short", "factor": "thermal", "j": "thermal",
                   "b_start": "flux", "shape": "op", "model": "cap"}
+        if self.kind == "op":
+            topics.update(reset="op", solver="op", h="op", ramp="op")
         first_current = next((key for key, *_ in self.fields if key.startswith("I ")), None)
         cells = []
         for key, caption, _, choices in self.fields:
@@ -1287,12 +1333,15 @@ class AnalysisWindow(tk.Toplevel):
                 field = ttk.Entry(cell, width=8 if len(self.fields) > 2 else 16,
                                   textvariable=self.entries[key])
                 value_width = round(112*self._scale)
-            if key == "mesh":
-                def mesh_state(*_, picker=field):
-                    layers = self.entries["solver"].get().startswith("1D")
-                    picker.configure(state="disabled" if layers else "readonly")
-                self.entries["solver"].trace_add("write", mesh_state)
-                mesh_state()
+            if key == "mesh" or (self.kind == "op" and key in ("h", "factor")):
+                def field_state(*_, picker=field, name=key, normal="readonly" if choices else "normal"):
+                    picker.configure(state=normal if self._input_used(name) else "disabled")
+                self.entries["solver"].trace_add("write", field_state)
+                if key == "h":
+                    self.entries["shape"].trace_add("write", field_state)
+                if key == "mesh" and "ramp" in self.entries:
+                    self.entries["ramp"].trace_add("write", field_state)
+                field_state()
             field.pack(fill="x")
             widths.append(max(title_width, value_width))
             cells.append(cell)
@@ -1320,6 +1369,15 @@ class AnalysisWindow(tk.Toplevel):
             recompute.grid(row=1, column=0, padx=4, pady=(8, 2), sticky="e")
         return controls, recompute
 
+    def _input_used(self, key):
+        if key == "mesh":
+            return (not self.entries["solver"].get().startswith("1D") or
+                    ("ramp" in self.entries and self.entries["ramp"].get() != "Static"))
+        if self.kind == "op" and key in ("factor", "h"):
+            preview = self.entries["solver"].get().startswith("1D")
+            return preview if key == "factor" else not preview and self.entries["shape"].get() != "sine"
+        return True
+
     def _inputs_changed(self, *_):
         self._unsolved = True
         self._rejected = None
@@ -1337,6 +1395,9 @@ class AnalysisWindow(tk.Toplevel):
             return
         values = {}
         for key, caption, default, choices in self.fields:
+            if self.kind == "op" and not self._input_used(key):
+                values[key] = default if choices else float(default)
+                continue
             raw = self.entries[key].get().strip()
             if choices:
                 if raw not in choices:
@@ -1405,7 +1466,7 @@ class AnalysisWindow(tk.Toplevel):
                 # The field solver returns numerical data. The chart is mounted below.
                 fig = None
                 result = future.result()
-                notes = ""
+                notes = result.get("operating_notes", "")
             metrics, tables = _report_data(self.kind, result)
             if self.kind == "acr":
                 notes += "\n\n" + result["report"]      # v7.10.0: the drive, the watts and the matrix
@@ -1482,22 +1543,26 @@ class AnalysisWindow(tk.Toplevel):
                     foreground=ERROR if warnings else TONES["warn"] if cautions else MUTED)
             elif self.kind == "op":
                 over = [name for name, passed in result["checks"] if passed is False]
-                notes = [result["flux_note"], "1D winding-loss model. " + result["waveform"]["text"] + "."]
-                notes += result["waveform"]["notes"]
+                field = result.get("field_copper")
+                warnings = field["warnings"] if field else []
                 mismatch = result["waveform"].get("mismatch") or []
-                if result["gap_fringe_excluded"]:
-                    notes.append("Gapped core: the AC copper loss leaves out the gap-fringe field. "
-                                 "Enter a 3D AC factor from a field solve to include it.")
-                elif result["gap_fringe_in_factor"]:
-                    notes.append("Gapped core: the 3D AC factor entered has to stand for the "
-                                 "gap-fringe field.")
-                # v7.10.1: currents that cannot go with the volt-seconds are said first
-                notes = mismatch + notes
                 if over:
-                    notes.insert(0, "Over limit: " + ", ".join(over) + ".")
-                self.status.set(" ".join(notes))
-                self.status_label.configure(
-                    foreground=ERROR if over else TONES["warn"] if mismatch else MUTED)
+                    message = "Over limit. See Results for the failed checks."
+                elif warnings:
+                    message = warnings[0].split(". ")[0] + ". See Report text."
+                elif mismatch:
+                    message = "The current and voltage timing disagree. See Report text."
+                elif field and result["copper_lower_estimate"]:
+                    message = "Heat above the cutoff is omitted. Check convergence in Results."
+                elif result["gap_fringe_excluded"]:
+                    message = "The 1D preview omits gap-fringe loss. Select a field model."
+                elif result["gap_fringe_in_factor"]:
+                    message = "The 1D AC factor must account for gap-fringe loss."
+                else:
+                    message = result["flux_note"]
+                self.status.set(message)
+                caution = warnings or mismatch or result["copper_lower_estimate"] or result["gap_fringe_excluded"]
+                self.status_label.configure(foreground=ERROR if over else TONES["warn"] if caution else MUTED)
             elif self.kind == "acr":
                 drive = result["drive"]
                 said = []
@@ -1520,6 +1585,10 @@ class AnalysisWindow(tk.Toplevel):
                 elif result.get("gapped"):
                     said.append("Gapped core: every R matrix entry is a drive with a net MMF, "
                                 "where gap-fringe loss is outside this 1-D model.")
+                caution = result["matrix"].get("model_warning")
+                if caution:
+                    self.status_label.configure(foreground=TONES["warn"])
+                    said = [caution]
                 comparison = said + ["Signed error uses the magnitude of the Maxwell value. "
                                      "Green marks errors within ±5%."]
                 if drive["kind"] == "balanced":
@@ -1562,6 +1631,9 @@ class AnalysisWindow(tk.Toplevel):
                     "The gap sweep ends at %.3f mm: beyond it the three-leg leakage star is not "
                     "passive and the window-field energy matrix takes over." % result["sweep_end_mm"])
                 self.status_label.configure(foreground=MUTED)
+            elif self.kind == "coupling":
+                self.status.set("Static reluctance and window energy. Select Field model for "
+                                "fringing and short-circuit checks at the device terminals.")
             else:
                 self.status.set("Results updated." if self.fields else "")
         except MemoryError:
@@ -1671,7 +1743,7 @@ class AnalysisWindow(tk.Toplevel):
         inputs = [f"{cap}\t{blank}" if values[key] is None else
                   f"{cap}\t{values[key]}" if isinstance(values[key], str) else
                   f"{cap}\t{values[key]:g}" for key, cap, _, _choices in self.fields
-                  if key != "mesh" or not values["solver"].startswith("1D")]
+                  if self._input_used(key)]
         text = [self.title(), self.context, "", *inputs,
                 "", *(f"{label}\t{value}" for label, value in metrics)]
         style = ttk.Style(self.data)

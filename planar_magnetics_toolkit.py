@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.29.0  (__version__ below)
+TOOLKIT VERSION v7.30.0  (__version__ below)
+  v7.30.0 Add waveform-aware core loss, opt-in field calculations, terminal
+      and bondline cautions, and independent mesh-sensitivity checks.
   v7.29.0 Refine the angular magnetic return and preserve phase in the
       PCB and lead loss split for quadrature excitation.
   v7.28.1 Draw a native Maxwell Circuit page per winding, verify its exported
@@ -996,7 +998,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.29.0"
+__version__ = "7.30.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
@@ -3377,6 +3379,29 @@ def _export_outline(d: Derived, decimate: int, *, max_sagitta_mm: float = 0.001)
     return _sample_winding(d, max_sagitta_mm, min(decimate, 8))[:-1]
 
 
+def validate_export_names(plan: WindingPlan) -> None:
+    """Check names used verbatim as object, net and SPICE identifiers.
+
+    Analysis-only callers can still use display names. Keep this check before
+    any output is created, including when an export builds several files.
+    """
+    seen = set()
+    for winding in plan.windings:
+        name = winding.name
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
+            raise ValueError("Export winding names must start with an ASCII letter and "
+                             "contain only letters, digits and underscores (e.g. P1, S_aux).")
+        if name.lower() in seen:
+            raise ValueError("Export winding names must be distinct ignoring case.")
+        seen.add(name.lower())
+
+
+def _check_aedt_label(label, item):
+    if not isinstance(label, str) or not label.strip() or any(
+            ch in "\"'\\" or not ch.isprintable() for ch in label):
+        raise ValueError(f"The {item} name must be printable and free of quotes and backslashes.")
+
+
 def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
                pcb_margin: float = 1.5, decimate: int = 2) -> str:
     """Write an AutoCAD-compatible R12 ASCII DXF of the full winding set.
@@ -3387,6 +3412,7 @@ def export_dxf(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
     coordinates are in millimeters in plan view. The legacy decimate
     parameter remains accepted and has no effect on the analytic curves.
     """
+    validate_export_names(plan)
     placements, vias, meta = assemble_stack3d(d, plan, stack)
     g = pcb_geometry(d, meta, pcb_margin)
     _validate_outline_step(decimate)  # compatibility option; circular copper arcs are exact
@@ -3731,6 +3757,7 @@ def export_kicad(path: str, d: Derived, plan: WindingPlan, stack: Stackup,
       In10.Cu is a placeholder and must be omitted from physical plots.
     - KiCad's Y axis points DOWN: all Y coordinates are negated.
     """
+    validate_export_names(plan)
     import uuid as _uuid
 
     def _uid(key):
@@ -4110,6 +4137,10 @@ def export_maxwell_script(path: str, d: Derived, plan: WindingPlan,
     jumpers and excitations written after the geometry still name the
     windings: that block is only valid for the default build.
     """
+    validate_export_names(plan)
+    _check_aedt_label(design_name, "design")
+    if material_grade is not None:
+        _check_aedt_label(material_grade, "material")
     if core is None:
         core = CoreDims()
     if not np.isfinite([gap_mm, t_adh_um]).all() or gap_mm < 0 or t_adh_um < 0:
@@ -5729,10 +5760,13 @@ def ideal_winding_waveforms(plan: WindingPlan, shape: str, duty: float,
         span = 0.0
         if carried > 0 and peak > 0:
             span = 3.0 * carried ** 2 / (driven.turns * peak) ** 2
-            if span > 1.0 - D:
-                span = 1.0 - D
+            # At boundary conduction the squared RMS reconstruction may
+            # overshoot the off-time by a few ulps. Clamp without falsely
+            # invalidating the inferred reset in the core-loss calculation.
+            if span > 1.0 - D + 1e-14:
                 notes.append("The other windings' RMS currents are too large to fall to zero "
                              "before the next pulse; they are spread over the whole off-time.")
+            span = min(span, 1.0 - D)
         elif carried > 0:
             span = 1.0 - D
         for w in others:
@@ -5798,6 +5832,21 @@ def _mmf_return_shares(mmf_return, stack: Stackup, core: CoreDims, gap_mm, t_adh
     return None, above
 
 
+def field_model_warning(solver, t_adh_um, terminal_feed="ideal"):
+    """Known limits at the selected port plane, even on a passive matrix.
+
+    A center-post cut alone does not introduce the outer-leg bondline.
+    A top feed changes how the plated terminal currents close.
+    """
+    if solver == "coupled" and t_adh_um > 0:
+        return ("Bonded Coupled foil can overpredict resistance with net ampere-turns. "
+                "Check single drives and mesh sensitivity before using this matrix.")
+    if solver == "plated" and terminal_feed == "ideal":
+        return ("Plated device terminals can overpredict end-foil loss. "
+                "Compare only with matching terminal contacts.")
+    return ""
+
+
 def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: float,
                          temp_C: float = 20.0, core: CoreDims = None,
                          porosity: bool = True, R_turn_dc: float = None,
@@ -5837,7 +5886,8 @@ def ac_resistance_matrix(d: Derived, plan: WindingPlan, stack: Stackup, f_hz: fl
     field solve. Both board matrices exclude the above-board fixture.
     With solver='plated', the top-fed report also holds maxwell_boundary,
     a separate solve with straight pins and PCB currents coupled. Its
-    board entry isolates PCB heat with those same pins attached.
+    board entry isolates PCB heat with those same pins attached. Check the
+    returned model_warning for known limits specific to that terminal plane.
     """
     legacy_options = not porosity or not (isinstance(mmf_return, str) and mmf_return == "core")
     if solver is None:
@@ -6197,7 +6247,9 @@ def ac_resistance_report(res: dict) -> str:
         L.append("  " + ", ".join("%s %.6g µW" % (name, res["windings"][name]["P_z_W"] * 1e6)
                                 for name in names))
         L.append("This mesh-sensitive subtotal excludes changes to in-plane heating caused by these paths.")
-    L.append("Net ampere-turns %s." % ("0" if net == 0 else "%+.6g" % net))
+    L.append("Net ampere-turns %s." % ("0" if abs(net) < 1e-12 else "%+.6g" % net))
+    if matrix.get("model_warning"):
+        L.insert(1, "Caution: " + matrix["model_warning"])
     if drive["open"]:
         L.append("%s open (0 A): its copper still heats from the field of the others, and it "
                  "has no effective resistance." % ", ".join(drive["open"]))
@@ -8971,6 +9023,7 @@ def ferroxcube_Pv_kW_m3(cl: dict, f_hz: float, B_mT: float,
         near = {"f_join_Hz": join, "side": "above" if band is upper else "below",
                 "distance": distance,
                 "other_band_Hz": (other["f_min_Hz"], other["f_max_Hz"]),
+                "other_alpha": other["x"],
                 "Pv_other_kW_m3": Pv_other,
                 "ratio": (Pv_other / Pv) if Pv > 0 else None,
                 "step_at_join": ((law(upper, join)[0] / below_at_join)
@@ -9117,6 +9170,18 @@ def core_loss_W(mat: dict, core: CoreDims, f_hz: float,
                               and fit.get("alpha_assumed", False))}
 
 
+def flux_reference_mT(mat: dict, temp_C: float):
+    """Interpolate the catalog flux reference within its temperature range."""
+    refs = mat.get("B_reference_mT")
+    if refs is None:
+        refs = {t: mat.get(f"B_mT_{t}C") for t in (25, 100)}
+    points = sorted((float(t), v) for t, v in refs.items() if v is not None and v > 0)
+    if points and points[0][0] <= temp_C <= points[-1][0]:
+        temps, bounds = zip(*points)
+        return float(np.interp(temp_C, temps, bounds))
+    return None
+
+
 def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
                     core: CoreDims, mat: dict, V_on: float, t_on_s: float,
                     f_sw_hz: float, I_rms: dict, temp_C: float = 100.0,
@@ -9127,7 +9192,8 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
                     t_adh_um: float = 0.0, B_start_mT: float = None,
                     waveform: str = "auto", harmonics: int = None,
                     pcb_bottom_clearance_mm: float = None,
-                    via_dT_C: float = 10.0, mmf_return="core") -> dict:
+                    via_dT_C: float = 10.0, mmf_return="core", *,
+                    reset_duty: float = None, ramp_inductance_H: float = None) -> dict:
     """Design verdict at one operating point.
 
     Flux swing follows Faraday's law on the first primary. With a known
@@ -9135,6 +9201,13 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
     positive voltage pulse. An ungapped transformer defaults to an ideal
     zero-start forward estimate. Other designs need a starting flux for an
     absolute comparison.
+
+    Core loss uses a single-excursion iGSE estimate for a specified reset
+    duration (reset_duty as a fraction of the period). A blank duration
+    assumes equal reset voltage for a forward pulse if it fits, or uses
+    the ideal flyback/ripple return ramp when consistent. Otherwise only
+    the sine reference at half the swing is reported. An optional
+    ramp_inductance_H sets the current slope independently of catalog L_m.
 
     v7.9.1:
     Flux check. The swing and the core loss use A_e. The comparison with
@@ -9191,23 +9264,18 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
     dB_mT = V_on * t_on_s / (wp.turns * Ae_m2) * 1e3
     A_min = core.A_min_mm2 if core.A_min_mm2 else core.A_e_mm2
     A_min = min(A_min, core.A_e_mm2)
-    refs = mat.get("B_reference_mT")
-    if refs is None:
-        refs = {t: mat.get(f"B_mT_{t}C") for t in (25, 100)}
-    points = sorted((float(t), v) for t, v in refs.items() if v is not None and v > 0)
-    B_lim = None
-    if points and points[0][0] <= temp_C <= points[-1][0]:
-        temps, bounds = zip(*points)
-        B_lim = float(np.interp(temp_C, temps, bounds))
+    B_lim = flux_reference_mT(mat, temp_C)
     shape = waveform
     if shape == "auto":
         shape = ("ripple" if plan.kind == "inductor" else
                  "pulse" if gap_mm == 0 else "flyback")
+    from planar_magnetics_igse import matched_reset_fits, operating_core_loss
+    auto_forward = shape == "pulse" and (reset_duty is not None or matched_reset_fits(t_on_s * f_sw_hz))
     if B_start_mT is not None:
         start = B_start_mT
         basis = "entered"
         flux_note = f"Start flux {start:g} mT supplied for the positive on-pulse."
-    elif plan.kind == "transformer" and gap_mm == 0 and shape in ("pulse", "sine"):
+    elif plan.kind == "transformer" and gap_mm == 0 and (shape == "sine" or auto_forward):
         # v7.10.1: only a forward-type drive resets. A flyback or ripple
         # waveform chosen for an ungapped transformer keeps its DC flux.
         start = 0.0
@@ -9235,7 +9303,10 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
                  "note": "No loss data for this material model."}
     A_Lg = resolve_A_L_nH(mat, core, gap_mm, t_adh_um)
     L_m = wp.turns ** 2 * A_Lg * 1e-9
-    dI_mag = V_on * t_on_s / L_m
+    if ramp_inductance_H is not None and (not np.isfinite(ramp_inductance_H)
+                                          or ramp_inductance_H <= 0):
+        raise ValueError("Ramp inductance must be finite and positive.")
+    dI_mag = V_on * t_on_s / (L_m if ramp_inductance_H is None else ramp_inductance_H)
 
     solved_R, fields = turn_dcr_fdm(d, stack.cu_weight, temp_C, return_fields=True)
     if R_turn_dc is None:
@@ -9292,6 +9363,7 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
                     ac_resolved=got["ac_resolved"],
                     P_rest_W=got["P_ac_rest_W"] * acr_3d_factor)
         net_dc, net_ac, returned = got["net_dc_At"], got["net_ac_rms_At"], got["mmf_return"]
+    closs = operating_core_loss(closs, wave, duty, V_on, reset_duty)
     via = None
     if d.via_drill_mm is not None:
         via = via_current_check(d, plan, stack, {w.name: I_rms.get(w.name, 0.0)
@@ -9360,6 +9432,7 @@ def operating_point(d: Derived, plan: WindingPlan, stack: Stackup,
             "mmf_return": returned,
             "waveform": wave, "driven": wp.name, "duty": duty,
             "dI_mag_A": dI_mag, "L_m_H": L_m,
+            **({"ramp_inductance_H": ramp_inductance_H} if ramp_inductance_H is not None else {}),
             "A_L_nH": A_Lg, "core_loss": closs, "P_cu_W": P_cu,
             "P_cu_dc_W": P_dc_sum, "P_cu_ac_W": P_ac_sum,
             "acr_3d_factor": acr_3d_factor,
@@ -9378,13 +9451,15 @@ def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                   acr_3d_factor: float = 1.0,
                   t_adh_um: float = 0.0, B_start_mT: float = None,
                   waveform: str = "auto", harmonics: int = None,
-                  pcb_bottom_clearance_mm: float = None) -> dict:
+                  pcb_bottom_clearance_mm: float = None, *,
+                  reset_duty: float = None, ramp_inductance_H: float = None) -> dict:
     """STANDARD DELIVERABLE: operating-point verdict panel + loss split."""
     res = operating_point(d, plan, stack, core, mat, V_on, t_on_s,
                           f_sw_hz, I_rms, temp_C, gap_mm, J_limit_A_mm2,
                           acr_3d_factor=acr_3d_factor, t_adh_um=t_adh_um, B_start_mT=B_start_mT,
                           waveform=waveform, harmonics=harmonics,
-                          pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+                          pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
+                          reset_duty=reset_duty, ramp_inductance_H=ramp_inductance_H)
     ax1, ax2 = fig.subplots(1, 2, width_ratios=[3, 2])
     lines = [
         "%s   |   %.1f V on %s for %.3f µs at %.1f kHz"
@@ -9408,12 +9483,19 @@ def render_op_fig(fig, d: Derived, plan: WindingPlan, stack: Stackup,
                      % (100 * res["B_utilization"], "PASS" if res["B_ok"] else "FAIL"))
     lines.append("L = %.2f µH, A_L = %.1f nH/T², current swing = %.3f A"
                  % (res["L_m_H"] * 1e6, res["A_L_nH"], res["dI_mag_A"]))
+    if ramp_inductance_H is not None:
+        lines.append("Current ramp uses %.3f µH in place of catalog L." % (ramp_inductance_H * 1e6))
     closs = res["core_loss"]
-    lines.extend(["", "CORE LOSS  ·  ordinary Steinmetz, AC amplitude = ΔB/2"])
+    lines.extend(["", "CORE LOSS  ·  " + closs["method"]])
     if closs["P_W"] is None:
         lines.append(closs["note"])
     else:
         fit = closs["fit"]
+        lines.append(closs["method_note"])
+        if closs["igse_factor"] is not None:
+            lines.append("Reset %.3g %% at %+.3g V. Dwell %.3g %%. Sine reference %.4f W."
+                         % (100 * closs["reset_duty"], closs["reset_V"],
+                            100 * closs["dwell_duty"], closs["sine_P_W"]))
         lines.append("Pv = %.1f kW/m³   P_core = %.3f W" % (closs["Pv_kW_m3"], closs["P_W"]))
         if "alpha" in fit:
             lines.append("α = %.3g   β = %.3g   %s"
@@ -9565,6 +9647,9 @@ def export_q3d_script(path: str, d: Derived, plan: WindingPlan,
     estimates it, in the layout of a Q3D matrix export.
     core_conductivity_S_m is not used in this mode.
     """
+    validate_export_names(plan)
+    if material_grade is not None:
+        _check_aedt_label(material_grade, "material")
     import os
     import tempfile
     from pathlib import Path
@@ -10274,6 +10359,9 @@ def export_maxwell_eddy_script(path: str, d: Derived, plan: WindingPlan,
       - a frequency sweep plus four data-table reports (R, L, CplCoef,
         per-winding loss), so results populate without hand steps.
     """
+    validate_export_names(plan)
+    if material_grade is not None:
+        _check_aedt_label(material_grade, "material")
     import tempfile
     from pathlib import Path
 
@@ -10824,6 +10912,9 @@ def export_maxwell_eddy_comparison(folder, d: Derived, plan: WindingPlan, stack:
     frequency. A matrix reduction connects the ideal closed foils. Existing
     output files require explicit overwrite. Return the three paths by fixture.
     """
+    validate_export_names(plan)
+    if material_grade is not None:
+        _check_aedt_label(material_grade, "material")
     from pathlib import Path
     from tempfile import TemporaryDirectory
     from planar_magnetics_eddy_boundary import boundary_script, comparison_region, fixed_region_script
@@ -11223,8 +11314,14 @@ def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
                   gap_mm: float = 0.0, t_adh_um: float = 0.0,
                   temp_C: float = 25.0, leakage: str = "inductors",
                   A_L_nH: float = None, capacitance: str = "network",
-                  strays: bool = True, pcb_bottom_clearance_mm: float = None) -> dict:
+                  strays: bool = True, pcb_bottom_clearance_mm: float = None, *,
+                  field_solver=None, field_f_hz=None, field_mesh="standard") -> dict:
     """Element values of the lumped equivalent circuit.
+
+    Default L uses the static window-energy model. Pass field_solver and
+    field_f_hz to freeze a device-plane field L matrix at one frequency.
+    It supplies all self and mutual L. R stays DC, taken from that solver.
+    The returned field["shorts"] uses AC R for diagnostics only.
 
     v7.9.1: four or more windings always use the coupling form (their
     leakage is a full matrix, see coupling()). strays=True (default) puts
@@ -11270,6 +11367,7 @@ def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
     (signed; positive when that winding ends up holding positive charge),
     for each winding where the bench can show it, inside Q_band_Hz.
     """
+    validate_export_names(plan)
     if leakage not in ("inductors", "coupling"):
         raise ValueError("LTspice export: leakage must be 'inductors' or 'coupling'")
     if capacitance not in ("network", "lumped"):
@@ -11278,12 +11376,26 @@ def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
         core = CoreDims()
     stack.validate(plan)
     _rho_cu(temp_C)
-    if A_L_nH is None:
-        if mat is None:
-            raise ValueError("LTspice export needs a material model or an A_L value")
-        A_L_nH = resolve_A_L_nH(mat, core, gap_mm, t_adh_um)
-    cp = coupling(d, plan, stack, A_L_nH=A_L_nH, gap_mm=0.0, core=core)
-    dc = winding_dcr(d, plan, stack, temp_C)
+    if field_solver is None:
+        if field_f_hz is not None:
+            raise ValueError("A field frequency requires a field solver.")
+        if A_L_nH is None:
+            if mat is None:
+                raise ValueError("LTspice export needs a material model or an A_L value")
+            A_L_nH = resolve_A_L_nH(mat, core, gap_mm, t_adh_um)
+        cp = coupling(d, plan, stack, A_L_nH=A_L_nH, gap_mm=0.0, core=core)
+        dc = winding_dcr(d, plan, stack, temp_C)
+        resistance = {n: w["R_total"] for n, w in dc["windings"].items()}
+        field = None
+    else:
+        from planar_magnetics_inductance import field_inductance
+        if A_L_nH is not None:
+            raise ValueError("Field inductance already includes core flux. Omit the A_L override.")
+        field = cp = field_inductance(
+            d, plan, stack, core, mat, f_hz=field_f_hz, temp_C=temp_C,
+            solver=field_solver, mesh=field_mesh, gap_mm=gap_mm, t_adh_um=t_adh_um,
+            pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+        resistance = field["R_dc_ohm"]
     around = dict(core=core if strays else None,
                   pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
                   t_adh_um=t_adh_um)
@@ -11293,9 +11405,15 @@ def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
     K = np.array(cp["k_matrix"], dtype=float)
     # v7.9.1: four or more windings carry a full leakage matrix, which no set
     # of one-per-winding leakage inductors can hold, so the K factors carry it.
-    no_star = cp["leakage_form"] == "matrix"
+    no_star = cp["leakage_form"] in ("matrix", "field")
+    if field:
+        # Positive diagonal scaling preserves definiteness. Check the K
+        # coefficients at the actual precision of the exported statements.
+        drawn_k = np.array([[float("%.12g" % k) for k in row] for row in K])
+        if np.linalg.eigvalsh(drawn_k)[0] <= 0:
+            raise ValueError("Field coupling is too close to singular at LTspice export precision.")
     star = {} if no_star else {n: float(cp["star"]["l_H"][n]) for n in names}
-    lam = A_L_nH * 1e-9
+    lam = A_L_nH * 1e-9 if not field else None
 
     form, negative = leakage, [n for n in names if star.get(n, 0.0) < 0]
     if len(names) < 2:
@@ -11325,11 +11443,11 @@ def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
                                          key=lambda kv: (order[kv[0][0]], order[kv[0][1]]))]
     windings = []
     for i, w in enumerate(plan.windings):
-        explicit = form == "inductors"
+        explicit = form == "inductors" and not field
         windings.append({
             "name": w.name, "role": w.role, "turns": int(w.turns),
             "parallel": int(w.parallel),
-            "R_dc_ohm": float(dc["windings"][w.name]["R_total"]),
+            "R_dc_ohm": float(resistance[w.name]),
             "L_winding_H": float(w.turns ** 2 * lam) if explicit else float(L[i, i]),
             "L_leak_H": (star[w.name] if explicit and star.get(w.name, 0.0) > 0 else None),
             "L_self_H": float(L[i, i]),
@@ -11383,7 +11501,11 @@ def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
         reflect = (turns[0] / turns[1:]) ** 2
         share = 1.0 / (reflect * R[1:])
         share /= share.sum()
-        if no_star:
+        if field:
+            # Project the complete matrix on the resistance-sharing mode.
+            flow = np.concatenate(([1.0], -share * turns[0] / turns[1:]))
+            bench["L_short_low_H"] = float(flow @ L @ flow)
+        elif no_star:
             # the same currents on the leakage matrix: 1 A in, shared by resistance
             flow = np.concatenate(([1.0], -share * turns[0] / turns[1:]))
             bench["L_short_low_H"] = float(flow @ np.array(cp["leakage_H"], dtype=float) @ flow)
@@ -11458,7 +11580,8 @@ def ltspice_model(d: Derived, plan: WindingPlan, stack: Stackup,
             "negative_star": negative, "leakage_form": cp["leakage_form"],
             "leakage_fallback": bool(cp.get("leakage_fallback")),
             "names": names, "kind": plan.kind,
-            "A_L_nH": float(A_L_nH), "temp_C": float(temp_C),
+            "A_L_nH": None if field else float(A_L_nH), "temp_C": float(temp_C),
+            "field": field,
             "gap_mm": float(gap_mm), "t_adh_um": float(t_adh_um),
             "windings": windings, "pairs": pairs, "couplings": couplings,
             "L_H": L.tolist(), "k_matrix": K.tolist(), "star_H": star,
@@ -11605,13 +11728,15 @@ def _ltspice_model_sheet(model: dict, title: str, subtitle: str, notes: list) ->
             sheet.wire((m(g["leak"] + 80), yt), (m(x_wind), yt))
         else:
             sheet.wire((m(g["r"] + 80), yt), (m(x_wind), yt))
+        # Keep field self-L and K at matching precision in both outputs.
+        winding_l = ltspice_number(w["L_winding_H"], 12 if model.get("field") else 6)
         # the winding itself, phase dot (pin A) on the IN rail
         if coupled:
             low = sheet.part("ind2", turn, (m(x_wind), yt), "L_" + n,
-                             ltspice_number(w["L_winding_H"]), extra=("Type ind",))
+                             winding_l, extra=("Type ind",))
         else:
             low = sheet.part("ind", turn, (m(x_wind), yt), "L_" + n,
-                             ltspice_number(w["L_winding_H"]), extra=("SpiceLine Rser=0",))
+                             winding_l, extra=("SpiceLine Rser=0",))
         # OUT rail, and the capacitor across the winding hung between the rails
         sheet.wire(low, (m(x_wind), yb), (m(g["cself"]), yb), (m(0), yb))
         if w["C_across_F"]:
@@ -11931,11 +12056,22 @@ def _ltspice_bench(model: dict, name: str) -> _LtSheet:
     return sheet
 
 
+def _ltspice_basis(model):
+    field = model.get("field")
+    if field:
+        return ("Device terminals, %s field L frozen at %g Hz (%s mesh), physical core faces. "
+                "No external leads or catalog A_L cap." %
+                (field["solver"], field["f_hz"], field["mesh"]))
+    return ("Window-energy leakage, A_L %.6g nH/turn^2. No gap fringing correction, "
+            "tab or external lead inductance." % model["A_L_nH"])
+
+
 def ltspice_netlist(model: dict, name: str) -> str:
     """The same network as a subcircuit. Node order: IN, OUT of each winding."""
     ports = [w["name"] + end for w in model["windings"] for end in ("_IN", "_OUT")]
     out = ["* %s - equivalent circuit written by planar_magnetics_toolkit v%s" % (name, __version__),
-           "* Same elements as %s.asc. Dot = first node of each L_ winding inductor." % name,
+           "* Same elements as %s.asc. Dot at first node of L_. " % name +
+           _ltspice_basis(model) + " DC copper resistance only.",
            ".subckt %s %s" % (name, " ".join(ports))]
     for w in model["windings"]:
         n = w["name"]
@@ -11946,7 +12082,8 @@ def ltspice_netlist(model: dict, name: str) -> str:
         else:
             b = a
         alone = "" if model["couplings"] else " Rser=0"
-        out.append("L_%s %s %s_OUT %s%s" % (n, b, n, ltspice_number(w["L_winding_H"]), alone))
+        value = ltspice_number(w["L_winding_H"], 12 if model.get("field") else 6)
+        out.append("L_%s %s %s_OUT %s%s" % (n, b, n, value, alone))
         if w["C_across_F"]:
             out.append("C_%s %s_IN %s_OUT %s" % (n, n, n, ltspice_number(w["C_across_F"])))
     for p in model["pairs"]:
@@ -11963,7 +12100,8 @@ def export_ltspice(folder: str, d: Derived, plan: WindingPlan, stack: Stackup,
                    t_adh_um: float = 0.0, temp_C: float = 25.0,
                    name: str = None, leakage: str = "inductors",
                    core_name: str = None, capacitance: str = "network",
-                   strays: bool = True, pcb_bottom_clearance_mm: float = None) -> dict:
+                   strays: bool = True, pcb_bottom_clearance_mm: float = None, *,
+                   field_solver=None, field_f_hz=None, field_mesh="standard") -> dict:
     """Write an LTspice folder for this design and return what was written.
 
     <folder>/<name>.asc      the equivalent circuit, drawn out; also the
@@ -11985,7 +12123,8 @@ def export_ltspice(folder: str, d: Derived, plan: WindingPlan, stack: Stackup,
     model = ltspice_model(d, plan, stack, core=core, mat=mat, gap_mm=gap_mm,
                           t_adh_um=t_adh_um, temp_C=temp_C, leakage=leakage,
                           capacitance=capacitance, strays=strays,
-                          pcb_bottom_clearance_mm=pcb_bottom_clearance_mm)
+                          pcb_bottom_clearance_mm=pcb_bottom_clearance_mm,
+                          field_solver=field_solver, field_f_hz=field_f_hz, field_mesh=field_mesh)
     ws = model["windings"]
     network = model["capacitance"] == "network"
     first = ws[0]["name"]
@@ -11995,9 +12134,8 @@ def export_ltspice(folder: str, d: Derived, plan: WindingPlan, stack: Stackup,
     core_label = core_name or getattr(core, "name", None) or "core"
     subtitle = "Planar %s on %s%s: %s." % (
         plan.kind, core_label, ", " + material_grade if material_grade else "", spec)
-    design = ["A_L %.6g nH/turn^2 with a center-post gap of %g mm and a %g um bondline."
-              % (model["A_L_nH"], gap_mm, t_adh_um),
-              "Resistance at %g C, link vias included." % temp_C]
+    design = [_ltspice_basis(model), "Center gap %g mm, bondline %g um. DC resistance at %g C."
+              % (gap_mm, t_adh_um, temp_C)]
     rules = []
     if model["form"] == "inductors" and several:
         rules.append("Each L_ winding inductor is turns^2 x A_L and they are all coupled at K = 1, "
@@ -12169,6 +12307,13 @@ def export_ltspice(folder: str, d: Derived, plan: WindingPlan, stack: Stackup,
         "statement, and a parallel damping resistance unless that is switched off under Tools > "
         "Settings > Hacks (Control Panel > Hacks! in LTspice XVII). The inductors here that would "
         "get the 1 mohm carry Rser=0."]) + [""]
+    if model.get("field"):
+        from planar_magnetics_inductance import field_report
+        readme += ["Field calculation for reference only",
+                   "These short-circuit values include AC copper loss. The exported circuit",
+                   "uses DC resistors and fixed inductance, so its response can differ.",
+                   "The broadband bench sweeps this fixed circuit, without refitting it.",
+                   ""] + field_report(model["field"]).splitlines() + [""]
     files["README.txt"] = "\r\n".join(readme) + "\r\n"
 
     if os.path.exists(folder) and not os.path.isdir(folder):

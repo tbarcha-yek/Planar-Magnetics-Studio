@@ -1,5 +1,6 @@
 """Exercise PM15 target reporting without assembling a full PCB model."""
 import json
+import runpy
 import unittest
 from unittest.mock import patch
 
@@ -50,11 +51,25 @@ class Quadrature(unittest.TestCase):
 
 
 class PublishedPredictions(unittest.TestCase):
+    def test_check_catches_any_changed_prediction_or_wrong_generator(self):
+        table = json.loads((targets.HERE/"studio.json").read_text())
+        table["studio_version"] = targets.__version__
+        targets.check_against_archive(table)
+        table["board"]["S"]["total_mW"] *= 1.02
+        with self.assertRaises(AssertionError):
+            targets.check_against_archive(table)
+        with self.assertRaises(AssertionError):
+            targets.check_against_archive(dict(table, studio_version="unknown"))
+
     def test_terminal_matrix_and_quadrature_against_saved_boundary(self):
         from planar_magnetics_references import WALL_2026, reconstruct
 
         data = json.loads((targets.HERE/"studio.json").read_text())
-        self.assertEqual(data["studio_version"], targets.__version__)
+        # Saved r2 manifests name the published solver version. A later app
+        # release must not relabel these results, even with identical predictions.
+        driver = runpy.run_path(str(targets.HERE/"campaign_driver.py"))
+        self.assertEqual(data["studio_version"], driver["STUDIO_VERSION"])
+        self.assertEqual(data["studio_version"], "7.29.0")
         rows = data["board"]
         # Reconstruct from peak-current terminal heat, independently of
         # the kit reducer. The saved 2026 reference includes the pins.

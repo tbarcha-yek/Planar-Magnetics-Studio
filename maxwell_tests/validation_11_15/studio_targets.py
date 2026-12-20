@@ -110,5 +110,35 @@ def generate():
     return data
 
 
+def check_against_archive(current):
+    """Compare every predicted quantity to the fixed 11–15 r2 reference."""
+    import runpy
+    driver = runpy.run_path(str(HERE/"campaign_driver.py"))
+    archive = json.loads((HERE/"studio.json").read_text())
+    if archive["studio_version"] != driver["STUDIO_VERSION"] or current["studio_version"] != __version__:
+        raise AssertionError("Mismatched kit or application version")
+
+    def check(ref, now, path):
+        if isinstance(ref, dict):
+            if not isinstance(now, dict) or ref.keys() != now.keys():
+                raise AssertionError("Unexpected keys at " + path)
+            for key in ref:
+                check(ref[key], now[key], path + "/" + key)
+        else:
+            np.testing.assert_allclose(now, ref, rtol=1e-7, atol=1e-10, err_msg=path)
+
+    check({k: v for k, v in archive.items() if k != "studio_version"},
+          {k: v for k, v in current.items() if k != "studio_version"}, "predictions")
+
+
 if __name__ == "__main__":
-    print(json.dumps(generate(),indent=2,sort_keys=True,allow_nan=False))
+    import argparse
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--check", action="store_true", help="Compare against the shipped kit without editing it.")
+    args = cli.parse_args()
+    result = generate()
+    if args.check:
+        check_against_archive(result)
+        print("Studio", __version__, "matches the frozen 11–15 predictions.")
+    else:
+        print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))

@@ -315,6 +315,8 @@ class MaxwellPage(tk.Frame):
             source = "No matching Maxwell reference"
         _note(self.display, context + "   |   " + source, NAVY)
         notes = [DETAILS[self.mode]]
+        if report.get("model_warning"):
+            notes.insert(0, "Caution: " + report["model_warning"])
         if paired and self.mode == "pcb":
             notes.append("Uses PCB currents from the boundary solve. Inductance belongs to the full circuit.")
         if paired and self.dataset.get() == NEW_DATA and self.key not in self.custom:

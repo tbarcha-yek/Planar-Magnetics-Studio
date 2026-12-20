@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.30.0 Add field-based design checks, waveform-aware losses and model warnings.
   v7.29.0 Refine the magnetic return model and quadrature loss reporting.
   v7.28.1 View editable Maxwell Circuit schematics and an offline preview.
   v7.28.0 Export a Maxwell foil circuit and compare individual currents and heat.
@@ -2403,23 +2404,30 @@ class CoilApp(tk.Tk):
 
     def export_ltspice_folder(self):
         """v7.7: the lumped equivalent circuit as an LTspice folder."""
+        from functools import partial
+        from planar_magnetics_inductance import field_choices
+        from planar_magnetics_inductance_ui import STATIC, field_fields, run_field
+
         plan = self.winding_plan
+        sources = {STATIC: None, **field_choices(self.t_adh_um)}
         suggested = ltspice_name("%s_%s" % (self.core_var.get().split("/")[0],
                                            "_".join("%dT" % w.turns for w in plan.windings)))
         forms = {"separate inductors": "inductors", "coupling factors": "coupling"}
         cap_forms = {"energy network": "network", "lumped at the terminals": "lumped"}
         fields = [("name", "Part name", suggested, "text"),
                   ("temp", "Copper temperature (°C)", "%g" % self.default_temp_C, None)]
+        fields.extend(field_fields(sources, self.default_f_khz))
         if len(plan.windings) > 1:
-            fields.append(("leak", "Leakage inductance as", "separate inductors", list(forms)))
+            fields.append(("leak", "Static leakage as", "separate inductors", list(forms)))
             fields.append(("cap", "Capacitance as", "energy network", list(cap_forms)))
         prm = self._param_dialog(
             "LTspice export - parameters", fields,
-            note="Writes a folder with the equivalent circuit as an LTspice schematic, a "
-                 "symbol, a test bench and a netlist. Resistance, inductance and capacitance "
-                 "come from the same models as the analysis windows. No core loss, AC "
-                 "resistance or dielectric loss. Gap %.3f mm, bondline %g µm."
-                 % (self.gap_mm, self.t_adh_um),
+            note="Static window energy omits gap fringing and tab inductance. Field models "
+                 "use L and coupling factors at one frequency and ideal device terminals. "
+                 "Frequency and mesh apply only to field models. DC resistance only. "
+                 "No external leads, core loss or dielectric loss. Gap %.3f mm, bondline %g µm."
+                 % (self.gap_mm, self.t_adh_um) +
+                 (" Bonded Coupled foil is unavailable pending validation." if self.t_adh_um else ""),
             accept_label="Choose location…")
         if not prm:
             return
@@ -2435,20 +2443,28 @@ class CoilApp(tk.Tk):
             return
         core, _, d, _ = self.coil_state
         try:
-            result = export_ltspice(
-                folder, d, plan, self.stackup, core=core, mat=self._current_mat(),
+            solver = sources[prm.get("inductance", STATIC)]
+            write = partial(
+                export_ltspice, folder, d, plan, self.stackup, core=core, mat=self._current_mat(),
+                field_solver=solver, field_mesh=prm.get("field_mesh", "Standard").lower(),
+                field_f_hz=float(prm["field_f"])*1e3 if solver else None,
                 material_grade=self.core_material, gap_mm=self.gap_mm,
                 t_adh_um=self.t_adh_um, temp_C=float(prm["temp"]), name=name,
                 leakage=forms.get(prm.get("leak"), "inductors"),
                 capacitance=cap_forms.get(prm.get("cap"), "network"),
                 core_name=self.core_var.get(),
                 pcb_bottom_clearance_mm=self.pcb_c_bot_mm)
-        except (ValueError, OSError) as exc:
-            messagebox.showerror("LTspice export failed", str(exc), parent=self)
+            result = run_field(self, write) if solver else write()
+        except (ValueError, OSError, ArithmeticError, RuntimeError, ImportError, MemoryError) as exc:
+            messagebox.showerror("LTspice export failed", str(exc) or "Insufficient memory.", parent=self)
             return
         model = result["model"]
         switched = ""
-        if model["requested_form"] == "inductors" and model["form"] == "coupling":
+        if model.get("field"):
+            switched = ("\n\nDevice inductance frozen at %g kHz. See README.txt for the "
+                        "AC short-circuit comparison. The circuit retains DC resistance."
+                        % (model["field"]["f_hz"] / 1e3))
+        elif model["requested_form"] == "inductors" and model["form"] == "coupling":
             if model.get("leakage_fallback"):
                 # v7.10.1: three windings whose leakage star is not passive here
                 switched = ("\n\nThe leakage star of this stack is not passive at this inductance, "
@@ -3045,9 +3061,18 @@ class CoilApp(tk.Tk):
             visuals.figure_coupling(fig, result, inductance[0] if inductance else None,
                                     coupling[0] if coupling else None, gap, colors)
 
-        return self._analysis_window(
+        from functools import partial
+        from planar_magnetics_inductance_ui import show_field
+        window = self._analysis_window(
             "coupling", "Inductance and coupling", [], render, present,
             lambda result, _p: visuals.summarize_coupling(result, plan, colors))
+        # Bind the comparison to the design that opened this modeless viewer.
+        compare = partial(show_field, window, d, plan, stack, core, mat, gap_mm=gap,
+                          t_adh_um=bond, pcb_bottom_clearance_mm=self.pcb_c_bot_mm,
+                          f_khz=self.default_f_khz, temp_C=self.default_temp_C)
+        window.field_button = ttk.Button(window.copy_button.master, text="Field model…", command=compare)
+        window.field_button.pack(side="right", before=window.status_label, padx=5)
+        return window
 
     def show_frequency(self):
         from planar_magnetics_frequency import FrequencyStudy
@@ -3067,58 +3092,83 @@ class CoilApp(tk.Tk):
         colors = winding_colors(plan)
         grade, mat = self.core_material, self._current_mat()
         gap, bond = self.gap_mm, self.t_adh_um
-        on_time = min(1.286, 500 / self.default_f_khz)
-        # v7.9.1: the pulse is applied to the first primary, and the label says so
-        driven = next(w.name for w in plan.windings if w.role == "primary")
-        # the current shape of the windings, each scaled to the RMS entered
+        from planar_magnetics_frequency import FrequencyStudy, MODELS, SHAPES
+        from planar_magnetics_op_field import PREVIEW, RAMP_FIELD, solve_operating_point
+        bottom = self.pcb_c_bot_mm
+        study = FrequencyStudy(d, plan, stack, core, mat, gap_mm=gap, t_adh_um=bond,
+                               pcb_bottom_clearance_mm=bottom)
+        initial = study.defaults(self.default_f_khz, self.default_temp_C)
+        models = [PREVIEW] + [label for label in study.models if MODELS[label] != "layers"]
         shapes = ({"by design type": "auto", "DC plus ripple": "ripple", "sine": "sine"}
                   if plan.kind == "inductor" else
                   {"by design type": "auto", "forward pulses": "pulse", "flyback": "flyback",
                    "sine": "sine"})
-        fields = [("v", f"On voltage at {driven} (V)", "28"),
-                  ("on", "On time (µs)", f"{on_time:.6g}"),
-                  ("f", "Switching (kHz)", f"{self.default_f_khz:g}"),
-                  ("t", "Temperature (°C)", f"{self.default_temp_C:g}"),
+        fields = [("v", f"On voltage at {study.primary} (V)", initial["v"]),
+                  ("on", "On time (µs)", initial["on"]),
+                  ("f", "Switching (kHz)", initial["f"]),
+                  ("t", "Temperature (°C)", initial["t"]),
                   ("j", "J limit (A/mm²)", "30"),
-                  ("factor", "3D AC factor", "1.0"),
                   ("b_start", "Start flux (mT)", None),
+                  ("reset", "Core reset (% of cycle)", None),
                   ("shape", "Winding currents", "by design type", list(shapes))]
-        fields += [(w.name, f"{w.name} RMS (A)", "1.0") for w in plan.windings]
-        bottom = self.pcb_c_bot_mm
+        fields += [(w.name, f"{w.name} RMS (A)", initial["amp_"+w.name]) for w in plan.windings]
+        if study.has_joint:
+            fields += [("ramp", "Ramp inductance", "Static", ("Static", RAMP_FIELD))]
+        fields += [("solver", "Copper loss", PREVIEW, models),
+                   ("factor", "1D AC factor", "1.0"),
+                   ("mesh", "Field mesh", "Standard", ("Standard", "Fine")),
+                   ("h", "Highest harmonic", "9")]
+
+        def parameters(p):
+            return dict(V_on=p["v"], t_on_s=p["on"]*1e-6, f_sw_hz=p["f"]*1e3,
+                        I_rms={n: p[n] for n in study.names}, temp_C=p["t"],
+                        J_limit_A_mm2=p["j"], B_start_mT=p["b_start"],
+                        waveform=shapes[p["shape"]],
+                        reset_duty=None if p["reset"] is None else p["reset"]/100.,
+                        acr_3d_factor=p["factor"] if p["solver"] == PREVIEW else 1.)
 
         def render(fig, p):
+            return render_op_fig(fig, d, plan, stack, core, grade, mat,
+                                 **study.geometry, **parameters(p))
+
+        def background(p):
+            # Reject invalid drives before allocating a worker or solving the 100 Hz ramp.
             if min(p[k] for k in ("v", "on", "f", "j", "factor")) <= 0:
-                raise ValueError("On voltage, on time, frequency, J limit and 3D AC factor must be positive.")
+                raise ValueError("On voltage, on time, frequency, J limit and AC factor must be positive.")
             if p["on"] * p["f"] >= 1000:
                 raise ValueError("On time must leave a positive off interval.")
-            currents = {w.name: p[w.name] for w in plan.windings}
-            if min(currents.values()) < 0:
+            if any(p[n] < 0 for n in study.names):
                 raise ValueError("Each RMS current must be zero or positive.")
-            return render_op_fig(fig, d, plan, stack, core, grade, mat, p["v"],
-                                 p["on"] * 1e-6, p["f"] * 1e3, currents,
-                                 temp_C=p["t"], gap_mm=gap, J_limit_A_mm2=p["j"],
-                                 acr_3d_factor=p["factor"], t_adh_um=bond, B_start_mT=p["b_start"],
-                                 waveform=shapes[p["shape"]], pcb_bottom_clearance_mm=bottom)
+            ramp = p.get("ramp") == RAMP_FIELD
+            if p["solver"] == PREVIEW and not ramp:
+                return None
+            return lambda stopped: solve_operating_point(
+                study, **parameters(p), model=p["solver"], mesh=p["mesh"].lower(),
+                harmonics=p["h"], field_ramp=ramp, stopped=stopped)
 
         win = self._analysis_window(
             "op", "Operating point", fields, render,
             lambda fig, result, p, _report: visuals.figure_op(fig, result, plan, colors),
-            lambda result, p: visuals.summarize_op(result, plan, colors))
+            lambda result, p: visuals.summarize_op(result, plan, colors), background=background)
 
         def harmonics():
-            from planar_magnetics_frequency import FrequencyStudy, SHAPES
             from planar_magnetics_frequency_ui import FrequencyWindow
-            # This analysis may still be open after edits in the design wizard.
-            # Preserve the original geometry and use the currents in this form.
-            study = FrequencyStudy(d, plan, stack, core, mat, gap_mm=gap, t_adh_um=bond,
-                                   pcb_bottom_clearance_mm=bottom)
-            values = study.defaults(350., 25.)
+            # Preserve this window's original design and its current inputs.
+            values = initial.copy()
             for key in ("v", "on", "f", "t"):
                 values[key] = win.entries[key].get()
             for name in study.names:
                 values["amp_"+name] = win.entries[name].get()
             shape = shapes[win.entries["shape"].get()]
             values["shape"] = next((s for s, k in SHAPES.items() if k == shape), study.default_shape)
+            if study.has_joint:
+                values["fringe"] = win.entries["ramp"].get() == RAMP_FIELD
+                if values["fringe"]:
+                    values["mesh"] = win.entries["mesh"].get()
+            solver = win.entries["solver"].get()
+            if solver != PREVIEW:
+                values.update(model=solver, mesh=win.entries["mesh"].get(),
+                              h=win.entries["h"].get(), rlc=False)
             return FrequencyWindow(win, study, win.context + f"   ·   gap {gap:g} mm", values)
 
         win.harmonics_button = ttk.Button(win.copy_button.master, text="Harmonics & RLC…", command=harmonics)

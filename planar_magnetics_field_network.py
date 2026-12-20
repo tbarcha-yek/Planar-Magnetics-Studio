@@ -275,7 +275,12 @@ def solve_winding_matrix(d, plan, stack, f_hz, temp_C, *, core=None, mat=None,
         if getattr(selected, "transverse_modes", None) is not None:
             reduced["model_parts"] = dict(common["model_parts"],
                                           transverse_modes=tuple(selected.transverse_modes))
-        return {**common, **reduced}
+        # Attach the caution after feed selection. A plated top-feed solve
+        # must not inherit the ideal-terminal warning from its parent.
+        warning = pm.field_model_warning(solver, t_adh_um, feed)
+        if solver == "coupled" and not core_mesh:
+            warning = ""  # no angular return term in the axisymmetric fallback
+        return {**common, **reduced, "model_warning": warning}
 
     report = reduce(terminal_feed)
     if include_top_feed and terminal_feed == "ideal":

@@ -594,6 +594,8 @@ def summarize_op(res, plan, colors):
     near = core.get("near_join") if core["P_W"] is not None else None
     core_sub = (("%.1f kW/m³ at ΔB/2 = %.1f mT" % (core["Pv_kW_m3"], res["dB_mT"] / 2))
                 if core["P_W"] is not None else "no loss data for this model")
+    if core.get("method") == "iGSE":
+        core_sub = "iGSE  ·  ×%.3g sine reference" % core["igse_factor"]
     if near:
         core_sub = "other band ×%.2f at %.0f kHz" % (near["ratio"], res["f_sw_hz"] / 1e3)
     wave = res["waveform"]
@@ -601,17 +603,27 @@ def summarize_op(res, plan, colors):
         copper_sub = "whole RMS as a sine at %g kHz" % (res["f_sw_hz"] / 1e3)
     else:
         copper_sub = "DC %s  +  AC %s" % (eng(res["P_cu_dc_W"], "W"), eng(res["P_cu_ac_W"], "W"))
+    field = res.get("field_copper")
+    if field:
+        orders = "H1" if wave["harmonics"] == 1 else "H1–%d" % wave["harmonics"]
+        copper_sub = "%s  ·  %.2f %% AC I²" % (orders, 100*wave["ac_resolved"])
     # v7.9.1: on a gapped part the 1-D AC loss has no gap-fringe field in it
     # v7.10.1: nor is it more than a lower estimate when the harmonic sum misses AC current
     bound = res["gap_fringe_excluded"] or res.get("copper_lower_estimate")
+    copper_badge = ("LOWER BOUND", "warn") if bound else None
+    if field:
+        copper_badge = (("REVIEW", "warn") if field["warnings"] else
+                        ("PARTIAL", "warn") if bound else None)
+    ramp = res.get("ramp_inductance_H")
     tiles = [
         _kpi("Flux swing ΔB", "%.1f mT" % res["dB_mT"], sub, badge=badge),
-        _kpi("Magnetizing L", eng(res["L_m_H"], "H", 4),
+        _kpi("Ramp L" if ramp else "Magnetizing L", eng(ramp or res["L_m_H"], "H", 4),
+             "ΔI %s  ·  2D open, 100 Hz" % eng(res["dI_mag_A"], "A") if ramp else
              "ΔI %s  ·  A_L %.0f nH" % (eng(res["dI_mag_A"], "A"), res["A_L_nH"])),
         _kpi("Core loss", eng(core["P_W"], "W"), core_sub,
              tone="warn" if near else "ink", badge=("BAND JOIN", "warn") if near else None),
         _kpi("Copper loss", eng(res["P_cu_W"], "W"), copper_sub,
-             tone="warn" if bound else "ink", badge=("LOWER BOUND", "warn") if bound else None),
+             tone="warn" if copper_badge else "ink", badge=copper_badge),
         _kpi("Copper + core", eng(res["P_total_W"], "W") if res["P_total_W"] is not None
              else eng(res["P_cu_W"], "W"),
              ("%s  +  %s" % (eng(res["P_cu_W"], "W"), eng(core["P_W"], "W")))
@@ -628,8 +640,10 @@ def summarize_op(res, plan, colors):
         badge = ("CURRENTS DO NOT FIT THE VOLT-SECONDS", "warn")
     elif ok is None:
         badge = ("FLUX PEAK NOT CHECKED", "warn")
+    elif field and field["warnings"]:
+        badge = ("REVIEW COPPER MODEL", "warn")
     elif res.get("copper_lower_estimate"):
-        badge = ("COPPER LOSS IS A LOWER ESTIMATE", "warn")
+        badge = ("AC HEAT THROUGH CUTOFF ONLY" if field else "COPPER LOSS IS A LOWER ESTIMATE", "warn")
     else:
         badge = ("FLUX, FOIL AND VIA CHECKS PASS" if vias else "FLUX AND FOIL CHECKS PASS", "ok")
     return {"tiles": tiles, "badge": badge, "over": over}
@@ -1018,8 +1032,15 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
     fit = res["core_loss"].get("fit") or {}
     source = fit.get("source") or res["core_loss"].get("note") or ""
     line = "Core loss: %s, sinusoidal amplitude ΔB/2." % source if core is not None else source
+    if res["core_loss"].get("method") == "iGSE":
+        line = ("Core loss · iGSE · %.2f %% reset. %s"
+                % (100 * res["core_loss"]["reset_duty"], res["core_loss"]["method_note"]))
     wave = res["waveform"]
-    if wave["shape"] == "sine":
+    field = res.get("field_copper")
+    if field:
+        how = ("Copper · %s · %s mesh · device terminals · DC and orders 1–%d through %.3g MHz."
+               % (field["model"], field["mesh"], wave["harmonics"], wave["f_top_hz"] / 1e6))
+    elif wave["shape"] == "sine":
         how = "Copper: the whole RMS as a sine at the switching frequency, 1-D layer model."
     else:
         how = ("Copper: %s. DC on the DC resistance, %d harmonics to %.0f MHz on the 1-D "
@@ -1027,7 +1048,11 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
     # v7.10.1: currents that the volt-seconds do not allow come first, then a harmonic sum
     # that holds too little of the AC current
     cautions = list(wave.get("mismatch_short") or [])
-    if res.get("copper_lower_estimate"):
+    if field and field["warnings"]:
+        cautions.append(field["warnings"][0].split(". ")[0] + ". See Report text.")
+    if field and res.get("copper_lower_estimate"):
+        cautions.append("AC loss above the cutoff is omitted. Increase the highest harmonic to check convergence.")
+    elif res.get("copper_lower_estimate"):
         cautions.append("the %d harmonics hold %.0f %% of the AC current squared: the copper loss "
                         "is a lower estimate" % (wave["harmonics"], 100 * wave["ac_resolved"]))
     closs = res["core_loss"]
@@ -1049,7 +1074,7 @@ def figure_op(fig, res, plan, colors, pal=LIGHT):
         cautions.append("core-loss model is extrapolated in " + " and ".join(what))
     primary_at = sum(w.turns * res["windings"][w.name]["I_rms"]
                      for w in plan.windings if w.role == "primary")
-    if (plan.kind == "transformer" and primary_at > 0 and wave["shape"] in ("sine", "pulse")
+    if (not field and plan.kind == "transformer" and primary_at > 0 and wave["shape"] in ("sine", "pulse")
             and abs(res["net_ac_rms_At"]) > 0.05 * primary_at):
         cautions.append("entered currents leave %.2g A·turn unbalanced, returned through "
                         "the core by the 1D model" % abs(res["net_ac_rms_At"]))

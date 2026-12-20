@@ -52,6 +52,9 @@ def export_pad_port_script(path, d, plan, stack, *, pcb_margin=1.5, core=None, g
                            short_pair=None, freq_dep_material=True, match_jumper_barrels=False,
                            transient=False):
     """Write a single Tools > Run Script file. All distances in the layout spec are mm."""
+    pm.validate_export_names(plan)
+    if material_grade is not None:
+        pm._check_aedt_label(material_grade, "material")
     from planar_magnetics_pad_layout import jumper_barrel_contacts, layout_spec
 
     if not all(math.isfinite(x) for x in (f_hz, I_primary_A, temp_C, pcb_margin, gap_mm, t_adh_um)):

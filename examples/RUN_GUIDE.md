@@ -1,4 +1,4 @@
-# Three rehearsal designs for Planar Magnetics Studio 7.13.0
+# Three rehearsal designs for Planar Magnetics Studio 7.30.0
 
 These are provisional teaching examples. All three use the same ER23/3.6/13 core set so a change in center-post gap or winding turns has a visible effect on inductance. Voltages, currents, gaps and targets are illustrative assumptions for the presentation.
 
@@ -36,7 +36,10 @@ The **Layer-by-layer via check** opens with an amber badge on all three. A via l
 | S1 RMS current (A) | 1.5000 | 2.5146 | No S1 winding |
 | Winding currents | by design type (flat pulses) | by design type (flyback) | by design type (DC plus ripple) |
 | J limit (A/mm²) | 30 | 30 | 30 |
-| 3D AC factor | 1.0 | 1.0 | 1.0 |
+| Copper loss | 1D preview | 1D preview | 1D preview |
+| 1D AC factor | 1.0 | 1.0 | 1.0 |
+| Ramp inductance | — | Static | Static |
+| Core reset (% of cycle) | Blank | Blank | Blank |
 
 **A useful live comparison.** In the flyback or inductor window, clear **Start flux (mT)** and select **Recompute**. The volt-second swing stays the same. The absolute on-pulse peak becomes unavailable until a starting flux is supplied. Restore the table value to reproduce the results below.
 
@@ -81,8 +84,10 @@ Select **2D field + sweep** to see how the driven windings’ effective AC-to-DC
 | Copper loss, AC part, one-dimensional (mW) | 7.21 | 53.05, a lower bound | 7.68, a lower bound |
 | of which billed for the current beyond the harmonics (mW) | 0.14 | 3.22 | 0.00 |
 | Copper loss (mW) | 10.90 | 63.23 | 42.71 |
-| Core loss (mW) | 70.91 | 42.85 | 7.18 |
-| Copper + core (mW) | **81.81** | **106.08** | **49.89** |
+| Reset duration, % of period | 35 | 28 | 58.33 |
+| Core loss, sine reference (mW) | 70.91 | 42.85 | 7.18 |
+| Core loss, iGSE (mW) | 76.69 | 51.11 | 6.70 |
+| 1D copper + iGSE core (mW) | **87.59** | **114.34** | **49.41** |
 | Via barrel current against the 10 °C chart value | 12% | 20% | 26% |
 
 For a hand calculation, use the app catalog’s effective core area of 50.2 mm², center-post area of 50.27 mm², effective path length of 26.6 mm, and relative initial permeability of 1,600. With zero adhesive thickness, the reluctance is `R = le/(µ0·µi·Ae) + g/(µ0·Apost)` in SI units. The gap term uses the **total center-post gap in the assembled magnetic path**. The outer legs touch in these exercises. A real bondline would add separation at the post and at the outer legs.
@@ -105,9 +110,11 @@ Assume an ideal 12 V to 5 V continuous-conduction buck with 3.0 A DC output. Dur
 
 The material reference is a catalog-model value at 25 °C. Each percentage compares that reference with the pulse endpoints under the stated initial condition. The comparison covers one on-pulse. Startup, flux walking, bias-dependent permeability and the assembled part’s hot behavior require separate inputs or measurements.
 
-The **Operating point** copper calculation gives each winding a textbook waveform with the RMS current entered, chosen by **Winding currents**. **by design type** takes flat on-time pulses for the forward transformer, the two ramps of a discontinuous flyback for the flyback, and DC with a triangular ripple for the inductor. The DC part of each current meets the DC resistance. The harmonics, 57 of them up to 20 MHz here, meet the one-dimensional layer model each at its own frequency and with its own phase, so the flyback’s primary and secondary, which never conduct together, do not cancel each other. The 57 harmonics hold 99.2 %, 98.8 % and all but a millionth of the AC current squared. From 7.10.1 what they do not hold is billed at the resistance of the top harmonics, which adds 0.14, 3.22 and 0.0001 mW; 7.10.0 left it out. Parallel sheets are taken to share current equally. Choosing **sine** treats the whole RMS as one sine at 350 kHz, as earlier versions did: 10.59, 49.44 and 45.48 mW. The inductor’s figure was 58.53 mW in 7.9.0, where its ampere-turns were returned below the stack and not at the gap.
+The table uses the **1D preview**. It assumes equal current sharing and estimates the remaining AC heat above the 57th harmonic. Gap-fringing fields can strongly increase loss in the gapped examples. Select **2D field** and try 3, 9 and 21 harmonics. Inspect the residual current and the change in heat for each winding. This option excludes heat above the cutoff. Keep **1D AC factor** at 1 when using a field model.
 
-The flyback and the inductor are gapped, and their copper-loss tile carries a **LOWER BOUND** badge. The field a gap throws sideways through the copper is outside the layer model and can multiply the AC part several times. Enter a **3D AC factor** from a field solve to include it; the factor multiplies the AC part only. Real converter currents also differ from these shapes in their edges and ringing. Core loss uses an ordinary Steinmetz estimate with AC amplitude ΔB/2.
+The core-loss comparison holds flux swing fixed. The forward pulse assumes reset at equal voltage magnitude. The ideal flyback and inductor waveforms provide their own reverse-ramp times. Each produces a different iGSE to sine ratio. The calculation accounts for the two slopes and excludes minor loops and DC-bias corrections.
+
+On gapped designs, try the optional **2D open, 100 Hz** ramp. Changing the inductance changes the current slope for a prescribed voltage. Review the entered RMS currents again and check that the assumed conduction mode still fits.
 
 ## References
 

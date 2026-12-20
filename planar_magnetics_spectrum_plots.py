@@ -96,9 +96,10 @@ def draw_waveform(fig, segments, f_hz, turns, colors):
     """One input period, before any redistribution by the capacitive network."""
     x, traces = _traces(segments, turns)
     net = sum(y * turns[name] for name, y in traces.items())
-    # Do not autoscale roundoff in the ampere-turn sum of opposing currents.
+    # Use one scale for the period. At a sine zero crossing the local
+    # magnitudes can themselves consist entirely of phase roundoff.
     carried = sum(abs(y) * turns[name] for name, y in traces.items())
-    net[abs(net) <= 32 * np.finfo(float).eps * carried] = 0.
+    net[abs(net) <= 32 * np.finfo(float).eps * np.max(carried, initial=0.)] = 0.
     unit, rate = (("ns", 1e9) if f_hz > 1e6 else ("µs", 1e6) if f_hz > 1e3 else ("ms", 1e3))
     t = x * (rate / f_hz)
 

@@ -16,7 +16,7 @@ from planar_magnetics_dialogs import (
     _face, StudioFigureCanvas, tile_row, _solve_numeric,
 )
 from planar_magnetics_frequency import LOSS, SWEEP, FIXED, REBUILD, MODELS
-from planar_magnetics_frequency_report import format_value, tables_for, notes_for, report_text
+from planar_magnetics_frequency_report import drive_summary, format_value, tables_for, notes_for, report_text
 from planar_magnetics_waveforms import read_waveforms
 
 DRIVE = "Current waveforms"
@@ -64,8 +64,8 @@ class FrequencyWindow(tk.Toplevel):
         _place(self, parent, 1220, 818)
         self.minsize(min(int(510*self.scale), self.winfo_screenwidth()-24),
                      min(int(430*self.scale), self.winfo_screenheight()-86))
-        self.entries = {k: (tk.BooleanVar(self, value=v) if k == "rlc" else tk.StringVar(self, value=v))
-                        for k, v in values.items()}
+        self.entries = {k: (tk.BooleanVar(self, value=v) if k in ("rlc", "fringe") else tk.StringVar(self, value=v))
+                        for k, v in {"fringe": False, **values}.items()}
         self.result = self.future = self._stop = self._poll_id = self._preview_id = None
         self.report_text = ""
         self._compact = None
@@ -142,13 +142,13 @@ class FrequencyWindow(tk.Toplevel):
         style.configure("Study.Treeview.Heading", font=_face(self, 9, True))
         self.tree.configure(style="Study.Treeview")
         self.tree.tag_configure("alt", background=PALE)
-        self.notes = tk.Text(stage, font=_face(self, 10), bg=PAPER, fg=INK, width=1, height=1,
-                             wrap="word", relief="flat", padx=12, pady=9, spacing3=8)
         self.notes_box = tk.Frame(stage, bg=PAPER)
+        self.notes = tk.Text(self.notes_box, font=_face(self, 10), bg=PAPER, fg=INK, width=1, height=1,
+                             wrap="word", relief="flat", padx=12, pady=9, spacing3=8)
         scroll = ttk.Scrollbar(self.notes_box, orient="vertical", command=self.notes.yview)
         scroll.pack(side="right", fill="y")
         self.notes.configure(yscrollcommand=scroll.set)
-        self.notes.pack(in_=self.notes_box, fill="both", expand=True)
+        self.notes.pack(fill="both", expand=True)
 
     def _fit(self, event):
         if event.widget != self or event.width < 2:
@@ -236,7 +236,11 @@ class FrequencyWindow(tk.Toplevel):
         if MODELS[v["model"]] == "plated":
             _wrapped(line(), "Thin-wall estimate for link vias. Device terminals bypass the feed vias. "
                      "Allow extra time for each field solve.").pack(fill="x")
-        if v["model"] == "1D foil network":
+        alert = pm.field_model_warning(MODELS[v["model"]], self.study.geometry["t_adh_um"])
+        if alert:
+            _wrapped(line(), alert, TONES["warn"]).pack(fill="x")
+        optional_ramp = not sweeping and self.study.has_joint and v["shape"] in ("Flyback", "DC plus ripple")
+        if v["model"] == "1D foil network" and not (optional_ramp and v["fringe"]):
             self.widgets["mesh"].configure(state="disabled")
         if sweeping:
             fields(("sweep", "Frequency dependence", (FIXED, REBUILD)))
@@ -260,6 +264,12 @@ class FrequencyWindow(tk.Toplevel):
                 if v["shape"] != "Forward pulses":
                     pulse.insert(0, ("v", "On voltage (V)"))
                 fields(*pulse)
+                if optional_ramp:
+                    ttk.Checkbutton(line(), text="Use 2D inductance for ramp",
+                                    variable=self.entries["fringe"], command=self._refresh_form).pack(anchor="w")
+                    if v["fringe"]:
+                        _wrapped(line(), "Calculate uses 100 Hz open self-inductance with fringing and "
+                                 "leakage. The preview uses static inductance.").pack(fill="x")
                 for i in range(0, len(self.study.names), 2):
                     fields(*( ("amp_"+n, n+" RMS (A)") for n in self.study.names[i:i+2]))
             if v["shape"] != "Sine":
@@ -495,12 +505,24 @@ class FrequencyWindow(tk.Toplevel):
                          else "AC heat uses the phase of every winding."))
             if view == "Phasors":
                 note = "RMS values. Cap A is the magnitude of the difference between the port and mean coil phasors."
+            if view == "Port voltages":
+                note = "RMS voltage required to impose these currents. Only retained frequencies contribute."
             if view == "Field matrices":
                 note = "Device R and L before adding capacitance. Zero-current harmonics need no matrix."
             if view == "Foil sections":
                 note = "Signed RMS phasors along each physical foil. Section 1 starts at IN. Layer numbers include blanks."
             if view == "Harmonics":
                 note = "Each row is one AC order. No C gives copper loss at the same drive with all capacitances removed."
+            if view in (POWER, "Port voltages"):
+                screen = data["screen"]
+                if screen["exceeds"]:
+                    warning = True
+                    note = "Saturation warning. " + drive_summary(screen) + ". See Setup and limits."
+                else:
+                    note = drive_summary(screen) + ". DC flux unknown. " + note
+        if data["model_warning"] and view in (POWER, CURVE):
+            warning = True
+            note += " " + data["model_warning"]
         self.banner.configure(text=note, foreground=TONES["warn"] if warning else NAVY)
         if view in (POWER, CURVE):
             self.chart.pack(fill="both", expand=True)

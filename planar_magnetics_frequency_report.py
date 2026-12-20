@@ -13,6 +13,14 @@ def _phasor(z):
     return (abs(z), _angle(z))
 
 
+def drive_summary(screen):
+    """Use the highest implied RMS voltage, which may be on an open winding."""
+    volts = screen["port_ac_V"]
+    name = max(volts, key=volts.get)
+    return (f'{name} {volts[name]:.4g} V AC RMS · estimated half-swing '
+            f'{screen["half_min_mT"]:.4g} mT at the smallest section')
+
+
 def _loss_tables(data):
     loss, names = data["loss"], data["names"]
     rows = loss["rows"]
@@ -27,8 +35,9 @@ def _loss_tables(data):
                          row["P_W"]*1e3, row["P_field_W"]*1e3, row["P_dielectric_W"]*1e3))
         for i, n in enumerate(names):
             port, coil = row["currents"][n], row["coil_currents"][n]
+            volts = row["port_voltages"][n]
             currents.append((k, n, *_phasor(port), *_phasor(coil),
-                             *_phasor(port-coil), *(_phasor(rlc["voltages"][n]) if rlc else (None, None))))
+                             *_phasor(port-coil), *_phasor(volts)))
             if row["R_ohm"] is not None:
                 for j, m in enumerate(names):
                     matrices.append((k, freq, n, m, row["R_ohm"][i][j]*1e3,
@@ -47,6 +56,8 @@ def _loss_tables(data):
                        "Cu mW", "No C mW", "Diel. mW"), harmonic),
         "Phasors": (("Order", "Port", "Port A", "Port °", "Coil A", "Coil °", "Cap A", "Cap °",
                      "Port V", "V °"), currents),
+        "Port voltages": (("Port", "AC RMS V", "DC V", "Total RMS V"),
+                          _voltages(loss, data["screen"])),
         "Field matrices": (("Order", "kHz", "Row", "Column", "R AC mΩ", "L µH"), matrices),
     }
     if sections:
@@ -54,6 +65,15 @@ def _loss_tables(data):
                                     "Phase °", "Real A", "Imag A"), sections)
         tables["Power balance"] = (("Order", "kHz", "Input mW", "Cu mW", "Diel. mW", "Residual µW"), power)
     return tables
+
+
+def _voltages(loss, screen):
+    values = []
+    for name, ac in screen["port_ac_V"].items():
+        w = loss["windings"][name]
+        dc = w["I_dc_A"] * w["R_dc_ohm"]
+        values.append((name, ac, dc, math.hypot(ac, dc)))
+    return values
 
 
 def tables_for(data):
@@ -71,13 +91,28 @@ def notes_for(data):
     v, sweep, caps = data["inputs"], data["sweep"], data["caps"]
     lines = [f'{data["model"]} · {data["temperature"]:g} °C · device terminals',
              "Winding order    " + "    ".join(f"{n} {t}T" for n, t in data["turns"].items())]
+    if data["model_warning"]:
+        lines.append(data["model_warning"])
     if MODELS[v["model"]] == "plated":
         lines.append("Link vias use a thin-wall model with current along and around each barrel. "
                      "Device terminals bypass the terminal feed vias.")
     if sweep is None:
         loss, source = data["loss"], data["source"]
         bare = loss["P_dc_W"] + sum(r["P_field_W"] for r in loss["rows"])
+        s = data["screen"]
+        ref = s["reference_mT"]
         lines.extend([source["description"], source["note"], *source["warnings"],
+                      drive_summary(s),
+                      ("Saturation warning. Even a centered swing reaches the material reference. "
+                       "Check the imposed currents before using these linear results." if s["exceeds"] else ""),
+                      f'Estimated AC swing {s["swing_mT"]:.5g} mT peak to peak on the effective area. '
+                      f'The half-swing check uses {s["area_mm2"]:g} mm². ' +
+                      (f'Material reference {ref:g} mT assuming core and copper temperatures agree.'
+                       if ref is not None else "No material flux reference at this temperature."),
+                      "The screen estimates common flux from the turns component of field L and the mean coil ampere-turns. "
+                      "Leakage can affect this estimate. DC flux, saturation and omitted harmonics are unresolved. "
+                      "Check actual volt-seconds, reset and bias separately.",
+                      "Port voltages include retained orders only. DC voltage uses the winding DC resistance.",
                       f'Fundamental {loss["f0_hz"]/1e3:.10g} kHz · orders 1–{loss["harmonics"]} · upper limit {loss["f_top_hz"]/1e3:.10g} kHz',
                       f'DC copper {loss["P_dc_W"]*1e3:.9g} mW · AC copper {loss["P_ac_W"]*1e3:.9g} mW',
                       f'Copper {loss["P_W"]*1e3:.9g} mW · without capacitance {bare*1e3:.9g} mW',
@@ -93,6 +128,7 @@ def notes_for(data):
             lines.append("Coil current is the signed average per turn after summing parallel paths. Cap A is the magnitude of the port minus coil phasor, including any shunt. Sections run from IN to OUT.")
     else:
         lines.extend([f'Input impedance at {data["driven"]}, 1 A RMS injected. Undriven pairs float except for the listed parallel loads.',
+                      "The sweep current normalizes a linear impedance. Check the actual drive under Harmonic loss.",
                       f'Log sweep from {sweep["f_hz"][0]/1e3:.8g} to {sweep["f_hz"][-1]/1e3:.8g} kHz, {len(sweep["f_hz"])} points.',
                       (f'R and L fixed at {data["f_hz"]/1e3:g} kHz. Peak locations are screening estimates.'
                        if sweep["fixed"] else "R and L recomputed at each frequency. Peak locations use sampled values."),

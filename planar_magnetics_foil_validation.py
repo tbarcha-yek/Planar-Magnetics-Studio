@@ -120,6 +120,9 @@ def export_foil_kit(output_dir, d, plan, stack, *, core, frequency_hz, temp_C,
                     drive, peak_A=1., mat=None, material_grade=None, gap_mm=0.,
                     t_adh_um=0., pcb_bottom_clearance_mm=None):
     """Create a new self-contained case under output_dir. Never overwrite a run."""
+    pm.validate_export_names(plan)
+    if material_grade is not None:
+        pm._check_aedt_label(material_grade, "material")
     plan.validate()
     peak_A, frequency_hz, temp_C = map(float, (peak_A, frequency_hz, temp_C))
     if not all(map(math.isfinite, (peak_A, frequency_hz, temp_C))) or min(peak_A, frequency_hz) <= 0:
