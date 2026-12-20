@@ -6,7 +6,7 @@ import runpy
 import shutil
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 HERE=Path(__file__).resolve().parent
 
@@ -156,11 +156,39 @@ class Workflow(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.action("read")
 
-    def test_altered_geometry_never_opens_a_project(self):
-        source=self.folder/'cases'/'X01'/'geometry.py'
-        source.write_bytes(source.read_bytes()+b'\n# changed')
-        with self.assertRaisesRegex(ValueError,"Changed inputs"):
-            self.action("next")
+    def test_geometry_with_ironpython_binary_strings(self):
+        # IronPython 2's built-in open(..., "rb") can return a native string.
+        class NativeString(str):
+            def replace(self, old, new, count=-1):
+                if isinstance(old, bytes) or isinstance(new, bytes):
+                    raise TypeError("expected a character buffer object")
+                return super().replace(old, new, count)
+
+        def native_open(path, mode="r", **kwargs):
+            if mode != "rb":
+                return open(path, mode, **kwargs)
+            handle = MagicMock()
+            handle.__enter__.return_value.read.return_value = NativeString(
+                Path(path).read_bytes().decode("latin-1"))
+            return handle
+
+        spec = self.c["request"]("X01", "OPP", "A", 12)
+        geometry = self.c["geometry"]
+        with patch.dict(geometry.__globals__, open=native_open):
+            self.assertIn("boundary_model", geometry(spec))
+
+    def test_windows_newlines_and_edited_inputs(self):
+        spec = self.c["request"]("X01", "OPP", "A", 12)
+        for name in ("studio.json", "geometry.py"):
+            with self.subTest(name=name):
+                source = self.folder / "cases" / "X01" / name
+                crlf = source.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+                source.write_bytes(crlf)
+                self.assertIn("boundary_model", self.c["geometry"](spec))
+                source.write_bytes(crlf + b" ")
+                with self.assertRaisesRegex(ValueError, "Changed inputs"):
+                    self.action("next")
+                source.write_bytes(crlf)
         self.desktop.NewProject.assert_not_called()
 
     def test_failed_validation(self):

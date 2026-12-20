@@ -72,13 +72,29 @@ def request(code, drive, series, passes):
                 ports=ref.pop("ports"), studio=ref)
 
 
-def geometry(spec):
+def input_crc(path):
+    # IronPython 2's built-in binary reader can return a CLR string, while
+    # b-prefixed literals are Bytes. Use a one-to-one byte mapping so both
+    # runtimes replace only CRLF and preserve every other byte for the CRC.
+    with io.open(path, "r", encoding="latin-1", newline="") as f:
+        data = f.read().replace(u"\r\n", u"\n").encode("latin-1")
+    return "%08x" % (binascii.crc32(data) & 0xffffffff)
+
+
+def check_inputs(spec):
     folder = join(HERE,"cases",spec["case"])
     for name, key in (("studio.json","settings_crc"),("geometry.py","geometry_crc")):
-        with open(join(folder,name),"rb") as f:
-            crc = binascii.crc32(f.read().replace(b"\r\n", b"\n")) & 0xffffffff
-        if "%08x"%crc != spec[key]:
+        try:
+            crc = input_crc(join(folder,name))
+        except Exception as exc:
+            raise ValueError(u"Cannot check %s/%s. %s" % (spec["case"], name, exc))
+        if crc != spec[key]:
             raise ValueError("Changed inputs for "+spec["case"]+". Restore the original "+name)
+    return folder
+
+
+def geometry(spec):
+    folder = check_inputs(spec)
     return runpy.run_path(join(folder,"geometry.py"))
 
 
@@ -244,12 +260,15 @@ def plan(results, folder, queue=None):
 
 
 def build(desktop, root, spec, log):
+    log("Checking Studio settings and geometry for "+spec["case"])
     geom = geometry(spec)
+    log("Case inputs verified and geometry loaded.")
     name = basename(root)
     path = join(root,name+".aedt")
     if os.path.exists(path):
         raise ValueError("Expected a fresh project path.")
     save(join(root,"request.json"),spec)
+    log("Creating Maxwell project "+name)
     p = desktop.NewProject()
     if not p:
         raise RuntimeError("Could not create a project")

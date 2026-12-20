@@ -1,12 +1,12 @@
-# Extreme-case validation · revision 3
+# Extreme-case validation · revision 4
 
 Eight independent board designs, nine initial solves and 43 available drive combinations. Studio 7.30.0 preview predictions are frozen in `catalog.json`. No Maxwell measurements are bundled. Each case folder contains the matching Studio design (`studio.json`) and native geometry code. No previous project, PM15 kit, PyAEDT installation or Studio installation is needed to run the scripts in AEDT.
 
 ## Overnight queue
 
-1. Extract the complete kit to a short writable location with space for nine saved field solutions. For an existing r1 or r2 kit, wait until the previous script exits. Copy the matching `04_run_overnight.py`, `campaign.py` and `native.py` together into that kit, or extract the r3 update ZIP directly beside `01_build_next.py`. Keep `runs` and `settings.json`. Do not swap files during a solve.
+1. Extract the complete kit to a short writable location with space for nine saved field solutions. For an existing r1, r2 or r3 kit, wait until the previous script exits. Copy the matching `04_run_overnight.py`, `campaign.py` and `native.py` together into that kit, or extract the r4 update ZIP directly beside `01_build_next.py`. Keep `runs` and `settings.json`. Do not swap files during a solve.
 2. In AEDT 2026 R1.4 choose **Tools → Run Script → 04_run_overnight.py** once. The script immediately starts the nine cases below in order. It builds, validates, analyzes Setup1, saves the solved project, reads the fields and matrices, and requests a normal close of each generated project. No manual Analyze or read steps are needed.
-3. Watch the first build enter SOLVE in `status.csv` or Message Manager. Leave AEDT running with a license available, enough disk space and sleep disabled. Use a dedicated session. Keep the project selection, calculator and files undisturbed. Avoid opening reports in programs that lock files until the run ends.
+3. On a fresh run, look for `8/8 pending designs verified` in Message Manager. Confirm that X01 OPP reaches SOLVE in `status.csv` or Message Manager. Leave AEDT running with a license available, enough disk space and sleep disabled. Use a dedicated session. Keep the project selection, calculator and files undisturbed. Avoid opening reports in programs that lock files until the run ends.
 4. In the morning open `runs/series_A/p12/overnight/overview.txt` for the default settings. Check `status.csv` for each stage and outcome and `overnight.log` for timestamps and errors. The script refreshes `reports.zip` after each case with the current overview, comparisons and available per-case numerical reports. Fields, AEDT projects, logs and raw JSON stay outside the ZIP. If reports.zip is locked, check Message Manager for an alternate reports_*.zip at the end. Inspect the reports before sharing.
 
 The defaults are series A and 12 passes. Script 04 reads only `series` and `passes` from settings and always uses the nine screen drives. Each case gets one attempt per invocation. A handled build, solve, save or read error is recorded as ERROR and the queue advances. A modal prompt, hung solver, crash, exhausted disk or license interruption can still block unattended progress. The script cannot dismiss dialogs or force-stop a solver.
@@ -15,6 +15,14 @@ The defaults are series A and 12 passes. Script 04 reads only `series` and `pass
 - **Pause** by placing an empty `STOP.txt` beside the launcher. The current drive finishes first. Remove the file and rerun 04 to resume. The empty `overnight.lock` file can stay in place. The active lock releases on exit.
 - **Start a fresh series** by changing `series` to a new identifier. For one 16-pass follow-up, use script 03 as described below. Setting 16 with script 04 starts a separate nine-drive queue.
 - **Interpret the results** using the target and convergence checks below. FINISHED means the queue reached its end. Check all nine statuses before treating it as successful. If an aggregate file is locked or absent, the individual project and read folders remain the primary records.
+
+## Recover from the revision 3 BUILD error
+
+If all nine drives failed immediately with `TypeError: expected a character buffer object`, wait for the launcher to finish. Extract **PM_Extreme_Update_r4.zip** into the folder that contains `04_run_overnight.py` and accept the replacements. Rerun 04 with the same series and pass count. Leave the existing `runs` directory in place.
+
+Revision 4 handles Windows line endings without mixing IronPython strings and byte literals. It checks each pending board's two input files before opening any Maxwell project, then verifies them again at build and read time. If an input fails, `status.csv` shows INPUTS and the affected file. Other boards can proceed. Check `overnight.log` for the traceback and the project's `run.log` for the last build step.
+
+The case definitions, checksums, mesh settings, drive currents and predictions are unchanged. Offline tests simulate the AEDT calls. Confirm the first native solve before leaving the queue unattended.
 
 ## Changes in revision 3
 

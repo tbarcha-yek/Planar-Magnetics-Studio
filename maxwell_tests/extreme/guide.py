@@ -162,7 +162,7 @@ article h3{min-height:0}.slot{padding:1px 8px}.facts{margin-bottom:.4em}.purpose
 </head>
 <body>
 <header><div class="inner"><div><div class="eyebrow">Planar Magnetics Studio @VERSION@ &nbsp; / &nbsp; Maxwell 3D</div>
-<h1>Extreme-case validation · r3</h1>
+<h1>Extreme-case validation · r4</h1>
 <p>8 designs · 9 initial solves · 500 kHz · 100 °C · Peak current phasors</p></div>
 <nav aria-label="Sections"><a href="#stacks">Layer maps</a><a href="#inspect">Predictions</a></nav></div></header>
 <main>
@@ -170,9 +170,9 @@ article h3{min-height:0}.slot{padding:1px 8px}.facts{margin-bottom:.4em}.purpose
 <section class="panel">
 <h2>Run all nine overnight</h2>
 <ol class="steps">
-<li>Extract the complete ZIP under a short writable path such as <code>C:\PM</code>. Keep the r3 launcher, campaign.py and native.py together. Allow space for nine field solutions.</li>
+<li>Extract the complete ZIP under a short writable path such as <code>C:\PM</code>. Keep the r4 launcher, campaign.py and native.py together. Allow space for nine field solutions.</li>
 <li>In a dedicated AEDT 2026 R1.4 session choose <b>Tools → Run Script</b> and select <code>04_run_overnight.py</code> once. It immediately builds, solves, saves and reads each design, starting with <b>X01 · OPP</b>.</li>
-<li>Check that the first run reaches <b>SOLVE</b>. Keep AEDT open and the computer awake. The queue runs serially.</li>
+<li>Look for <b>8/8 pending designs verified</b> on a fresh run, then <b>X01 OPP</b> entering <b>SOLVE</b>. Keep AEDT open and the computer awake. The queue runs serially.</li>
 <li>Open <code>runs/series_A/p12/overnight/</code>. Use <code>status.csv</code> for progress, <code>overview.txt</code> for grades and <code>reports.zip</code> for the collected results.</li>
 </ol>
 <div class="settings"><b>Resume</b> &nbsp; Run 04 again. PASS and MISS are skipped. Incomplete or flagged runs get a fresh attempt. Put <code>STOP.txt</code> beside 04 to pause after a case, then remove it before resuming.</div>

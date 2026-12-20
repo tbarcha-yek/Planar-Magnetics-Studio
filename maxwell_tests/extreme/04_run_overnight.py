@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Run all nine extreme screen drives in AEDT 2026 R1.4, one at a time.
 
-Use the matching revision 3 PM_Extreme kit. Tools > Run Script
+Use the matching revision 4 PM_Extreme kit. Tools > Run Script
 starts the queue immediately. Leave STOP.txt beside this file for a clean
 stop between drives. Remove it and rerun to resume. Never launches AEDT
 from the command line, saves another project or deletes previous solutions.
@@ -193,7 +193,9 @@ def one(desktop, c, path, spec, row, update, log):
         rec.update(grade=grade,status=status)
         return rec
     except Exception:
-        build_log(traceback.format_exc())
+        # IronPython can retain only the outer call site after a bare raise.
+        row["_trace"] = traceback.format_exc()
+        build_log(row["_trace"])
         raise
     finally:
         if not may_close:
@@ -280,12 +282,34 @@ def reports(c, path, out, rows, records, state, log):
         shutil.rmtree(temp,ignore_errors=True)
 
 
+def preflight(c, rows, series, passes, log):
+    """Check pending boards before creating any projects. X01 has two drives."""
+    checked = {}
+    for row in rows:
+        if row["status"] != "PENDING":
+            continue
+        code = row["case"]
+        if code not in checked:
+            try:
+                spec = c["request"](code, row["drive"], series, passes)
+                c["check_inputs"](spec)
+                checked[code] = None
+            except Exception as exc:
+                checked[code] = u"%s" % exc or type(exc).__name__
+                log(u"%s   ERROR during INPUTS\n%s" % (code, traceback.format_exc()))
+        if checked[code]:
+            row.update(status="ERROR", action="INPUTS", detail=checked[code], seconds=0)
+    if checked:
+        log("INPUTS   %d/%d pending designs verified." %
+            (sum(v is None for v in checked.values()), len(checked)))
+
+
 def execute(desktop, c, path, out, series, passes):
     def log(text):
         line = u"%s   %s"%(stamp(),text)
         append_log(desktop,c,join(out,"overnight.log"),line)
         message(desktop,0,line)
-    log("Starting nine-drive queue. Series %s, %d passes."%(series,passes))
+    log("r4   Starting nine-drive queue. Series %s, %d passes."%(series,passes))
     if os.path.isfile(join(HERE,"STOP.txt")) and os.path.isfile(join(out,"status.csv")):
         log("STOP.txt found. Existing reports preserved. Remove STOP.txt to resume.")
         return out
@@ -312,10 +336,14 @@ def execute(desktop, c, path, out, series, passes):
         except Exception:
             log(u"CHECK Snapshot failed. See original reads. "+traceback.format_exc())
 
+    if not os.path.isfile(join(HERE,"STOP.txt")):
+        preflight(c, rows, series, passes, log)
     update()
     snapshot("STARTED")
     state="FINISHED"
     for row,key in zip(rows,SCREEN):
+        if row["status"] == "ERROR":
+            continue
         if row["status"] in COMPLETE:
             log("%d/9   %s %s   SKIP %s"%(row["run"],key[0],key[1],row["status"]))
             continue
@@ -332,7 +360,8 @@ def execute(desktop, c, path, out, series, passes):
             records[key]=rec
         except Exception as exc:
             row.update(status="ERROR",detail=u" ".join((u"%s"%exc).split())[:400])
-            log(u"%s %s   ERROR during %s\n%s"%(key[0],key[1],row["action"],traceback.format_exc()))
+            trace = row.pop("_trace", None) or traceback.format_exc()
+            log(u"%s %s   ERROR during %s\n%s"%(key[0],key[1],row["action"],trace))
         row["seconds"]=round(time.time()-start,1)
         log("%d/9   %s %s   %s   %.1f s"%(row["run"],key[0],key[1],row["status"],row["seconds"]))
         update()
@@ -349,8 +378,8 @@ def execute(desktop, c, path, out, series, passes):
 def run(desktop):
     try:
         c = runpy.run_path(join(HERE,"campaign.py"))
-        if "checked_design" not in c or "write_metrics" not in c:
-            raise ValueError("Extract the full r3 update beside this launcher, including campaign.py and native.py.")
+        if "check_inputs" not in c or "checked_design" not in c or "write_metrics" not in c:
+            raise ValueError("Extract the full r4 update beside this launcher, including campaign.py and native.py.")
         if list(map(tuple,c["BOOK"]["screen"])) != SCREEN:
             raise ValueError("Wrong campaign. Use the original nine-drive catalog.")
         cfg = c["load"](join(HERE,"settings.json"))

@@ -147,6 +147,8 @@ class Overnight(unittest.TestCase):
     def test_all_nine_and_noop_restart(self):
         rows = self.batch()
         self.assertEqual([r["status"] for r in rows], ["PASS"]*9)
+        log = (self.root/"overnight"/"overnight.log").read_text()
+        self.assertLess(log.index("8/8 pending designs verified"), log.index("BUILD"))
         self.assertEqual(self.events, [(stage, k) for k in SCREEN
                                       for stage in ("build", "solve", "save", "read", "close")])
         self.assertEqual(list(self.open), ["UserProject"])
@@ -165,6 +167,38 @@ class Overnight(unittest.TestCase):
         self.assertEqual([r["action"] for r in self.batch()], ["SKIP"]*9)
         self.assertEqual(self.events, [])
         self.assertEqual(reads, {f: f.read_bytes() for f in self.root.glob("*/read_*/result.json")})
+
+    def test_preflight_isolates_bad_board_and_retry_preserves_other_reads(self):
+        source = self.folder/"cases"/"X01"/"studio.json"
+        original = source.read_bytes()
+        source.write_bytes(original+b" ")
+        rows = self.batch()
+        for row in rows:
+            if row["case"] == "X01":
+                self.assertEqual((row["status"], row["action"], row["project"]),
+                                 ("ERROR", "INPUTS", ""))
+                self.assertIn("studio.json", row["detail"])
+            else:
+                self.assertEqual(row["status"], "PASS")
+        self.assertEqual(self.desktop.NewProject.call_count, 7)
+        source.write_bytes(original)
+        self.assertEqual([r["status"] for r in self.batch()], ["PASS"]*9)
+        self.assertEqual([k for e, k in self.events if e == "solve"], [SCREEN[0], SCREEN[2]])
+
+    def test_input_error_keeps_file_and_original_message_before_newproject(self):
+        original = io.open
+        def broken(path, *args, **kwargs):
+            if str(path).endswith("geometry.py"):
+                raise TypeError("expected a character buffer object")
+            return original(path, *args, **kwargs)
+        with patch.object(io, "open", side_effect=broken):
+            rows = self.batch()
+        self.desktop.NewProject.assert_not_called()
+        for row in rows:
+            self.assertEqual((row["status"], row["action"]), ("ERROR", "INPUTS"))
+            self.assertIn(row["case"]+"/geometry.py", row["detail"])
+            self.assertIn("expected a character buffer object", row["detail"])
+        self.assertFalse(list(self.root.glob("X*")))
 
     def test_failures_do_not_block_and_only_unusable_reads_retry(self):
         self.faults = dict(zip(SCREEN, ["miss", "invalid", "solve", "read", "review"]))
