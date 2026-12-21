@@ -19,6 +19,8 @@ Use this study for copper heat in the actual stack, current sharing through plat
 
 Studio imports Shapely only for PCB geometry and meshing. It needs Shapely 2.1 or newer with GEOS 3.10 or newer. The serial solver needs WPotentialSolver, CircuitsAndDynamics, MagnetoDynamics with WhitneyAVHarmonicSolver and MagnetoDynamicsCalcFields, SaveData, ResultOutputSolve, UMFPACK and complex MUMPS. The [3D guide](ELMER_3D.md#first-run-on-windows) covers discovery and troubleshooting. A working 3D ring solve exercises these modules. The PCB study writes a native Elmer mesh directly.
 
+Studio 7.34.1 also handles the [missing body losses reported by some serial Elmer builds](ELMER_3D.md#missing-copper-losses). Launch Studio normally and repeat the solve. Studio checks the elemental Joule heat for every foil with its pads, plated barrel and external lead. **Checks** shows the extra power and final-body residuals when this path is used. The CSV records **Copper heat source** per mesh. All PCB integrals refer to the full board and its wall leads, with no quadrant multiplier.
+
 ## What the model includes
 
 - Studio's routed arcs, straight runs, fillets, pad copper and through connections follow the selected winding sense, turn order, stack spacing and blank layers. The core uses its nominal profiles, placement, mating gap and adhesive. All coordinates in the report use the board bottom as z = 0.

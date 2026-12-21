@@ -19,14 +19,20 @@ def _grid(wedges):
         ids=np.ones((2, 1 + wedges), int))
 
 
-def _write(path, grid, scale=1., big=False, corrupt=None):
+def _write(path, grid, scale=1., big=False, corrupt=None, heat=None, current=None):
     nodes = np.array([[x, y, z] for z in grid.z_mm for x, y in grid.xy_mm])
     nx = len(grid.xy_mm)
     cells = [[i + layer*nx for layer in (k, k+1) for i in patch]
              for k in range(len(grid.ids)) for patch in grid.patches]
+    if heat is not None:
+        # Discontinuous output has one value per corner, including at shared faces.
+        nodes = nodes[np.concatenate(cells)]
+        cells = np.split(np.arange(len(nodes)), np.cumsum([len(c) for c in cells])[:-1])
     x, y, z = nodes.T
     w = .5*(1. + x - y)
-    j = np.column_stack((-np.ones_like(x), np.ones_like(y), 2*z-1)) * (1.e6 * scale)
+    j = current
+    if j is None:
+        j = np.column_stack((-np.ones_like(x), np.ones_like(y), 2*z-1)) * (1.e6 * scale)
     b = np.tile([1., 2., 3.], (len(nodes), 1)) * scale
     order = "big" if big else "little"
     width = 8 if big else 4
@@ -50,6 +56,7 @@ def _write(path, grid, scale=1., big=False, corrupt=None):
                           header_type="UInt{width*8}">
     <UnstructuredGrid><Piece NumberOfCells="{len(cells)}" NumberOfPoints="{len(nodes)}">
     <PointData>
+    {array('joule heating e', heat) if heat is not None else ''}
     {array('w', w)}
     {array('current density re e', j.real)}
     {array('current density im e', j.imag)}

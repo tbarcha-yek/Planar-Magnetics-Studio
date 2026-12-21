@@ -83,9 +83,17 @@ class Ring3DTests(unittest.TestCase):
                         self.assertIsNone(rows[0][-1])
         data = er.export(s, [1., -2.])
         for value in ("Elmer 3D", "ER23/3.6/13", "L11", "Yoke exposure", "Single mesh",
-                      "Through,Radial,Angular", "Elmer foil loss form"):
+                      "Through,Radial,Angular", "Elmer foil loss form",
+                      "Copper heat source,A,Native body integrals"):
             self.assertIn(value, data)
         self.assertNotIn("L05", data)
+        diagnostics = {"VTU heat vs eddy (%)": 2.e-6, "VTU vs loss.dat (%)": 3.e-6}
+        measured = replace(level, mesh=er.PRESETS["B"], checks={**checks, **diagnostics})
+        data = er.export(replace(s, levels=(level, measured)), [1., -2.])
+        self.assertIn("Copper heat source,A,Native body integrals", data)
+        self.assertIn("Copper heat source,B,Elemental VTU Joule heating", data)
+        for key in diagnostics:
+            self.assertIn(f"{key},B,", data)
 
     def test_preflight_cancellation_and_repeated_mesh(self):
         m, core = fixture("X01")
@@ -109,7 +117,10 @@ class Ring3DTests(unittest.TestCase):
                 if keep:
                     self.assertEqual(folder.parent, Path(result.directory))
                     self.assertTrue((folder/"mesh"/"mesh.header").exists())
-                    self.assertIn("Max Iterations = 4", (folder/"case.sif").read_text())
+                    deck = (folder/"case.sif").read_text()
+                    self.assertIn("Max Iterations = 4", deck)
+                    self.assertIn("Discontinuous Galerkin = True", deck)
+                    self.assertIn("Average Within Materials = False", deck)
             self.assertEqual(len(list(Path(tmp).iterdir())), 2)
             self.assertEqual(run.call_count, 3)
 

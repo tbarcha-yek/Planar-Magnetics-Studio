@@ -187,7 +187,7 @@ End
 """
 
 
-def write_deck(folder, model, drives, *, elemental=False):
+def write_deck(folder, model, drives, *, elemental=True):
     """Write case.sif for a mesh in folder/mesh. All input quantities are SI."""
     drives = _drives(model, drives)
     header = _header(model, drives.shape[1], elemental=elemental)
@@ -254,7 +254,9 @@ def _losses(folder, nsteps, n):
     for k, text in enumerate(split[2::2]):
         rows = re.findall(r'MagnetoDynamicsCalcFields:\s*Body\s+(\d+)\s*:\s*(\S+)', text, re.I)
         if sorted(int(i) for i, _ in rows) != list(range(1, n+1)):
-            raise ValueError(f"Missing or duplicate copper body losses at Elmer step {k+1}.")
+            raise ValueError(f"Missing or duplicate copper body losses at Elmer step {k+1}. "
+                             f"Expected IDs 1–{n}, found {len(rows)} rows. Inspect solver.log, "
+                             "scalars.dat and loss.dat.")
         for i, value in rows:
             loss[int(i)-1, k] = float(value.upper().replace('D', 'E'))
 
@@ -270,17 +272,30 @@ def _losses(folder, nsteps, n):
     return loss
 
 
-def read_results(folder, model, drives):
+def _measurements(folder, nsteps, components, bodies, grid, diagnostics):
+    """Use native heat unless the serial build omitted the whole Joule series."""
+    raw = _scalars(folder, nsteps, components)
+    current, voltage, joule, energy = raw
+    if np.all(joule == 0.):
+        from planar_magnetics_elmer3d_heat import _recover
+        joule, loss, checks = _recover(folder, raw, grid, bodies)
+        if diagnostics is not None:
+            diagnostics.update(checks)
+    else:
+        loss = _losses(folder, nsteps, bodies)
+    if np.any(energy < 0) or not np.allclose(loss.sum(axis=0), joule, rtol=1.e-6, atol=0):
+        raise ValueError("Invalid magnetic energy or inconsistent body losses in Elmer output.")
+    return current, voltage, loss, energy
+
+
+def read_results(folder, model, drives, *, grid=None, diagnostics=None):
     """Return foil currents (A peak), full voltages (V peak), mean losses (mW)
     and full magnetic energy (J). Columns follow the source steps in the SIF.
     """
     folder = Path(folder)
     drives = _drives(model, drives)
-    shape = drives.shape[1], len(model.labels)
-    current, voltage, joule, energy = _scalars(folder, *shape)
-    loss = _losses(folder, *shape)
-    if np.any(energy < 0) or not np.allclose(loss.sum(axis=0), joule, rtol=1e-6, atol=0):
-        raise ValueError("Invalid magnetic energy or inconsistent total Joule loss in Elmer output.")
+    n = len(model.labels)
+    current, voltage, loss, energy = _measurements(folder, drives.shape[1], n, n, grid, diagnostics)
     # A conductor passes through the four quadrants in series.
     voltage *= 4.
     for (port, turn), rows in _groups(model).items():

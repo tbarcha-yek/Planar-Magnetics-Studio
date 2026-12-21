@@ -14,6 +14,7 @@ import numpy as np
 from planar_magnetics_elmer import Level, Solution, Study, _check_stop, _run, find_solver
 from planar_magnetics_elmer3d import _drives, _check_basis, _LIMITS
 from planar_magnetics_elmer_adaptive import Adaptive
+from planar_magnetics_elmer3d_heat import elemental_heat, verify_distribution
 from planar_magnetics_elmer_pcb_convergence import compare as compare_levels
 
 
@@ -105,13 +106,15 @@ def _reduce(folder, design, grid, drives):
     from planar_magnetics_elmer_pcb_deck import read_results
     from planar_magnetics_elmer_pcb_fields import read_fields
 
-    current, voltage, loss, energy = read_results(folder, design, grid, drives)
+    diagnostics = {}
+    current, voltage, loss, energy = read_results(folder, design, grid, drives, diagnostics=diagnostics)
     fields = read_fields(folder, design, grid)
     # One massive component for each whole winding. The first p columns
     # are unit port excitations. Neither turns nor mirror factors enter Z.
     z = voltage[:, :len(design.model.names)]
     result, checks = _check_basis(design.model, drives, current, voltage, loss, energy,
                                   z, fields.grams, fields.projected, fields.cuts, _MAP_HEAT)
+    verify_distribution(checks, diagnostics, _MAP_HEAT, _MAP_LIMITS[_MAP_HEAT])
     return result, checks, fields
 
 
@@ -212,6 +215,8 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
             _check_stop(cancel)
             report(f"{label}  ·  Checking power and integrating fields")
             result, checks, fields = _reduce(folder, design, grid, drives)
+            if elemental_heat(checks):
+                report(f"{label}  ·  Verified elemental heat against eddy power and loss.dat")
             history.append(Level(mesh, grid.ids.size, result, checks, time.monotonic()-start))
             if adaptive:
                 if not _fields_ok(history[-1]):

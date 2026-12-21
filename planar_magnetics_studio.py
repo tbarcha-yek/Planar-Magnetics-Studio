@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.34.1 Recover verified per-body losses from serial Elmer 3D field output.
   v7.34.0 Add adaptive Elmer 3D conductor-edge refinement and convergence checks.
   v7.33.0 Add Elmer 3D PCB analysis with physical connections and terminal routing.
   v7.32.0 Add Elmer 3D split-core ring analysis and individual foil maps.

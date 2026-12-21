@@ -149,6 +149,14 @@ class PCBTopology(unittest.TestCase):
         self.assertEqual(len(data[start:]), len(z)*32)
         self.assertEqual(data[start][0], "V001")
         np.testing.assert_allclose([float(r[-1]) for r in data[start:start+len(z)]], z)
+        self.assertIn(["Copper heat source", "A", "Native body integrals"], data)
+        diagnostics = {"VTU heat vs eddy (%)": 2.e-6, "VTU vs loss.dat (%)": 3.e-6}
+        measured = replace(lv, checks=diagnostics)
+        exported = pcb.export(replace(study, levels=(measured,)), drive)
+        self.assertIn("Copper heat source,A,Elemental VTU Joule heating", exported)
+        self.assertNotIn("Native copper regions", exported)
+        for key in diagnostics:
+            self.assertIn(f"A,{key},", exported)
 
     def test_mesh_gate_detects_local_change_despite_constant_total(self):
         g = self.g

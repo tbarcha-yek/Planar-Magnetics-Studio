@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.34.0  (__version__ below)
+TOOLKIT VERSION v7.34.1  (__version__ below)
+  v7.34.1 Recover verified per-body losses from serial Elmer 3D field output.
   v7.34.0 Add adaptive Elmer 3D conductor-edge refinement and convergence checks.
   v7.33.0 Add optional Elmer 3D routed boards with physical barrels and wall terminals.
   v7.32.0 Add optional Elmer 3D ring studies with separate ER return legs.
@@ -1002,7 +1003,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.34.0"
+__version__ = "7.34.1"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache

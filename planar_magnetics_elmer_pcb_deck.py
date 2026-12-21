@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from planar_magnetics_elmer3d_deck import _circuit, _drives, _header, _losses, _scalars
+from planar_magnetics_elmer3d_deck import _circuit, _drives, _header, _measurements
 
 
 def _windings(model, grid):
@@ -51,7 +51,7 @@ def write_deck(folder, design, grid, drives):
     (Path(folder)/'case.sif').write_text('\n'.join(lines), encoding='ascii')
 
 
-def read_results(folder, design, grid, drives):
+def read_results(folder, design, grid, drives, *, diagnostics=None):
     """Return peak terminal I and V, mean heat per copper region (mW) and energy (J).
 
     Columns follow the drive sequence. All quantities refer to the whole
@@ -61,11 +61,8 @@ def read_results(folder, design, grid, drives):
     model = design.model
     drives = _drives(model, drives)
     owners = _windings(model, grid)
-    steps = drives.shape[1]
-    current, voltage, joule, energy = _scalars(folder, steps, len(owners))
-    loss = _losses(folder, steps, len(grid.regions))
+    current, voltage, loss, energy = _measurements(
+        folder, drives.shape[1], len(owners), len(grid.regions), grid, diagnostics)
     if not np.allclose(current, drives, atol=1.e-6, rtol=0):
         raise ValueError("Elmer PCB terminal currents disagree with the specified sources.")
-    if np.any(energy < 0) or not np.allclose(loss.sum(axis=0), joule, rtol=1.e-6, atol=0):
-        raise ValueError("Invalid magnetic energy or inconsistent PCB body losses.")
     return current, voltage, loss*1000., energy

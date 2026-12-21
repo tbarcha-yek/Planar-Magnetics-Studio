@@ -170,7 +170,8 @@ class ElmerPCBWindow(Elmer3DWindow):
             target += "Check matrix entries, drive inductance and loss changes."
             refinement = "Check which entry, conductor or drive changed most at each mesh transition."
         self.caption.configure(text={
-            "Losses": "Terminal loss includes both wall leads. PCB loss includes the vias. " + comparison,
+            "Losses": "Terminal loss includes both wall leads. PCB loss includes the vias. "
+                      + comparison + self._heat_note(),
             "RAC & L": "Wall matrices include both leads per winding. Drive L is referred to the "
                        "first winding carrying current. " + comparison,
             "Layers": "Foil loss includes pads. The slice adds that winding’s via copper within "

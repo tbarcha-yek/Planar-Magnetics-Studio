@@ -31,12 +31,14 @@ class Fields3D:
         return 500. * power / self.volumes_mm3
 
 
-def _vtu(path, grid):
+def _vtu(path, grid, *, heat_only=False):
     """Read one uncompressed, raw, appended VTU from serial Elmer.
 
     Discontinuous-body output duplicates interface nodes. Check cell ordering,
     materials and physical coordinates against the mesh, rather than assuming
-    that the exported points have the original Elmer node numbers.
+    that the exported points have the original Elmer node numbers. Heat
+    recovery reads the elemental Joule field, including the pair drives
+    whose J and B vectors aren't needed for the field maps.
     """
     raw = path.read_bytes()
     marker = re.search(rb"""<AppendedData\s+encoding=["']raw["']\s*>\s*_""", raw[:65536])
@@ -117,6 +119,12 @@ def _vtu(path, grid):
                                    rtol=1e-12, atol=1e-14)):
             raise ValueError("Elmer VTU cell coordinates differ from the mesh")
 
+    if heat_only:
+        if len(conn) != count or len(np.unique(conn)) != count:
+            raise ValueError("Heat recovery needs unsmoothed elemental vertices. "
+                             "Repeat the solve with the current Studio deck.")
+        return xyz, conn, offsets, load("PointData", "joule heating e", count)
+
     def vector(name):
         real = load("PointData", name + " re e", count, 3)
         imag = load("PointData", name + " im e", count, 3)
@@ -166,7 +174,7 @@ def _cuts(out, foil, coords, j):
 def read_fields(folder, model, grid, drives, *, elemental=False):
     """Integrate the unit-drive VTUs, retaining cross terms for arbitrary phase.
 
-    Each subsequent pair excitation supplies native losses for comparison by
+    Each subsequent pair excitation supplies direct losses for comparison by
     the caller. Only the unit steps are needed to reconstruct J and B.
     """
     n, p = len(model.labels), len(model.names)
@@ -179,7 +187,7 @@ def read_fields(folder, model, grid, drives, *, elemental=False):
         path = Path(folder) / "mesh" / f"fields_t{port+1:04}.vtu"
         xyz, conn, end, w, j, b = _vtu(path, grid)
         if elemental and (len(xyz) != len(conn) or len(np.unique(conn)) != len(xyz)):
-            raise ValueError("Adaptive 3D ring analysis needs independent field vertices per element.")
+            raise ValueError("3D ring analysis needs independent field vertices per element.")
         if port == 0:
             points, connectivity, offsets, potential = xyz, conn, end, w
             current = np.empty((len(xyz), p, 3), complex)

@@ -12,6 +12,7 @@ from planar_magnetics_elmer_adaptive import Adaptive
 from planar_magnetics_elmer_design import from_design
 from planar_magnetics_elmer_ui import ElmerWindow
 from planar_magnetics_elmer3d_mesh import make_grid
+from planar_magnetics_elmer3d_heat import elemental_heat
 from planar_magnetics_elmer3d_plots import FieldView, mesh_preview
 
 
@@ -242,6 +243,8 @@ class Elmer3DWindow(ElmerWindow):
                 changed = original and not np.allclose(original, self._drive(), rtol=1.e-13, atol=1.e-15)
                 if changed or result.run_target_pct != result.tolerance_pct:
                     notes.append(f"Regraded at {result.tolerance_pct:g}% for this drive without another solve.")
+            if any(elemental_heat(lv.checks) for lv in result.levels):
+                notes.append("Elmer omitted body losses. Studio verified elemental Joule heat. See Checks.")
             checks = result.levels[-1].checks
             warning = any(checks.get(key, 0.) > limit for key, limit in self.engine._MAP_LIMITS.items())
             if warning:
@@ -251,6 +254,11 @@ class Elmer3DWindow(ElmerWindow):
                 if result.directory:
                     notes.append("Raw files saved in " + result.directory)
                 self._status("   ·   ".join(notes), warning)
+
+    def _heat_note(self):
+        if elemental_heat(self.result.levels[-1].checks):
+            return " Heat uses the verified elemental Joule output."
+        return ""
 
     def _describe(self, event=None):
         if not self.result or not self.book.winfo_manager():
@@ -264,14 +272,14 @@ class Elmer3DWindow(ElmerWindow):
         else:
             comparison += " Studio uses a reduced angular return model."
         self.caption.configure(text={
-            "Losses": "Average power in full rings. " + comparison,
+            "Losses": "Average power in full rings. " + comparison + self._heat_note(),
             "RAC & L": "Full port matrices from unit drives with separate return legs. " + comparison,
             "Foil currents": "Peak phasors in each ring. Parallel foils share turn voltage. "
                              "Circulating currents can flow in an open winding.",
             "Fields": "Maps mirror the quarter mesh. J and B average through the foil. "
                       "Loss uses volume quadrature. Select a bar to change foils.",
             "Yoke exposure": "Map integrals give the fraction of heat beyond the yoke. "
-                             "See Losses for native body totals.",
+                             "See Losses for integrated body totals.",
             "Convergence": (f"Radial refinement only. Two consecutive changes below "
                             f"{self.result.tolerance_pct:g}% are required across the basis and selected drive. "
                             "Check thickness and angular resolution separately."

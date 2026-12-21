@@ -1,7 +1,7 @@
 """Optional 3D harmonic analysis of continuous rings and separate return legs.
 
 Coordinates in Grid3D use mm. The Elmer files use SI. Port and foil currents
-are peak phasors. Native sector integrals supply the heat, and quadrature
+are peak phasors. Sector integrals supply the heat, and quadrature
 of the exported vector fields supplies a separate check and spatial maps.
 """
 from contextlib import nullcontext
@@ -14,6 +14,7 @@ import time
 import numpy as np
 
 from planar_magnetics_elmer_adaptive import Adaptive
+from planar_magnetics_elmer3d_heat import HEAT_LIMITS, heat_source, elemental_heat, verify_distribution
 from planar_magnetics_elmer import (
     Level, Solution, Study, _check_stop, _run, _terminals, find_solver,
 )
@@ -84,7 +85,7 @@ def _loss_forms(loss_mw, n):
     # Intermediate body integrals are printed with seven significant digits.
     values = np.linalg.eigvalsh(forms)
     if np.any(values[:, 0] < -5.e-6*values[:, -1]):
-        raise ValueError("A 3D foil loss matrix is not passive. Check native body output.")
+        raise ValueError("A 3D foil loss matrix is not passive. Check the body heat output.")
     return forms
 
 
@@ -99,10 +100,11 @@ _LIMITS = {
     "Magnetic energy (%)": .1,
     "Loss matrix vs ports (%)": .1,
 }
+_MAP_HEAT = "Map vs foil heat (%)"
 _MAP_LIMITS = {
     "Projected current (A)": .01,
     "Current at cuts (A)": .02,
-    "Map vs foil heat (%)": 1.,
+    _MAP_HEAT: 1.,
 }
 
 
@@ -116,7 +118,7 @@ def _audit(model, drives, current, voltage, loss, energy, fields):
 
 
 def _check_basis(model, drives, current, voltage, loss, energy, z, mapped_grams,
-                 projected, cuts, map_label="Map vs foil heat (%)"):
+                 projected, cuts, map_label=_MAP_HEAT):
     """Audit the complete loss basis for either ring or connected PCB circuits."""
     n = len(model.names)
     i, v = current[:, :n], voltage[:, :n]
@@ -163,13 +165,15 @@ def _mesh_name(mesh):
                 f"{mesh.through}×{mesh.radial}×{mesh.angular} / {mesh.air}")
 
 
-def _reduce(folder, model, grid, drives, *, elemental=False):
+def _reduce(folder, model, grid, drives, *, elemental=True):
     from planar_magnetics_elmer3d_deck import read_results
     from planar_magnetics_elmer3d_fields import read_fields
 
-    native = read_results(folder, model, drives)
+    diagnostics = {}
+    data = read_results(folder, model, drives, grid=grid, diagnostics=diagnostics)
     fields = read_fields(folder, model, grid, drives, elemental=elemental)
-    result, checks = _audit(model, drives, *native, fields)
+    result, checks = _audit(model, drives, *data, fields)
+    verify_distribution(checks, diagnostics, _MAP_HEAT, _MAP_LIMITS[_MAP_HEAT])
     return result, checks, fields
 
 
@@ -232,13 +236,14 @@ def solve(model, core, meshes=(PRESETS["A"],), *, executable="", output=None,
             label = f"Mesh {_mesh_name(mesh)} ({k}/{passes})  ·  {grid.ids.size:,} cells"
             report(f"{label}  ·  Writing mesh and circuit")
             write_mesh(folder/"mesh", grid)
-            write_deck(folder, model, drives, elemental=adaptive is not None)
+            write_deck(folder, model, drives, elemental=True)
             report(f"{label}  ·  Solving {drives.shape[1]} harmonic source steps")
             _run(path, folder, cancel, timeout, three_d=True)
             _check_stop(cancel)
             report(f"{label}  ·  Checking ports and integrating fields")
-            result, checks, fields = _reduce(folder, model, grid, drives,
-                                              elemental=adaptive is not None)
+            result, checks, fields = _reduce(folder, model, grid, drives, elemental=True)
+            if elemental_heat(checks):
+                report(f"{label}  ·  Verified elemental heat against eddy power and loss.dat")
             history.append(Level(mesh, grid.ids.size, result, checks, time.monotonic()-start))
             if adaptive:
                 _check_stop(cancel)
@@ -275,7 +280,7 @@ def mesh_rows(study, drive):
 
 
 def tables(study, drive):
-    """Keep native body totals separate from field-derived exposure estimates."""
+    """Keep body heat totals separate from field-derived exposure estimates."""
     from planar_magnetics_elmer_report import comparison_tables
     yield from comparison_tables(study, drive, current_names=["Studio"]*len(study.references))
     fields = study.fields
@@ -292,7 +297,7 @@ def tables(study, drive):
     yield "Convergence", ("Mesh", "Cells", "mW", "R %", "L %", *extra, "I %", "Foil %", "Total %",
                           "Time (s)", "Change"), mesh_rows(study, drive)
     checks = []
-    limits = {**_LIMITS, **_MAP_LIMITS}
+    limits = {**_LIMITS, **_MAP_LIMITS, **HEAT_LIMITS}
     for level in study.levels:
         for key, value in level.checks.items():
             limit = limits[key]
@@ -307,7 +312,9 @@ def _geometry(study, row):
     row(["Width and depth (mm)", core.a_nom, core.bd_nom])
     row(["Post and return radii (mm)", study.model.pole_mm, study.model.return_mm])
     row(["Quarter symmetry", "Full voltage and heat", "Unscaled peak current"])
-    row(["Native body integrals", "Losses", "Field quadrature", "Yoke exposure"])
+    row([heat_source(study.levels[-1].checks), "Losses", "Field quadrature", "Yoke exposure"])
+    for level in study.levels:
+        row(["Copper heat source", _mesh_name(level.mesh), heat_source(level.checks)])
     row(["Mesh", "Through", "Radial", "Angular", "Surroundings", "Far boundary (mm)"])
     for level in study.levels:
         m = level.mesh

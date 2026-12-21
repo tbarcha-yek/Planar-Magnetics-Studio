@@ -6,6 +6,7 @@ import numpy as np
 
 from planar_magnetics_elmer_pcb import _LIMITS, _MAP_LIMITS, _label, _grade
 from planar_magnetics_elmer_report import _percent
+from planar_magnetics_elmer3d_heat import HEAT_LIMITS, heat_source, elemental_heat
 from planar_magnetics_toolkit import __version__
 
 
@@ -145,7 +146,7 @@ def tables(study, drive):
                           "Lead %", "PCB %", "Total %", *extra, "Time (s)", "Change"), mesh_rows(study, u)
     yield "Refinement", ("Mesh", "Worst change", "Location", "Drive", "Max %", "Streak", "Status"), list(
         _worst_rows(study, u))
-    limits = {**_LIMITS, **_MAP_LIMITS}
+    limits = {**_LIMITS, **_MAP_LIMITS, **HEAT_LIMITS}
     checks = [(_label(study, i), key, val, limits[key], "OK" if val <= limits[key] else "Review")
               for i, lv in enumerate(study.levels) for key, val in lv.checks.items()]
     yield "Checks", ("Mesh", "Residual", "Maximum", "Limit", "Status"), checks
@@ -169,6 +170,8 @@ def export(study, drive, delimiter=","):
     row(["Comparison", study.comparison_note or ("100 × (Studio − Elmer) / |Elmer|" if study.references
                                                 else "Elmer only")])
     row(["Mesh threshold (%)", study.tolerance_pct, "Relative to prior mesh, full basis and selected drive"])
+    for i, level in enumerate(study.levels):
+        row(["Copper heat source", _label(study, i), heat_source(level.checks)])
     row(["Mesh", "Through", "Angular", "Via sides", "Radial", "Air"])
     for i, lv in enumerate(study.levels):
         v = lv.mesh
@@ -212,7 +215,8 @@ def export(study, drive, delimiter=","):
                 row([_label(study, i), m.names[j], m.names[k], z.real*1.e3,
                      z.imag*1.e6/(2*np.pi*m.frequency_hz)])
         row([])
-    row(["Native copper regions", "One count per physical volume"])
+    title = "Copper regions" if elemental_heat(study.levels[-1].checks) else "Native copper regions"
+    row([title, "One count per physical volume"])
     row(["Region", "Winding", "Kind", "Centroid x (mm)", "Centroid y (mm)", "Bottom z (mm)",
          "Top z (mm)", "Area (mm²)", "Loss (mW)"])
     for r, loss in zip(g.regions, study.final.heat_mw(u)):

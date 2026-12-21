@@ -15,6 +15,17 @@ Use the serial [Elmer distribution](https://github.com/ElmerCSC/elmerfem) with W
 
 **If a run stops**, repeat on A with **Keep mesh, logs and fields** selected. Choose a parent folder. Each study creates a unique subdirectory containing one folder per mesh. Inspect `solver.log` for missing modules, memory errors or failed steps. The log can include an expected vacuum permittivity warning. Large 3D factorizations can consume several GB of memory. **Stop** cancels the study and discards partial results. An in-progress Studio reference calculation can take time to return. By default temporary files are removed after the run.
 
+## Missing copper losses
+
+Some serial Elmer 26.1 and 26.2 builds can complete every source step but omit every copper-body row in the log and report zero total Joule heat. This was observed with Windows build 26.2-devel, revision `11c118114`. [Elmer corrected the serial summation upstream](https://github.com/ElmerCSC/elmerfem/commit/5216c95d2dd783f326cba5ccaa0f6981538de3ae).
+
+For the message **Missing or duplicate copper body losses at Elmer step 1**, start Studio 7.34.1 or later with the usual `py planar_magnetics_studio.py` command. Choose the original design, solver path, mesh and drive. Select **Run Elmer** again. Keep **Adaptive edge refinement** off if the original run used a fixed mesh. Older fixed-mesh results may contain averaged fields, so start a fresh solve. A separate launcher is unnecessary.
+
+- When Elmer provides body-loss rows, Studio reads them directly. The last step uses the higher-precision `loss.dat` after a consistency check.
+- For the recognized serial failure, Studio integrates unsmoothed elemental Joule density over each copper body and each drive. It checks the heat against terminal and eddy-current power and validates every body on the final drive against `loss.dat`. Elmer overwrites that file after each source step. A separate integration using the vector current density checks the distribution of heat between bodies. The checks use physical solver units before scaling the sector to a full device.
+- See **Checks** for the two extra residuals **VTU heat vs eddy (%)** and **VTU vs loss.dat (%)**. The CSV includes **Copper heat source** for each mesh. If any required input is inconsistent, such as a partial list of body rows, Studio rejects the recovery. Keep the mesh folder, log, scalar files and fields for investigation.
+- Each fixed ring solve now exports separate vertices for each element just like the adaptive study. This increases disk space. For X02 mesh C the four field files used about 203 MiB in the release test. Files are temporary unless **Keep mesh, logs and fields** is selected. Elemental output can also change map estimates from earlier smoothed exports.
+
 ## Mesh controls
 
 | Mesh | Through each foil | Across its width | Angles per quadrant | Surrounding resolution | Purpose |
@@ -43,7 +54,7 @@ The adaptive result measures **radial sensitivity only**. Angular and axial reso
 
 | View | What to check |
 |---|---|
-| Losses | Time-average mW from native body integrals. Compare totals, windings and each physical layer. Ports at zero applied current can still have heat. |
+| Losses | Time-average mW from body integrals. Check the heat source when Elmer omits the log rows. Compare totals, windings and each physical layer. Ports at zero applied current can still have heat. |
 | RAC & L | Both triangles of Re Z in mΩ and Im Z / (2πf) in µH. Rows are voltage ports and columns are driven current ports. |
 | Foil currents | Complex peak amps per layer. Series turns carry the specified port current. Within a parallel turn the solver enforces equal voltages and a current sum. |
 | Fields | Choose loss density, J, B or a Cartesian component. Select a bar to change foil. Compare layers on a common color scale. The toolbar allows zoom and plot export. |
@@ -61,7 +72,7 @@ The solver models one quadrant with symmetry planes along both axes and zero tan
 
 With n windings, each mesh uses n² harmonic source steps sharing one factorization. Unit drives give the columns of Z and all branch-current phasors. Each pair also uses a quadrature drive and an opposing drive. Their independent per-body losses recover both parts of the off-diagonal terms in each Hermitian foil matrix Q. For peak phasors u with exp(+jωt), time-average heat in watts is uᴴ Q u / 2. No measurement, stored comparison or fitted factor enters the solve.
 
-The maps independently integrate |J|²/(2σ) over each exported cell and divide by column volume. Small differences from native body totals are expected. J and B are vector averages through the selected foil. Choose a phase to inspect the instantaneous field. The complex norm is a phasor norm and can exceed the largest instantaneous vector length. Mirroring fills the other quadrants with the proper polar and axial vector signs.
+The maps independently integrate |J|²/(2σ) over each exported cell and divide by column volume. Small differences from the reported body totals are expected. J and B are vector averages through the selected foil. Choose a phase to inspect the instantaneous field. The complex norm is a phasor norm and can exceed the largest instantaneous vector length. Mirroring fills the other quadrants with the proper polar and axial vector signs.
 
 ## Reproduce the benchmark
 
