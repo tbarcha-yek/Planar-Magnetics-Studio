@@ -1,6 +1,6 @@
-# Planar Magnetics Studio 7.30.0
+# Planar Magnetics Studio 7.31.0
 
-Design PCB windings, inspect the stack, calculate losses and export the same geometry to KiCad, DXF, Maxwell and Q3D. The [release audit](AUDIT_7_30.md) describes the checks and known limitations.
+Design PCB windings, inspect the stack, calculate losses and export the same geometry to KiCad, DXF, Maxwell and Q3D. The [release audit](AUDIT_7_31.md) describes the checks and known limitations.
 
 ## Run the app
 
@@ -15,7 +15,15 @@ On Linux or macOS, replace `py` with `python3`. On Linux, install your distribut
 
 Try the [three worked examples](examples/RUN_GUIDE.md). Start with the forward transformer for a balanced drive, the flyback for reset timing or the inductor for gap fringing.
 
-## New calculations
+## New in 7.31.0 · Elmer 2D
+
+Open [X01](examples/elmer/X01.json) or [X02](examples/elmer/X02.json) in Studio and continue to **Design review → Analysis → Elmer 2D · ring analysis**. You can also use your own stack. The optional [Elmer installation and study guide](ELMER_2D.md) covers setup, mesh controls, phase conventions and reproducing the results.
+
+Inspect the mesh, then solve once per winding on each grid. Compare the analytical layer model, Studio 2D and Elmer on the same continuous copper rings. Explore field maps, parallel currents and per-foil heat at other current amplitudes and phases without another solve. The comparison excludes routing, vias and terminals. All existing analysis tools work without Elmer.
+
+Read the [X01 and X02 results and limitations](AUDIT_7_31.md). The [7.30 audit](AUDIT_7_30.md) covers previous device-model checks.
+
+## Other calculations
 
 | From Design review | What to do |
 |---|---|

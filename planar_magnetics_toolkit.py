@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.30.0  (__version__ below)
+TOOLKIT VERSION v7.31.0  (__version__ below)
+  v7.31.0 Add optional Elmer harmonic ring studies and independent checks.
   v7.30.0 Add waveform-aware core loss, opt-in field calculations, terminal
       and bondline cautions, and independent mesh-sensitivity checks.
   v7.29.0 Refine the angular magnetic return and preserve phase in the
@@ -998,7 +999,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.30.0"
+__version__ = "7.31.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache
