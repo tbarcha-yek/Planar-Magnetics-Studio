@@ -1,10 +1,10 @@
-"""Optional Elmer ring studies from a frozen Studio design."""
+"""Optional Elmer studies from a frozen Studio design."""
 from concurrent.futures import Future
 from queue import SimpleQueue
 from threading import Event, Thread
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, font, ttk
 
 import numpy as np
 from matplotlib.figure import Figure
@@ -40,9 +40,7 @@ def _table(page, tab, header, rows, scale):
     tree.configure(yscrollcommand=bar.set, xscrollcommand=hbar.set)
     for i, text in enumerate(header):
         width = 138 if i == 0 else 93
-        if tab == "Convergence":
-            width = 110 if i == len(header)-1 else (92 if i == 0 else 74)
-        elif text == "Residual":
+        if text == "Residual":
             width = 226
         elif len(text) > 14:
             width = 145
@@ -69,6 +67,16 @@ def _table(page, tab, header, rows, scale):
         if row[-1] == "Review":
             tag = "review"
         tree.insert("", "end", values=tuple(map(fmt, row)), tags=(tag,))
+    if tab == "Convergence":
+        # Fit the verdict alongside all changes when space permits. A mesh
+        # sequence only has a handful of rows, even for the widest PCB table.
+        bold = font.Font(page, font=_face(page, 9, True))
+        body = font.Font(page, font=_face(page, 9))
+        lines = [tree.item(item, "values") for item in tree.get_children()]
+        for i, label in enumerate(header):
+            width = max([bold.measure(label)] + [body.measure(line[i]) for line in lines])
+            width += round(14*scale)
+            tree.column(i, width=width, minwidth=width)
     return tree
 
 
@@ -86,6 +94,9 @@ class ElmerWindow(tk.Toplevel):
     """All Tk access stays on the main thread. Each solve owns its files."""
 
     heading = "Elmer 2D · Ring analysis"
+    model_caption = "Linear ferrite and continuous copper rings"
+    save_title = "Save ring study"
+    heat_caption = "mW"
     topic = "elmer"
     view_class = FieldView
     tabs = ("Losses", "RAC & L", "Foil currents", "Fields", "Convergence", "Checks")
@@ -124,7 +135,7 @@ class ElmerWindow(tk.Toplevel):
         self.title_label = _label(head, self.heading, 15, NAVY, PAPER, True)
         self.title_label.pack(anchor="w")
         self.design_label = context
-        self.context = context + "   ·   Linear ferrite and continuous copper rings"
+        self.context = context + "   ·   " + self.model_caption
         self.summary = _note(head, self.context)
         self.summary.pack(fill="x")
         foot = tk.Frame(self, bg=PALE, padx=8, pady=7)
@@ -315,11 +326,14 @@ class ElmerWindow(tk.Toplevel):
         self._hide_output()
         self._defer(self._preview)
 
+    def _hide_preview(self):
+        self.preview.get_tk_widget().pack_forget()
+
     def _hide_output(self):
         self.save.configure(state="disabled")
         self.copy.configure(state="disabled")
         self.book.pack_forget()
-        self.preview.get_tk_widget().pack_forget()
+        self._hide_preview()
         self.summary.configure(text=self.context)
         self.banner.configure(text="Inputs changed")
         self.caption.configure(text="")
@@ -410,7 +424,7 @@ class ElmerWindow(tk.Toplevel):
         def compute(cancel):
             return solve(**params, progress=notify, cancel=cancel)
         Thread(target=_solve_numeric, args=(compute, self.stop_event, self.future),
-               name="Elmer ring study", daemon=False).start()
+               name="Elmer study", daemon=False).start()
         self._poll_id = self.after(125, self._poll)
 
     def _poll(self):
@@ -427,7 +441,7 @@ class ElmerWindow(tk.Toplevel):
             if self.stop_event.is_set():
                 raise fem.Cancelled("Stopped.")
         except Exception as exc:
-            self.preview.get_tk_widget().pack_forget()
+            self._hide_preview()
             self._status(str(exc)[:155].splitlines()[0] if str(exc) else type(exc).__name__,
                          not isinstance(exc, fem.Cancelled))
             self.caption.configure(text=str(exc))
@@ -468,7 +482,7 @@ class ElmerWindow(tk.Toplevel):
         except ValueError as exc:
             self._status(str(exc), True)
             return
-        self.preview.get_tk_widget().pack_forget()
+        self._hide_preview()
         self.book.pack(fill="both", expand=True)
         for tab, header, rows in self.report.tables(result, drive):
             page = self.pages[tab]
@@ -486,7 +500,7 @@ class ElmerWindow(tk.Toplevel):
         change = self.report.mesh_rows(result, drive)[-1][-1]
         verdict = {"Within target": f"Mesh change < {result.tolerance_pct:g}%",
                    "Review": "Review mesh change", "Single mesh": "Single mesh"}[change]
-        self.banner.configure(text=f"{total:.6g} mW   ·   {result.levels[-1].cells:,} cells   ·   {verdict}",
+        self.banner.configure(text=f"{total:.6g} {self.heat_caption}   ·   {result.levels[-1].cells:,} cells   ·   {verdict}",
                               fg=TONES["warn"] if change == "Review" else NAVY)
         self._describe()
         self.save.configure(state="normal")
@@ -520,7 +534,7 @@ class ElmerWindow(tk.Toplevel):
         self._status("Copied the study tables and solver checks.")
 
     def _save(self):
-        path = filedialog.asksaveasfilename(parent=self, title="Save ring study",
+        path = filedialog.asksaveasfilename(parent=self, title=self.save_title,
                                             defaultextension=".csv", filetypes=[("CSV", "*.csv")])
         if path:
             try:

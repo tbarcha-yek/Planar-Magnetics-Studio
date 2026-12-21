@@ -1,6 +1,6 @@
-# Planar Magnetics Studio 7.32.0
+# Planar Magnetics Studio 7.33.0
 
-Design PCB windings, inspect the stack, calculate losses and export the same geometry to KiCad, DXF, Maxwell and Q3D. The [release audit](AUDIT_7_32.md) describes the checks and known limitations.
+Design PCB windings, inspect the stack, calculate losses and export the same geometry to KiCad, DXF, Maxwell and Q3D. The [release audit](AUDIT_7_33.md) describes the checks and known limitations.
 
 ## Run the app
 
@@ -15,7 +15,19 @@ On Linux or macOS, replace `py` with `python3`. On Linux, install your distribut
 
 Try the [three worked examples](examples/RUN_GUIDE.md). Start with the forward transformer for a balanced drive, the flyback for reset timing or the inductor for gap fringing.
 
-## New in 7.32.0 · Elmer 3D
+## New in 7.33.0 · Elmer 3D routed PCB
+
+Open **Design review → Analysis → Elmer 3D · routed PCB** to solve the actual foil outlines, pads, via clusters and terminal paths to the boundary. Inspect where each winding dissipates heat, compare terminal matrices against Studio, and check how a finer mesh changes individual foil and barrel losses. The 2D and 3D ring studies remain available.
+
+Keep your serial Elmer installation. Add the optional PCB mesher in the same Python environment as Studio.
+
+```powershell
+py -m pip install "shapely>=2.1"
+```
+
+See the [PCB study guide](ELMER_PCB.md) for the first run, mesh controls and solver requirements. The [X01 and X02 audit](AUDIT_7_33.md) explains which checks passed and where the meshes still need refinement.
+
+## Elmer 3D · core and rings
 
 Open [X01](examples/elmer/X01.json) or [X02](examples/elmer/X02.json) and select **Design review → Analysis → Elmer 3D · core & rings**. Start with mesh **A** at 500 kHz and 100 °C. The [3D study guide](ELMER_3D.md) covers setup, memory use, mesh choices and interpreting the checks.
 

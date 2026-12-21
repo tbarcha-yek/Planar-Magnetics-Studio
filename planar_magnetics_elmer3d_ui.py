@@ -36,6 +36,11 @@ class Elmer3DWindow(ElmerWindow):
     tabs = ("Losses", "RAC & L", "Foil currents", "Fields", "Yoke exposure", "Convergence", "Checks")
     engine = report = fem3d
     folder_key = "output"
+    plans = _PLANS
+    custom_default = "D"
+    mesh_fields = (("through", "Cells through copper"), ("radial", "Cells across foil"),
+                   ("angular", "Divisions per quadrant"), ("air", "Surrounding mesh level"),
+                   ("far", "Far boundary (mm)"))
 
     def _layout(self, context):
         super()._layout(context)
@@ -56,25 +61,22 @@ class Elmer3DWindow(ElmerWindow):
     def _mesh_form(self, frame, row):
         group = tk.Frame(frame, bg=PAPER)
         group.pack(fill="x")
-        self.mesh_plan = tk.StringVar(self, next(iter(_PLANS)))
+        self.mesh_plan = tk.StringVar(self, next(iter(self.plans)))
         self._active_plan = self.mesh_plan.get()
-        self.mesh_choice = ttk.Combobox(group, state="readonly", values=tuple(_PLANS),
+        self.mesh_choice = ttk.Combobox(group, state="readonly", values=tuple(self.plans),
                                         textvariable=self.mesh_plan)
         self.mesh_choice.pack(fill="x", pady=2)
         self.custom = tk.Frame(group, bg=PAPER)
-        default = fem3d.PRESETS["D"]
-        row("through", "Cells through copper", default.through, self.custom)
-        row("radial", "Cells across foil", default.radial, self.custom)
-        row("angular", "Divisions per quadrant", default.angular, self.custom)
-        row("air", "Surrounding mesh level", default.air, self.custom)
-        row("far", "Far boundary (mm)", default.far_mm, self.custom)
+        default = self.engine.PRESETS[self.custom_default]
+        for key, label in self.mesh_fields:
+            row(key, label, getattr(default, "far_mm" if key == "far" else key), self.custom)
         self.mesh_plan.trace_add("write", self._plan_changed)
 
     def _plan_changed(self, *_):
         if self.mesh_plan.get() == self._active_plan:
             return
         self._active_plan = self.mesh_plan.get()
-        if "*" in _PLANS[self._active_plan]:
+        if "*" in self.plans[self._active_plan]:
             self.custom.pack(fill="x")
         else:
             self.custom.pack_forget()
@@ -105,7 +107,7 @@ class Elmer3DWindow(ElmerWindow):
         e = {k: v.get() for k, v in self.entries.items()}
         try:
             khz, temp = float(e["khz"]), float(e["temp"])
-            steps = _PLANS[self.mesh_plan.get()]
+            steps = self.plans[self.mesh_plan.get()]
             meshes = tuple(fem3d.PRESETS[k] for k in steps if k != "*")
             if "*" in steps:
                 meshes += (fem3d.Mesh3D(int(e["through"]), int(e["radial"]), int(e["angular"]),
@@ -165,7 +167,7 @@ class Elmer3DWindow(ElmerWindow):
         super()._draw()
         if self.result and self.book.winfo_manager():
             checks = self.result.levels[-1].checks
-            if any(checks.get(key, 0.) > limit for key, limit in fem3d._MAP_LIMITS.items()):
+            if any(checks.get(key, 0.) > limit for key, limit in self.engine._MAP_LIMITS.items()):
                 self.banner.configure(text=self.banner.cget("text") + "   ·   Review maps", fg=TONES["warn"])
                 saved = " Raw files saved in " + self.result.directory if self.result.directory else ""
                 self._status("See Checks for field residuals above the review limits." + saved, True)

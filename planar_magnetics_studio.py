@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.33.0 Add Elmer 3D PCB analysis with physical connections and terminal routing.
   v7.32.0 Add Elmer 3D split-core ring analysis and individual foil maps.
   v7.31.0 Add optional Elmer 2D ring analysis and interactive field maps.
   v7.30.0 Add field-based design checks, waveform-aware losses and model warnings.
@@ -2336,6 +2337,7 @@ class CoilApp(tk.Tk):
                          ("AC resistance", self.show_acr),
                          ("Elmer 2D · ring analysis", self.show_elmer),
                          ("Elmer 3D · core & rings", self.show_elmer3d),
+                         ("Elmer 3D · routed PCB", self.show_elmer_pcb),
                          ("Capacitances", self.show_caps),
                          ("Coupling / inductance matrix", self.show_coupling),
                          ("Operating point", self.show_op),
@@ -2847,6 +2849,10 @@ class CoilApp(tk.Tk):
     def show_elmer3d(self):
         from planar_magnetics_elmer3d_ui import Elmer3DWindow
         return self._open_elmer(Elmer3DWindow)
+
+    def show_elmer_pcb(self):
+        from planar_magnetics_elmer_pcb_ui import ElmerPCBWindow
+        return self._open_elmer(ElmerPCBWindow)
 
     def _open_elmer(self, window):
         from copy import deepcopy

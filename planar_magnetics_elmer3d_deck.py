@@ -28,9 +28,8 @@ def _groups(model):
     return groups
 
 
-def _circuit(model, drives):
-    """Constrain the total current in each series turn and equalize parallel voltages."""
-    n = len(model.labels)
+def _circuit(n, groups, drives):
+    """Each group is one imposed current split over equal-voltage components."""
     m = 2*n
     lines = ['$ Circuits = 1', f'$ C.1.variables = {m}', f'$ C.1.perm = zeros({m})']
     lines.extend(f'$ C.1.{s} = zeros({m},{m})' for s in ('A', 'B', 'Mre', 'Mim'))
@@ -38,7 +37,7 @@ def _circuit(model, drives):
         lines.append(f'$ C.1.name.{k+1} = "{"iv"[k//n]}_component({k%n+1})"')
 
     sources = ['Body Force 1']
-    for (port, _), rows in _groups(model).items():
+    for (port, _), rows in groups.items():
         first = rows[0]
         lines.extend(f'$ C.1.B({first},{j}) = 1' for j in rows)
         for j in rows[1:]:
@@ -56,13 +55,11 @@ def _circuit(model, drives):
     return '\n'.join(lines + sources + ['End', ''])
 
 
-def write_deck(folder, model, drives):
-    """Write case.sif for a mesh in folder/mesh. All input quantities are SI."""
-    drives = _drives(model, drives)
-    nsteps = drives.shape[1]
-    n = len(model.labels)
+def _header(model, nsteps, *, elemental=False):
+    """Harmonic solver, materials and boundary tags shared by 3D studies."""
+    no_average = "\n  Average Within Materials = False" if elemental else ""
     omega = 2*pi*model.frequency_hz
-    header = f"""\
+    return f"""\
 Header
   Mesh DB "." "mesh"
 End
@@ -145,7 +142,7 @@ Solver 7
   Single Precision = False
   Save Geometry Ids = True
   Save Bulk Only = True
-  Discontinuous Bodies = True
+  {"Discontinuous Galerkin = True" if elemental else "Discontinuous Bodies = True"}{no_average}
 End
 Equation 1
   Active Solvers(2) = 3 4
@@ -188,6 +185,13 @@ Boundary Condition 3
   A im {{e}} = Real 0
 End
 """
+
+
+def write_deck(folder, model, drives):
+    """Write case.sif for a mesh in folder/mesh. All input quantities are SI."""
+    drives = _drives(model, drives)
+    header = _header(model, drives.shape[1])
+    n = len(model.labels)
     bodies = []
     for k in range(1, n+1):
         bodies.append(f"""Body {k}
@@ -210,7 +214,7 @@ End
   Material = {material}
 End
 """)
-    (Path(folder)/'case.sif').write_text(header + ''.join(bodies) + _circuit(model, drives),
+    (Path(folder)/'case.sif').write_text(header + ''.join(bodies) + _circuit(n, _groups(model), drives),
                                         encoding='ascii')
 
 
@@ -239,7 +243,7 @@ def _scalars(folder, nsteps, n):
 
 
 def _losses(folder, nsteps, n):
-    """Extract each sector's body integrals. Elmer overwrites loss.dat each step."""
+    """Extract native body integrals. Elmer overwrites loss.dat each step."""
     log = (folder/'solver.log').read_text(encoding='utf-8', errors='replace')
     if 'ELMER SOLVER FINISHED' not in log or 'ERROR::' in log:
         raise ValueError("Elmer 3D reported an error or did not finish.")
@@ -250,7 +254,7 @@ def _losses(folder, nsteps, n):
     for k, text in enumerate(split[2::2]):
         rows = re.findall(r'MagnetoDynamicsCalcFields:\s*Body\s+(\d+)\s*:\s*(\S+)', text, re.I)
         if sorted(int(i) for i, _ in rows) != list(range(1, n+1)):
-            raise ValueError(f"Missing or duplicate foil losses at Elmer step {k+1}.")
+            raise ValueError(f"Missing or duplicate copper body losses at Elmer step {k+1}.")
         for i, value in rows:
             loss[int(i)-1, k] = float(value.upper().replace('D', 'E'))
 

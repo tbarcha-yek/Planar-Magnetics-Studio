@@ -103,6 +103,15 @@ def _audit(model, drives, current, voltage, loss, energy, fields):
     n = len(model.names)
     i, v = current[:, :n], voltage[:, :n]
     z = _terminals(model, i, v)
+    return _check_basis(model, drives, current, voltage, loss, energy, z,
+                        fields.grams, fields.reconstructed, fields.cuts)
+
+
+def _check_basis(model, drives, current, voltage, loss, energy, z, mapped_grams,
+                 projected, cuts, map_label="Map vs foil heat (%)"):
+    """Audit the complete loss basis for either ring or connected PCB circuits."""
+    n = len(model.names)
+    i, v = current[:, :n], voltage[:, :n]
     forms = _loss_forms(loss, n)
     result = Solution(z, i, forms)
     for matrix in (z.real, z.imag):
@@ -119,7 +128,7 @@ def _audit(model, drives, current, voltage, loss, energy, fields):
 
     # Peak phasors. Elmer's magnetic energy here is 1/2 Re(IᴴLI).
     va = (current.conj()*voltage).sum(axis=0)
-    mapped = 500*np.einsum('is,fij,js->fs', drives.conj(), fields.grams, drives).real
+    mapped = 500*np.einsum('is,fij,js->fs', drives.conj(), mapped_grams, drives).real
     errors = {
         "Current superposition (A)": float(abs(current-i@drives).max()),
         "Voltage superposition (V)": float(abs(voltage-v@drives).max()),
@@ -128,9 +137,9 @@ def _audit(model, drives, current, voltage, loss, energy, fields):
         "Terminal vs volume power (%)": percent(500*va.real, loss.sum(axis=0)),
         "Magnetic energy (%)": percent(va.imag, 4*np.pi*model.frequency_hz*energy),
         "Loss matrix vs ports (%)": relative(forms.sum(axis=0)-(z+z.conj().T)/2, z.real),
-        "Projected current (A)": float(abs(fields.reconstructed@drives-current).max()),
-        "Current at cuts (A)": float(abs(fields.cuts@drives-current).max()),
-        "Map vs foil heat (%)": percent(mapped, loss),
+        "Projected current (A)": float(abs(projected@drives-current).max()),
+        "Current at cuts (A)": float(abs(cuts@drives-current).max()),
+        map_label: percent(mapped, loss),
     }
     for key, value in errors.items():
         if not np.isfinite(value) or value > _LIMITS.get(key, np.inf):
