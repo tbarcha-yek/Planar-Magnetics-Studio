@@ -3,9 +3,12 @@ from dataclasses import replace
 import tkinter as tk
 from tkinter import ttk
 
+import numpy as np
+
 import planar_magnetics_elmer as fem
 import planar_magnetics_elmer3d as fem3d
 from planar_magnetics_dialogs import NAVY, PAPER, TONES
+from planar_magnetics_elmer_adaptive import Adaptive
 from planar_magnetics_elmer_design import from_design
 from planar_magnetics_elmer_ui import ElmerWindow
 from planar_magnetics_elmer3d_mesh import make_grid
@@ -54,7 +57,8 @@ class Elmer3DWindow(ElmerWindow):
         narrow = event.width < 660*self.scale
         if narrow != self._short_tabs:
             self._short_tabs = narrow
-            aliases = {"Foil currents": "Currents", "Yoke exposure": "Yoke", "Convergence": "Mesh"}
+            aliases = {"Foil currents": "Currents", "Yoke exposure": "Yoke",
+                       "Convergence": "Mesh", "Refinement": "Steps"}
             for title, page in self.pages.items():
                 self.book.tab(page, text=aliases.get(title, title) if narrow else title)
 
@@ -71,6 +75,57 @@ class Elmer3DWindow(ElmerWindow):
         for key, label in self.mesh_fields:
             row(key, label, getattr(default, "far_mm" if key == "far" else key), self.custom)
         self.mesh_plan.trace_add("write", self._plan_changed)
+        self.adaptive = tk.BooleanVar(self, False)
+        self.adaptive_choice = ttk.Checkbutton(frame, text="Adaptive edge refinement", variable=self.adaptive)
+        self.adaptive_choice.pack(anchor="w", pady=(4, 2))
+        self.inputs.append(self.adaptive_choice)
+        # The container keeps the fields immediately below the toggle even
+        # when the controls are collapsed and subsequently reopened.
+        holder = tk.Frame(frame, bg=PAPER)
+        holder.pack(fill="x")
+        self.adaptive_form = tk.Frame(holder, bg=PAPER)
+        defaults = Adaptive()
+        row("max_passes", "Max passes incl. seed", defaults.max_passes, self.adaptive_form)
+        row("max_cells", "Cell limit", defaults.max_cells, self.adaptive_form)
+        row("growth_pct", "Max growth per pass (%)", f"{defaults.growth_pct:g}", self.adaptive_form)
+        self.adaptive.trace_add("write", self._adaptive_changed)
+
+    def _adaptive_changed(self, *_):
+        if self.adaptive.get():
+            # An adaptive series starts at a single mesh. Retain the
+            # user's final preset or custom resolution as the seed.
+            seeds = {key: seq for key, seq in self.plans.items() if len(seq) == 1}
+            self.mesh_choice.configure(values=tuple(seeds))
+            final = self.plans[self.mesh_plan.get()][-1]
+            self.mesh_plan.set(next(key for key, seq in seeds.items() if seq == final))
+            self.adaptive_form.pack(fill="x")
+        else:
+            self.mesh_choice.configure(values=tuple(self.plans))
+            self.adaptive_form.pack_forget()
+        self._edited()
+
+    def _adaptive_settings(self, meshes):
+        if not self.adaptive.get():
+            return None
+        if len(meshes) != 1:
+            raise ValueError("Select one seed mesh for adaptive refinement.")
+        try:
+            options = Adaptive(max_passes=int(self.entries["max_passes"].get()),
+                               max_cells=int(self.entries["max_cells"].get()),
+                               growth_pct=float(self.entries["growth_pct"].get()))
+        except ValueError:
+            raise ValueError("Use whole numbers for passes and cells and a numeric growth percentage.") from None
+        options.validate()
+        return options
+
+    @staticmethod
+    def _adaptive_note(adaptive, cells):
+        if not adaptive:
+            return ""
+        if cells > adaptive.max_cells:
+            raise ValueError(f"Seed mesh has {cells:,} cells. Raise the cell limit or choose a smaller seed.")
+        return (f"Seed {cells:,} cells   ·   up to {adaptive.max_passes} passes   ·   "
+                f"{adaptive.max_cells:,} cell limit")
 
     def _plan_changed(self, *_):
         if self.mesh_plan.get() == self._active_plan:
@@ -119,8 +174,10 @@ class Elmer3DWindow(ElmerWindow):
         if len(meshes) > 1 and meshes[-1] == meshes[-2]:
             raise ValueError("Change at least one custom setting to compare with mesh C.")
         model = from_design(**self.design, frequency_hz=khz*1000, temperature_c=temp)
+        adaptive = self._adaptive_settings(meshes)
         return dict(model=model, core=self.design["core"], meshes=meshes,
-                    tolerance_pct=self._target(), executable=self.path.get().strip())
+                    tolerance_pct=self._target(), executable=self.path.get().strip(),
+                    adaptive=adaptive, adaptive_drive=tuple(self._drive()) if adaptive else None)
 
     def _preview(self):
         self._update_id = None
@@ -134,20 +191,30 @@ class Elmer3DWindow(ElmerWindow):
             meshes = params["meshes"]
             for mesh in meshes:
                 grid = make_grid(m, params["core"], mesh)
+            adaptive = params["adaptive"]
+            summary = self._adaptive_note(adaptive, grid.ids.size)
             mesh_preview(self.preview.figure, m, grid)
             self.preview.get_tk_widget().pack(fill="both", expand=True)
             self.preview.draw_idle()
             last = meshes[-1]
+            tip = "Fine meshes can use several GB of RAM."
+            if adaptive:
+                tip += (" Allow at least three passes to confirm convergence." if adaptive.max_passes < 3
+                        else " Check thickness and angular resolution separately.")
             self.plan_note.configure(text=(
                 f"{last.through} through × {last.radial} across × {last.angular} angular"
                 f"\nSurroundings {last.air}   ·   boundary {last.far_mm:g} mm"
-                "\nFine meshes can use several GB of RAM."))
+                f"\n{tip}"))
             t = (m.foil_z_mm[0][1] - m.foil_z_mm[0][0])*1000
+            if adaptive:
+                self.banner.configure(text="Review the seed mesh for radial refinement")
+            else:
+                summary = (f"{grid.ids.size:,} cells on final mesh   ·   "
+                           f"{len(meshes)} mesh{'es' if len(meshes) > 1 else ''}")
             self.caption.configure(text=(
                 f"{len(m.labels)} rings   ·   {t:g} µm copper   ·   radii {m.inner_mm:g} to "
                 f"{m.outer_mm:g} mm   ·   μr {m.mu_r:g}\n"
-                f"Quarter model   ·   {grid.ids.size:,} cells on final mesh   ·   "
-                f"{len(meshes)} mesh{'es' if len(meshes) > 1 else ''}\n"
+                f"Quarter model   ·   {summary}\n"
                 "Ideal links replace vias, pads and leads. Ferrite loss is excluded."))
             fem.find_solver(params["executable"])
             self._status("Ready   ·   Ctrl+Enter to run")
@@ -166,11 +233,24 @@ class Elmer3DWindow(ElmerWindow):
                 self.result = replace(self.result, tolerance_pct=target)
         super()._draw()
         if self.result and self.book.winfo_manager():
-            checks = self.result.levels[-1].checks
-            if any(checks.get(key, 0.) > limit for key, limit in self.engine._MAP_LIMITS.items()):
+            result = self.result
+            notes = []
+            if result.adaptive:
+                notes.append(f"Run used {len(result.levels)} of {result.adaptive.max_passes} passes at "
+                             f"{result.run_target_pct:g}%   ·   {result.stop_reason}")
+                original = result.adaptive_drive
+                changed = original and not np.allclose(original, self._drive(), rtol=1.e-13, atol=1.e-15)
+                if changed or result.run_target_pct != result.tolerance_pct:
+                    notes.append(f"Regraded at {result.tolerance_pct:g}% for this drive without another solve.")
+            checks = result.levels[-1].checks
+            warning = any(checks.get(key, 0.) > limit for key, limit in self.engine._MAP_LIMITS.items())
+            if warning:
                 self.banner.configure(text=self.banner.cget("text") + "   ·   Review maps", fg=TONES["warn"])
-                saved = " Raw files saved in " + self.result.directory if self.result.directory else ""
-                self._status("See Checks for field residuals above the review limits." + saved, True)
+                notes.append("See Checks for field residuals above the review limits.")
+            if notes:
+                if result.directory:
+                    notes.append("Raw files saved in " + result.directory)
+                self._status("   ·   ".join(notes), warning)
 
     def _describe(self, event=None):
         if not self.result or not self.book.winfo_manager():
@@ -192,9 +272,13 @@ class Elmer3DWindow(ElmerWindow):
                       "Loss uses volume quadrature. Select a bar to change foils.",
             "Yoke exposure": "Map integrals give the fraction of heat beyond the yoke. "
                              "See Losses for native body totals.",
-            "Convergence": f"Maximum change from the previous mesh. Target < {self.result.tolerance_pct:g}% "
-                           "for R, L, current and power. I % uses the largest applied amplitude. "
-                           "All unit drives and the selected drive are checked.",
+            "Convergence": (f"Radial refinement only. Two consecutive changes below "
+                            f"{self.result.tolerance_pct:g}% are required across the basis and selected drive. "
+                            "Check thickness and angular resolution separately."
+                            if self.result.adaptive else
+                            f"Maximum change from the previous mesh. Target < {self.result.tolerance_pct:g}% "
+                            "for R, L, current and power. I % uses the largest applied amplitude. "
+                            "All unit drives and the selected drive are checked."),
             "Checks": "Compare currents, magnetic energy and power from independent calculations. "
                       "These checks test numerical consistency within each mesh.",
         }[title])

@@ -52,22 +52,24 @@ def _table(page, tab, header, rows, scale):
     tree.tag_configure("alt", background=PALE)
     tree.tag_configure("total", background=NAVY, foreground="white")
     tree.tag_configure("review", foreground=ERROR)
+    tree.tag_configure("confirm", foreground=TONES["warn"])
+    tree.tag_configure("converged", foreground=TONES["ok"])
 
     def fmt(val):
         if val is None:
             return "—"
         if isinstance(val, (float, np.floating)):
-            return f"{val:.5g}" if tab in ("Checks", "Convergence") else f"{val:.6g}"
+            return f"{val:.5g}" if tab in ("Checks", "Convergence", "Refinement") else f"{val:.6g}"
         return str(val)
 
     for index, row in enumerate(rows):
         tag = "alt" if index % 2 else ""
         if row[0] == "Total":
             tag = "total"
-        if row[-1] == "Review":
-            tag = "review"
+        if row[-1] in ("Review", "Confirm", "Converged"):
+            tag = row[-1].lower()
         tree.insert("", "end", values=tuple(map(fmt, row)), tags=(tag,))
-    if tab == "Convergence":
+    if tab in ("Convergence", "Refinement"):
         # Fit the verdict alongside all changes when space permits. A mesh
         # sequence only has a handful of rows, even for the widest PCB table.
         bold = font.Font(page, font=_face(page, 9, True))
@@ -498,10 +500,16 @@ class ElmerWindow(tk.Toplevel):
                                     f"{amps} A peak")
         total = result.final.heat_mw(drive).sum()
         change = self.report.mesh_rows(result, drive)[-1][-1]
+        seed_only = change == "Single mesh" and getattr(result, "adaptive", None) is not None
         verdict = {"Within target": f"Mesh change < {result.tolerance_pct:g}%",
+                   "Converged": f"Edge refinement converged at {result.tolerance_pct:g}%",
+                   "Confirm": "One change within target · Confirm on another mesh",
                    "Review": "Review mesh change", "Single mesh": "Single mesh"}[change]
+        if seed_only:
+            verdict = "Seed only · Convergence untested"
+        pending = change in ("Review", "Confirm") or seed_only
         self.banner.configure(text=f"{total:.6g} {self.heat_caption}   ·   {result.levels[-1].cells:,} cells   ·   {verdict}",
-                              fg=TONES["warn"] if change == "Review" else NAVY)
+                              fg=TONES["warn"] if pending else NAVY)
         self._describe()
         self.save.configure(state="normal")
         self.copy.configure(state="normal")

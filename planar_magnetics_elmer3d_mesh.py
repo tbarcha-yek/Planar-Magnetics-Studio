@@ -16,6 +16,10 @@ from planar_magnetics_elmer_design import check_domain
 from planar_magnetics_toolkit import _slot_shape, core_leg_frame
 
 
+class MeshLimit(ValueError):
+    """A proposed grid exceeds the maximum swept element count."""
+
+
 def _graded(lo, hi, n, ratio, cap=np.inf):
     weights = np.minimum(ratio ** np.minimum(np.arange(n), np.arange(n)[::-1]), cap)
     return np.r_[lo, lo + (hi-lo)*weights.cumsum()/weights.sum()]
@@ -112,6 +116,20 @@ def _triangulate(xy, boundary):
     raise ValueError("Unable to resolve a triangulation near the return. Change the mesh.")
 
 
+def copper_radii(model, mesh):
+    """Retain the initial grading when bisecting individual radial bands."""
+    inner, outer, n = model.inner_mm, model.outer_mm, mesh.radial
+    if mesh.radii_mm:
+        r = np.asarray(mesh.radii_mm, float)
+        if (r.shape != (n+1,) or not np.isfinite(r).all()
+                or abs(r[0]-inner) > 1.e-10 or abs(r[-1]-outer) > 1.e-10
+                or np.min(np.diff(r)) < 1.e-8 or not 4 <= mesh.seed_radial < n):
+            raise ValueError("Invalid adaptive copper radii.")
+        return r
+    return (_graded(inner, outer, n, 1+4/n) if mesh.air == 1 else
+            _graded(inner, outer, n, 1.72, 14.))
+
+
 def _plan(model, core, mesh):
     n, nt, d = mesh.radial, mesh.angular, mesh.air
     profile = _slot_shape(core_leg_frame(core, mmc=False))
@@ -128,10 +146,10 @@ def _plan(model, core, mesh):
                    np.linspace(edge, np.pi/2, nt-b+1)[1:]]
     if nt == 15 and np.allclose([R, height, profile.get('xn', 0)], [10.1, 6.25, 8.75]):
         angles[a+1] = np.radians(33.9)
-        if n == 20 and d == 2:
+        if (mesh.seed_radial or n) == 20 and d == 2:
             angles[10] += np.radians(.5)  # avoid a sliver at the yoke edge
     pole, inner, outer = model.pole_mm, model.inner_mm, model.outer_mm
-    copper = _graded(inner, outer, n, 1+4/n) if d == 1 else _graded(inner, outer, n, 1.72, 14.)
+    copper = copper_radii(model, mesh)
     radii = np.r_[np.linspace(0, pole, d+3)[:-1], _graded(pole, inner, d+1, 1.5)[:-1],
                   copper[:-1], _graded(outer, R, d+1, 1.5)]
     points, nodes = [], {}
@@ -175,12 +193,19 @@ def _plan(model, core, mesh):
             add(p, zone, sign < 0)
 
     rays = [[polar(r, t) for r in radii] for t in angles]
-    for ray, nxt in zip(rays, rays[1:]):
+    # A yoke split can create several patches in a single annular cell.
+    # Retain their common cell number to recombine the field integrals.
+    copper_bins = []
+    for sector, (ray, nxt) in enumerate(zip(rays, rays[1:])):
         for j, r in enumerate((radii[:-1]+radii[1:])/2):
             v = [ray[j], ray[j+1], nxt[j+1]]
             if j:
                 v.append(nxt[j])
+            first = len(patches)
             split(v, 2 if r < pole else 1 if inner < r < outer else 0)
+            if inner < r < outer:
+                index = sector*n + np.searchsorted(copper, r)-1
+                copper_bins.extend([index]*(len(patches)-first))
 
     # Region boundaries coincide with the nominal ferrite profile, using
     # chordal approximations for all the arcs, including the inside fillet.
@@ -207,7 +232,7 @@ def _plan(model, core, mesh):
         for j in range(nt):
             add([rim[j], nxt[j], nxt[j+1], rim[j+1]], 0, False)
         rim = nxt
-    return np.asarray(points), tuple(patches), np.array(zones), np.array(yoke)
+    return np.asarray(points), tuple(patches), np.array(zones), np.array(yoke), tuple(copper_bins)
 
 
 def _sides(xy, patches, far):
@@ -256,12 +281,12 @@ def make_grid(model, core, mesh):
     check_domain(model, mesh.far_mm)
     if mesh.far_mm > 1000:
         raise ValueError("The far boundary must be within 1 m.")
-    xy, patches, zones, yoke = _plan(model, core, mesh)
+    xy, patches, zones, yoke, copper_bins = _plan(model, core, mesh)
     _sides(xy, patches, mesh.far_mm)
     z = _axial(model, mesh)
     mid = ((z[1:]+z[:-1])/2)[:, None]
     if len(mid)*len(patches) > 250000:
-        raise ValueError("Mesh exceeds 250,000 elements. Reduce mesh density.")
+        raise MeshLimit("Mesh exceeds 250,000 elements. Reduce mesh density.")
 
     def inside(bounds):
         return (mid >= bounds[0]) & (mid < bounds[1])
@@ -271,7 +296,7 @@ def make_grid(model, core, mesh):
     ids = np.where(ferrite, count+2, count+1)
     for k, foil in enumerate(model.foil_z_mm, 1):
         ids[inside(foil) & (zones == 1)] = k
-    return Grid3D(xy, patches, zones, yoke, z, ids)
+    return Grid3D(xy, patches, zones, yoke, z, ids, copper_bins)
 
 
 def write_mesh(folder, grid):

@@ -1,6 +1,6 @@
 # Elmer 3D · routed PCB
 
-Use this study for copper heat in the actual stack, current sharing through plated vias and the effect of terminal connections. Use the [3D ring study](ELMER_3D.md) to isolate the magnetic return without physical connections. See the [X01 and X02 audit](AUDIT_7_33.md) before using the results as a design reference.
+Use this study for copper heat in the actual stack, current sharing through plated vias and the effect of terminal connections. Use the [3D ring study](ELMER_3D.md) to isolate the magnetic return without physical connections. See the [X01 and X02 audit](AUDIT_7_34.md) before using the results as a design reference.
 
 ## First run on Windows
 
@@ -44,6 +44,31 @@ The mesher subdivides the shared planar contours, triangulates the resulting reg
 
 Run one large solve at a time. The direct factorization needs several GB even on these examples. More windings require more right-hand sides and larger field files. Retaining all four meshes takes roughly 1 GB per example. Mesh previews give a cell count, and available memory determines which problems fit. If a solve fails, keep raw output on A and inspect `grid_01/solver.log`. Stop cancels a running solver. The Studio comparison can take time to return after cancellation.
 
+## Adaptive edge refinement
+
+1. Enable **Adaptive edge refinement** under **Mesh study**. Choose one preset or **Custom**. With a sequence selected, the last mesh becomes the seed. The preview shows the seed. For the [release study](AUDIT_7_34.md), use **D**, **4** passes including the seed, **83,000** cells, **5%** maximum growth per pass and **1%** change target. Enter numbers without commas or percent signs. Defaults are 4 passes, 100,000 cells, 10% growth and a 1% target.
+2. Choose the drive and **Run Elmer**. Each new mesh uses the preceding field solution. The cell and growth limits both apply. A small remaining budget may be insufficient for one conforming split. Cell counts alone cannot predict memory use.
+3. Open **Convergence** for each metric and **Refinement** to locate the largest change. **Confirm** means one change passed. **Converged** needs two successive comparisons strictly below the target with acceptable solver and field checks. A single mesh supplies a baseline only. **Review** identifies a change that still needs attention. Read the stop reason before increasing limits.
+4. Edit the target or current phasors to regrade the saved meshes. Studio retains the original drive and adds the displayed drive to the checks. The original stop reason stays visible. Start another study for additional passes. **Save CSV…** includes the limits, original drive and target, locations of selected sides, per-pass wall matrices and the largest change in each metric.
+
+![X01 layer L08 copper mesh near the outer edge before and after two adaptive passes](docs/elmer734/X01_edge.png)
+
+*The orange box locates the magnified region. Green dots mark new vertices. The two views on the right use the same scale.*
+
+### How the mesh changes
+
+Studio scans each side of a copper prism that touches a different region. For each incident copper cell, it finds the largest fraction of total copper heat over the unit and paired source steps. It sums those fractions along the shared column and multiplies by min(1, (d/δ)²). Here d is the triangle depth normal to the side and δ is the copper skin depth at the chosen frequency and temperature. This favors loss concentrations that are still poorly resolved. The score selects mesh locations and never scales the computed heat.
+
+The highest ranked available foil or pad, via and lead sides get a first opportunity within the budget. Remaining sides compete by score. The CSV names the dominant contributor to a side. Other layers can share that split. Inserting midpoints on both inward edges halves the normal depth. Neighboring triangles share each new vertex across the full stack. Original contours, via polygon sides, z planes and terminal locations are preserved.
+
+This sequence measures local in-plane sensitivity. Check foil thickness with **A → B** or a custom sequence. Check the angular representation of plated shells, lead resolution and the magnetic domain separately. A stable edge series alone cannot establish their accuracy.
+
+### How the checks work
+
+For X01 and X02 the basis consists of P, S, Q and OPP. Other designs use every unit drive and each quadrature and opposing pair. Studio checks both triangles of R and L, the projected drive inductance, individual conductor heat, winding heat, PCB and wall totals. Each percentage uses the previous magnitude with a numerical floor of 10⁻⁹ times a scale for that metric. Small losses can still show large percentage changes. Inspect the mW values to judge their practical impact.
+
+The adaptive **Forms** column also checks each region's complex loss matrix G. It reports the largest 100 × ‖Gnew − Gold‖₂ / ‖Gold‖₂ over regions, with a near-zero floor. This measures the largest absolute change for any unit-norm current vector relative to that region's previous peak loss. It cannot bound relative errors for a drive that nearly cancels the loss. The **Checks** tab addresses consistency within a solve. A passing solve alone cannot establish stability across meshes.
+
 ## Reading the results
 
 | Tab | Interpretation |
@@ -53,7 +78,8 @@ Run one large solve at a time. The direct factorization needs several GB even on
 | Layers | Foil heat includes its pads. The additional via column integrates same-winding barrel copper in the foil's z interval. Slice adds those two values. Slices omit the barrel heat between foils and cannot be summed to obtain PCB heat. |
 | Vias | Whole-barrel heat and the complex peak current at the sampled midplane having the largest current magnitude. Upward is positive. Compare parallel paths at the **same height** using the CSV depth table. Maxima from different heights cannot be added as a terminal current. |
 | Fields | Integrated cycle-mean heat density and vector averages on actual copper cells. Use a single depth to see local crowding. Full depth averages through the selected part. Phase views show instantaneous vectors. |
-| Convergence | Maximum absolute percentage change relative to the preceding mesh, with a small numerical floor near zero. Checks every matrix entry, the selected drive inductance, each foil, via and lead, each winding's PCB heat, board heat and total heat. Loss checks cover every unit excitation and the selected drive. |
+| Convergence | Maximum absolute percentage change relative to the preceding mesh, with a small numerical floor near zero. Checks every matrix entry, the selected drive inductance, each foil, via and lead, each winding's PCB heat, board heat and total heat. Loss checks cover the full basis and selected drive. Adaptive studies add Forms. |
+| Refinement | Limiting metric, region or matrix entry, excitation, maximum change, consecutive passes below target and status. |
 | Checks | Power, magnetic energy, reciprocity, superposition, integrated field currents and maximum heat discrepancy over all bodies and source steps. A small residual establishes internal consistency on that mesh. |
 
 The comparison uses Studio's standard plated model on the same top-fed assembly when available. Straight solid connections use the coupled model with a fixed-current lead extension. Jogged or lower exits can be solved in Elmer without a matching Studio reference. A signed difference is 100 × (Studio − Elmer) / |Elmer|. Near-zero denominators are left blank. The models share inputs and use independent physics calculations with no empirical scaling.
@@ -69,6 +95,7 @@ Run in the extracted release directory. Supply a new output directory for each i
 ```powershell
 py benchmark_elmer_pcb.py --case X01 --levels A --no-studio
 py benchmark_elmer_pcb.py --levels A B C D --output pcb_733 --raw
+py benchmark_elmer_pcb.py --levels D --adaptive --max-passes 4 --max-cells 83000 --growth-pct 5 --target-pct 1 --output pcb_734 --raw
 ```
 
-The second command runs both cases. Remove `--raw` to keep just the reports. Set `--solver` to the full executable path if needed. P and S drive one port at 1 A peak. Q uses [1, 2j] A and OPP uses [1, −2] A. For n ports, n² source steps recover the complex Hermitian heat matrix G of each region from unit and paired drives. A new drive I gives cycle-mean heat in mW as 500 Re(Iᴴ G I). Each regional matrix uses ohms. Phase-dependent terms can redistribute loss between conductors.
+The last two commands run both cases on fixed and adaptive meshes respectively. Remove `--raw` to keep just the reports. Set `--solver` to the full executable path if needed. P and S drive one port at 1 A peak. Q uses [1, 2j] A and OPP uses [1, −2] A. For n ports, n² source steps recover the complex Hermitian heat matrix G of each region from unit and paired drives. A new drive I gives cycle-mean heat in mW as 500 Re(Iᴴ G I). Each regional matrix uses ohms. Phase-dependent terms can redistribute loss between conductors.

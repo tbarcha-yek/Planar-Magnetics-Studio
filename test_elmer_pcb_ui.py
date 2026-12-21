@@ -1,4 +1,5 @@
 """Desktop PCB workflow checks without launching an external solver."""
+from dataclasses import replace
 from pathlib import Path
 import sys
 import tempfile
@@ -13,6 +14,8 @@ from benchmark_elmer import FIXTURES
 from benchmark_winding_field import load_design
 import planar_magnetics_elmer as fem
 import planar_magnetics_elmer_pcb as pcb
+from planar_magnetics_elmer_adaptive import Adaptive
+from planar_magnetics_dialogs import TONES
 from planar_magnetics_elmer_pcb_fields import PCBFields
 from planar_magnetics_elmer_pcb_mesh import make_grid
 from planar_magnetics_elmer_pcb_ui import ElmerPCBWindow
@@ -42,6 +45,22 @@ def _synthetic(design, meshes, **kwargs):
     history = tuple(fem.Level(mesh, grid.ids.size, result, checks, 1.) for mesh in meshes)
     return pcb.PCBStudy(model, history, grid, fields, {}, kwargs["executable"],
                         "", kwargs["tolerance_pct"], design, "No Studio reference for this test.")
+
+
+def _adaptive_study(**kwargs):
+    """Create two 0.75% changes so editing only the target changes the grade."""
+    study = _synthetic(**kwargs)
+    seed = study.levels[0]
+    levels = []
+    for k in range(3):
+        factor = 1.0075**k
+        solution = replace(seed.solution, grams=seed.solution.grams*factor,
+                           impedance=seed.solution.impedance*factor)
+        levels.append(replace(seed, solution=solution, cells=seed.cells+100*k,
+                              checks={name: 0. for name in seed.checks}))
+    return replace(study, levels=tuple(levels), adaptive=kwargs["adaptive"],
+                   adaptive_drive=tuple(kwargs["adaptive_drive"]),
+                   run_target_pct=study.tolerance_pct, stop_reason="Two changes passed.")
 
 
 class PCBDesktop(unittest.TestCase):
@@ -98,6 +117,98 @@ class PCBDesktop(unittest.TestCase):
         self.assertEqual(w._settings()["meshes"], (pcb.PRESETS["A"], pcb.PRESETS["B"]))
         w.run()
         self.assertIsNone(w.future)
+
+    @unittest.skipUnless(constrained_delaunay_triangles, "Needs Shapely 2.1")
+    @patch.object(fem, "find_solver", return_value="ElmerSolver")
+    def test_adaptive_controls_seed_and_limits(self, _):
+        w = self.open("X01")
+        self.assertIsNone(w._settings()["adaptive"])
+        self.assertIsNone(w._settings()["adaptive_drive"])
+        w.mesh_plan.set("A → B")
+        w.adaptive_choice.invoke()
+        self.wait(w)
+        self.assertEqual(w._settings()["meshes"], (pcb.PRESETS["B"],))
+        self.assertEqual(w._settings()["adaptive"], Adaptive())
+        self.assertEqual({w.plans[name] for name in w.mesh_choice["values"]}, set("ABCD*"))
+        self.assertIn("seed", w.caption["text"].lower())
+        self.assertNotIn("final mesh", w.caption["text"])
+        w.mesh_plan.set("Custom")
+        w.entries["radial"].set("5")
+        self.assertEqual(w._settings()["meshes"][0].radial, 5)
+        for key, invalid in (("max_passes", "1"), ("max_cells", "10.5"),
+                             ("growth_pct", "nan"), ("growth_pct", "101")):
+            with self.subTest(key=key, invalid=invalid):
+                before = w.entries[key].get()
+                w.entries[key].set(invalid)
+                with self.assertRaises(ValueError):
+                    w._settings()
+                w.entries[key].set(before)
+        w.entries["max_cells"].set("10")
+        with patch.object(pcb, "solve") as solve:
+            w.run()
+            self.assertIn("cell limit", w.status["text"].lower())
+            solve.assert_not_called()
+        w.adaptive.set(False)
+        self.wait(w)
+        self.assertIsNone(w._settings()["adaptive"])
+        self.assertIn("C → D", w.mesh_choice["values"])
+
+    @unittest.skipUnless(constrained_delaunay_triangles, "Needs Shapely 2.1")
+    @patch.object(fem, "find_solver", return_value="ElmerSolver")
+    def test_adaptive_stop_and_regrading_keep_the_original_solves(self, _):
+        w = self.open("X02")
+        w.adaptive.set(True)
+        w.entries["growth_pct"].set("8.5")
+        w.entries["max_passes"].set("5")
+        w.entries["max_cells"].set("65000")
+        w.drives[1][1].set("73")
+        with patch.object(pcb, "solve", side_effect=_adaptive_study) as solve:
+            w.run()
+            self.assertTrue(w.adaptive_choice.instate(["disabled"]))
+            self.wait(w)
+            self.assertIsNotNone(w.result, w.status["text"])
+            self.assertEqual(solve.call_args.kwargs["adaptive"], Adaptive(5, 65000, 8.5))
+            np.testing.assert_allclose(solve.call_args.kwargs["adaptive_drive"], w._drive())
+            self.assertIn("converged", w.banner["text"].lower())
+            self.assertIn(w.result.stop_reason, w.status["text"])
+            w.book.select(w.pages["Refinement"])
+            w.update()
+            self.assertTrue(w.pages["Refinement"].winfo_children())
+            self.assertIn("Streak", w.caption["text"])
+            w.entries["target"].set("0.2")
+            self.wait(w)
+            self.assertIn("Review", w.banner["text"])
+            self.assertEqual(w.result.run_target_pct, 1.)
+            self.assertIn("0.2%", w.status["text"])
+            self.assertIn(w.result.stop_reason, w.status["text"])
+            w.entries["target"].set("1")
+            w.drives[1][1].set("180")
+            self.wait(w)
+            self.assertFalse(np.allclose(w.result.adaptive_drive, w._drive()))
+            self.assertIn("Regraded", w.status["text"])
+            with patch.object(w, "clipboard_clear"), patch.object(w, "clipboard_append") as copy:
+                w._copy()
+            for word in ("As-run drive", "Original target", w.result.stop_reason,
+                         "Refinement", "Refined conductor sides", "Wall impedance by mesh"):
+                self.assertIn(word, copy.call_args.args[0])
+            self.assertEqual(solve.call_count, 1)
+            w.entries["max_passes"].set("6")
+            self.assertIsNone(w.result)
+            self.assertTrue(w.save.instate(["disabled"]))
+
+    @unittest.skipUnless(constrained_delaunay_triangles, "Needs Shapely 2.1")
+    @patch.object(fem, "find_solver", return_value="ElmerSolver")
+    def test_adaptive_single_mesh_and_unconfirmed_grade(self, _):
+        w = self.open("X01")
+        w.adaptive.set(True)
+        self.wait(w)
+        study = _adaptive_study(**w._settings())
+        for count, label in ((1, "untested"), (2, "Confirm")):
+            w.result = replace(study, levels=study.levels[:count], stop_reason="Cell limit reached.")
+            w._draw()
+            self.assertIn(label, w.banner["text"])
+            self.assertEqual(w.banner["fg"], TONES["warn"])
+            self.assertIn("Cell limit", w.status["text"])
 
     @unittest.skipUnless(constrained_delaunay_triangles, "Needs Shapely 2.1")
     @patch.object(fem, "find_solver", return_value="ElmerSolver")

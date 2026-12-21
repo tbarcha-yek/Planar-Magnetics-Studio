@@ -1,6 +1,6 @@
 # Elmer 3D · core and rings
 
-The 3D study resolves individual return legs and the portions of each copper ring that extend past the yoke. Use it to compare Studio's reduced core model with a three-dimensional field solution, check current sharing and locate loss concentrations. The [release audit](AUDIT_7_32.md) gives X01 and X02 results.
+The 3D study resolves individual return legs and the portions of each copper ring that extend past the yoke. Use it to compare Studio's reduced core model with a three-dimensional field solution, check current sharing and locate loss concentrations. See the [fixed-mesh](AUDIT_7_32.md) and [adaptive](AUDIT_7_34.md) X01 and X02 results. To study pads, vias and terminal leads, use the [routed PCB study](ELMER_PCB.md).
 
 ## First run on Windows
 
@@ -24,9 +24,20 @@ Use the serial [Elmer distribution](https://github.com/ElmerCSC/elmerfem) with W
 | C | 4 | 20 | 12 | 2 | Refine both rims, thickness, spacers, ferrite and air |
 | D | 4 | 20 | 15 | 2 | Check angular sensitivity at the leg tip and exposed copper |
 
-All presets set the outer radius and axial half-height to 120 mm. The model uses swept bricks and triangular prisms with interfaces at copper, magnetic joints, return contours and yoke edges. Arcs are represented by chords. The preview shows the final mesh. Nominal divisions exclude extra cuts for interfaces. The mesh limits are 1–12 through, 4–64 radial, 6–48 angular and 1–5 surrounding resolution. A 250,000 element limit is an input guard. Available RAM can limit a study well before this count.
+All presets set the outer radius and axial half-height to 120 mm. The model uses swept bricks and triangular prisms with interfaces at copper, magnetic joints, return contours and yoke edges. Arcs are represented by chords. For a fixed sequence, the preview shows the final mesh. Nominal divisions exclude extra cuts for interfaces. The mesh limits are 1–12 through, 4–64 radial, 6–48 angular and 1–5 surrounding resolution. A 250,000 element limit is an input guard. Available RAM can limit a study well before this count.
 
 For an independent thickness check, use **C → Custom** with 6 through, 20 across, 12 angular and surrounding resolution 2. For width use 4, 28, 12 and 2. To assess domain sensitivity, keep C's counts and increase the far boundary. B → C changes several settings together. C → D alone only tests the angular change. A small change on one comparison does not bound the absolute field error.
+
+## Adaptive edge refinement
+
+Choose **Adaptive edge refinement** in **Mesh study** and select a single starting mesh. If a fixed sequence was selected, its last mesh becomes the starting mesh. The preview shows this seed. Start with A to test the workflow. Choose C or D if you also need the finer through-thickness and surrounding mesh of those presets.
+
+1. Set **Max passes incl. seed** (default 4), **Cell limit** (100,000) and **Max growth per pass (%)** (10). The seed counts as pass one. A two-pass run can show sensitivity. At least three passes are needed to confirm a trend. The growth limit caps the number of additional cells relative to the preceding mesh. One complete radial band is the smallest step. If the cell or growth limit leaves too little room for that band, refinement stops.
+2. Set **Change target (%)** (default 1), then select **Run Elmer**. After each solve, Studio compares neighboring radial bands using their volume-averaged squared current densities. It also checks both rims against the copper skin depth. Scores are normalized for each foil and excitation so a low-loss layer can trigger refinement. Studio bisects the highest-ranked bands, keeps the existing radial cuts and solves again on the refined grid.
+3. Check **Convergence**. After the seed, a mesh label such as **R15** means 15 radial bands. The adaptive study checks R, L, inductance projected onto the drive, branch currents, foil heat and total heat. It checks the unit, opposing and quadrature excitations for every winding pair, plus the selected drive. The native and field checks must also pass. **Confirm** means one change met the target. **Converged** requires two consecutive changes strictly below it. If a limit stops refinement sooner, inspect the last change and the stop reason.
+4. Change the drive or target after solving to regrade the saved meshes. The checks retain the original run drive and add the displayed drive. The stop reason still describes the original run. Start a new study to refine further. The CSV records the original drive, stopping conditions and copper radii for each pass.
+
+The adaptive result measures **radial sensitivity only**. Angular and axial resolution, surrounding mesh and boundaries stay fixed. Test those separately with the fixed and custom controls above. A converged radial sequence can still have errors from those other choices. The ring mesher enforces its own limits of 64 radial bands and 250,000 total cells even if you choose a higher cell ceiling. A cell limit cannot guarantee that the factorization will fit in memory.
 
 ## Reading the tabs
 
@@ -61,3 +72,11 @@ py benchmark_elmer3d.py --levels C D --output er23_results
 ```
 
 Use `--case X01 --levels A` for a quick check, `--solver "C:\path to Elmer\bin\ElmerSolver.exe"` for a specific executable or `--raw` to keep solver files. The script exports primary, secondary, opposing and quadrature tables. When the final mesh is D, it also checks the earlier independent Phase 2B Elmer results. The verifier reads the stored data only after solving. Failure to reproduce those results is separate from a difference between Studio and Elmer.
+
+For an adaptive run on both ring fixtures, use a fresh output directory. This example skips the Studio reference solve and retains the solver files for each pass.
+
+```powershell
+py benchmark_elmer3d.py --levels A --adaptive --max-passes 4 --max-cells 18000 --growth-pct 10 --target-pct 1 --no-studio --output ring_adaptive --raw
+```
+
+The command-line benchmark uses the full basis for refinement. Remove `--no-studio` to include the independent Studio comparison. The archived Phase 2B check applies only to fixed mesh D.

@@ -187,10 +187,10 @@ End
 """
 
 
-def write_deck(folder, model, drives):
+def write_deck(folder, model, drives, *, elemental=False):
     """Write case.sif for a mesh in folder/mesh. All input quantities are SI."""
     drives = _drives(model, drives)
-    header = _header(model, drives.shape[1])
+    header = _header(model, drives.shape[1], elemental=elemental)
     n = len(model.labels)
     bodies = []
     for k in range(1, n+1):

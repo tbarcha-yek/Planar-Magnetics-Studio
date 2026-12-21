@@ -13,6 +13,8 @@ import numpy as np
 
 from planar_magnetics_elmer import Level, Solution, Study, _check_stop, _run, find_solver
 from planar_magnetics_elmer3d import _drives, _check_basis, _LIMITS
+from planar_magnetics_elmer_adaptive import Adaptive
+from planar_magnetics_elmer_pcb_convergence import compare as compare_levels
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,12 @@ class PCBGrid:
 class PCBStudy(Study):
     design: PCBDesign
     comparison_note: str = ""
+    adaptive: Adaptive = None
+    adaptive_drive: tuple = None
+    run_target_pct: float = None
+    stop_reason: str = ""
+    marks: tuple = ()  # accepted conductor-side marks leading to each mesh
+
 
 
 _MAP_HEAT = "Map vs region heat (%)"
@@ -107,8 +115,27 @@ def _reduce(folder, design, grid, drives):
     return result, checks, fields
 
 
+def _label(study, index):
+    name = _mesh_name(study.levels[index].mesh)
+    return f"{name}.{index}" if study.adaptive else name
+
+
+def _fields_ok(level):
+    return all(0 <= level.checks.get(key, np.inf) <= limit
+               for key, limit in _MAP_LIMITS.items())
+
+
+def _grade(grid, before, after, drive, target, streak, original=None):
+    """A mesh change is meaningful only when both field audits passed."""
+    changes = compare_levels(grid, before.solution, after.solution, drive, original=original)
+    clean = _fields_ok(before) and _fields_ok(after)
+    stable = clean and after.cells > before.cells and max(c.percent for c in changes) < target
+    return changes, streak+1 if stable else 0
+
+
 def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
-          progress=None, cancel=None, timeout=7200., tolerance_pct=1., compare=True):
+          progress=None, cancel=None, timeout=7200., tolerance_pct=1., compare=True,
+          adaptive=None, adaptive_drive=None):
     """Solve at fixed frequency and temperature. Keep a fresh raw folder on request.
 
     Each level's Solution contains terminal I, wall impedance and heat forms
@@ -126,6 +153,17 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
         raise ValueError("Provide at least one mesh and omit duplicate settings.")
     if not (0 < tolerance_pct <= 100 and np.isfinite(timeout) and timeout > 0):
         raise ValueError("Use a positive timeout and a mesh tolerance between 0 and 100%.")
+    if adaptive is not None:
+        if not isinstance(adaptive, Adaptive) or len(meshes) != 1:
+            raise ValueError("Adaptive PCB refinement requires one starting mesh and Adaptive limits.")
+        adaptive.validate()
+        if adaptive_drive is not None:
+            u = np.asarray(adaptive_drive, complex)
+            if u.shape != (len(design.model.names),) or not np.isfinite(u).all():
+                raise ValueError("Supply a finite adaptive drive for each port.")
+            adaptive_drive = tuple(u)
+    elif adaptive_drive is not None:
+        raise ValueError("An adaptive drive requires adaptive refinement.")
     path = find_solver(executable)
     report = progress or (lambda message: None)
     drives = _drives(len(design.model.names))
@@ -134,13 +172,32 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
     ctx = (nullcontext(tempfile.mkdtemp(prefix=prefix, dir=Path(output).resolve())) if output
            else tempfile.TemporaryDirectory(prefix=prefix))
     with ctx as root:
-        for k, mesh in enumerate(meshes, 1):
+        total = adaptive.max_passes if adaptive else len(meshes)
+        streak, marks, reason = 0, [], ""
+        for k in range(1, total+1):
+            mesh = meshes[0] if adaptive else meshes[k-1]
             _check_stop(cancel)
             folder = Path(root)/f"grid_{k:02d}"
             start = time.monotonic()
-            label = f"Mesh {_mesh_name(mesh)} ({k}/{len(meshes)})"
+            label = f"Mesh {_mesh_name(mesh)} ({k}/{total})"
             report(f"{label}  ·  Meshing routed conductors and checking connectivity")
-            grid = make_grid(design, mesh)
+            if not adaptive or k == 1:
+                grid = make_grid(design, mesh)
+                if adaptive and grid.ids.size > adaptive.max_cells:
+                    raise ValueError(f"Starting mesh has {grid.ids.size:,} cells, above the "
+                                     f"{adaptive.max_cells:,} cell limit. Choose a smaller seed.")
+                marks.append(())
+            else:
+                from planar_magnetics_elmer_pcb_refine import refine
+                candidate, marked, reason = refine(design.model, grid, fields, drives, adaptive)
+                if candidate is None:
+                    break  # retain the last fully solved grid and its own fields
+                if not grid.ids.size < candidate.ids.size <= adaptive.max_cells:
+                    raise ValueError("Invalid adaptive mesh growth.")
+                marks.append(marked)
+                grid = candidate
+                report(f"{label}  ·  Refining {len(marked)} conductor faces")
+                _check_stop(cancel)
             parts = tuple((r.kind, r.port, r.label) for r in grid.regions)
             if k == 1:
                 baseline = parts
@@ -156,7 +213,24 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
             report(f"{label}  ·  Checking power and integrating fields")
             result, checks, fields = _reduce(folder, design, grid, drives)
             history.append(Level(mesh, grid.ids.size, result, checks, time.monotonic()-start))
+            if adaptive:
+                if not _fields_ok(history[-1]):
+                    reason = "Field checks require review. Stopped before further refinement."
+                    break
+                if k > 1:
+                    changes, streak = _grade(grid, history[-2], history[-1], adaptive_drive,
+                                             tolerance_pct, streak)
+                    worst = max(changes, key=lambda c: c.percent)
+                    report(f"{label}  ·  Largest change {worst.percent:.3g}% on "
+                           f"{worst.worst} ({worst.metric}, {worst.drive})")
+                    if streak >= 2:
+                        reason = "Two successive refinements below target."
+                        break
+                if k == total:
+                    reason = "Pass limit reached before two successive changes below target."
         _check_stop(cancel)
+        if reason:
+            report(reason)
         if compare:
             name = reference_name(design)
             report(f"Computing {name} with leads to the same wall")
@@ -166,7 +240,8 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
                 note = str(exc)
         _check_stop(cancel)
         return PCBStudy(design.model, tuple(history), grid, fields, refs, path,
-                        str(root) if output else "", tolerance_pct, design, note)
+                        str(root) if output else "", tolerance_pct, design, note,
+                        adaptive, adaptive_drive, tolerance_pct, reason, tuple(marks))
 
 
 def mesh_rows(study, drive):

@@ -4,7 +4,7 @@ from io import StringIO
 
 import numpy as np
 
-from planar_magnetics_elmer_pcb import _LIMITS, _MAP_LIMITS, _mesh_name
+from planar_magnetics_elmer_pcb import _LIMITS, _MAP_LIMITS, _label, _grade
 from planar_magnetics_elmer_report import _percent
 from planar_magnetics_toolkit import __version__
 
@@ -20,45 +20,43 @@ def _heat(grams, u):
     return 500*np.einsum('i,kij,j->k', u.conj(), grams, u).real
 
 
-def _changes(study, before, after, u):
-    """Compare entries and individual bodies, with a small floor only at zero."""
-    foil, via, owner = _masks(study.grid)
-    pcb = foil | via
-    z, w = before.impedance, after.impedance
-
-    def worst(a, b):
-        scale = max(np.max(abs(a)), np.max(abs(b)), 1.e-30)
-        return 100*float(np.max(abs(b-a)/np.maximum(abs(a), 1.e-9*scale)))
-
-    def values(s, x):
-        h = s.heat_mw(x)
-        board = np.bincount(owner[pcb], h[pcb], minlength=len(z))
-        return h[foil], h[via], h[~pcb], np.r_[board, board.sum()], h.sum()
-
-    changes = []
-    for drive in (*np.eye(len(z)), u):
-        changes.append([worst(a, b) for a, b in zip(values(before, drive), values(after, drive))])
-    # Leakage may be sensitive even when the self and mutual terms barely change.
-    return (worst(z.real, w.real), worst(z.imag, w.imag),
-            worst(np.vdot(u, z.imag @ u).real, np.vdot(u, w.imag @ u).real),
-            *np.max(changes, axis=0))
+def _progress(study, drive):
+    """Regrade the solved sequence without modifying the as-run stopping record."""
+    streak = 0
+    for i, level in enumerate(study.levels):
+        label = _label(study, i)
+        if i == 0:
+            changes = ()
+            status = "Single mesh" if len(study.levels) == 1 else "Baseline"
+        else:
+            changes, streak = _grade(study.grid, study.levels[i-1], level, drive,
+                                     study.tolerance_pct, streak, study.adaptive_drive)
+            if study.adaptive:
+                status = "Converged" if streak >= 2 else ("Confirm" if streak else "Review")
+            else:
+                # Fixed studies display one change at a time. They may vary the
+                # geometry and cannot establish adaptive convergence.
+                changes = changes[:-1]
+                streak = 0
+                status = ("Within target" if max(x.percent for x in changes) < study.tolerance_pct
+                          else "Review")
+        yield label, level, changes, streak, status
 
 
 def mesh_rows(study, drive):
-    u = np.asarray(drive, complex)
-    rows, last = [], None
-    for level in study.levels:
-        s = level.solution
-        total = s.heat_mw(u).sum()
-        if last is None:
-            shifts = (None,)*8
-            status = "Single mesh" if len(study.levels) == 1 else "Baseline"
-        else:
-            shifts = _changes(study, last, s, u)
-            status = "Within target" if max(shifts) < study.tolerance_pct else "Review"
-        rows.append((_mesh_name(level.mesh), level.cells, total, *shifts, level.seconds, status))
-        last = s
+    rows = []
+    for label, level, changes, _, status in _progress(study, drive):
+        values = [c.percent for c in changes] or [None]*(9 if study.adaptive else 8)
+        rows.append((label, level.cells, level.solution.heat_mw(drive).sum(),
+                     *values, level.seconds, status))
     return rows
+
+
+def _worst_rows(study, drive):
+    for label, _, changes, streak, status in _progress(study, drive):
+        c = max(changes, key=lambda c: c.percent, default=None)
+        where = (c.metric, c.worst, c.drive, c.percent) if c else ("—", "—", "—", None)
+        yield (label, *where, streak if study.adaptive else None, status)
 
 
 def _layers(study, u, heat, compare):
@@ -142,11 +140,14 @@ def tables(study, drive):
     yield "Layers", ("Foil (mW)", *columns, "+ Via (mW)", "Slice (mW)"), _layers(study, u, heat, compare)
     yield "Vias", ("Via", "Port", "mW", "z (mm)", "Re (A)", "Im (A)", "|I| (A)", "Angle (°)"), list(
         _vias(study, u, heat))
+    extra = ("Forms %",) if study.adaptive else ()
     yield "Convergence", ("Mesh", "Cells", "mW", "R %", "L %", "Drive L %", "Foil %", "Via %",
-                          "Lead %", "PCB %", "Total %", "Time (s)", "Change"), mesh_rows(study, u)
+                          "Lead %", "PCB %", "Total %", *extra, "Time (s)", "Change"), mesh_rows(study, u)
+    yield "Refinement", ("Mesh", "Worst change", "Location", "Drive", "Max %", "Streak", "Status"), list(
+        _worst_rows(study, u))
     limits = {**_LIMITS, **_MAP_LIMITS}
-    checks = [(_mesh_name(lv.mesh), key, val, limits[key], "OK" if val <= limits[key] else "Review")
-              for lv in study.levels for key, val in lv.checks.items()]
+    checks = [(_label(study, i), key, val, limits[key], "OK" if val <= limits[key] else "Review")
+              for i, lv in enumerate(study.levels) for key, val in lv.checks.items()]
     yield "Checks", ("Mesh", "Residual", "Maximum", "Limit", "Status"), checks
 
 
@@ -167,11 +168,20 @@ def export(study, drive, delimiter=","):
     row(["Domain max xyz (mm)", *g.xy_mm.max(axis=0), g.z_mm[-1]])
     row(["Comparison", study.comparison_note or ("100 × (Studio − Elmer) / |Elmer|" if study.references
                                                 else "Elmer only")])
-    row(["Mesh threshold (%)", study.tolerance_pct, "Relative to prior mesh, unit drives and selected drive"])
+    row(["Mesh threshold (%)", study.tolerance_pct, "Relative to prior mesh, full basis and selected drive"])
     row(["Mesh", "Through", "Angular", "Via sides", "Radial", "Air"])
-    for lv in study.levels:
+    for i, lv in enumerate(study.levels):
         v = lv.mesh
-        row([_mesh_name(v), v.through, v.angular, v.via_sides, v.radial, v.air])
+        row([_label(study, i), v.through, v.angular, v.via_sides, v.radial, v.air])
+    if study.adaptive:
+        a = study.adaptive
+        row(["Adaptive edge refinement", "Two consecutive changes below target with passing field checks"])
+        row(["Maximum passes", a.max_passes, "Cell limit", a.max_cells, "Growth limit (%)", a.growth_pct])
+        row(["Original target (%)", study.run_target_pct, "Original stop", study.stop_reason])
+        if study.adaptive_drive is not None:
+            row(["As-run drive", "Re (A peak)", "Im (A peak)"])
+            for port, x in zip(m.names, study.adaptive_drive):
+                row([port, x.real, x.imag])
     row(["Port", "Re (A peak)", "Im (A peak)"])
     for name, amp in zip(m.names, u):
         row([name, amp.real, amp.imag])
@@ -182,6 +192,26 @@ def export(study, drive, delimiter=","):
         for values in rows:
             row(values)
     row([])
+    if study.adaptive:
+        row(["Largest changes by metric", "Current target and selected drive"])
+        row(["Mesh", "Metric", "Region or entry", "Drive", "Change (%)"])
+        for label, _, changes, _, _ in _progress(study, u):
+            for change in changes:
+                row([label, change.metric, change.worst, change.drive, change.percent])
+        row([])
+        row(["Refined conductor sides", "Midpoint and normal depth before splitting"])
+        row(["Mesh", "Dominant region", "x (mm)", "y (mm)", "Depth (µm)", "Priority"])
+        for i, marks in enumerate(study.marks):
+            for mark in marks:
+                row([_label(study, i), mark.body, mark.x_mm, mark.y_mm, mark.depth_um, mark.score])
+        row([])
+        row(["Wall impedance by mesh"])
+        row(["Mesh", "Row", "Column", "R (mΩ)", "L (µH)"])
+        for i, level in enumerate(study.levels):
+            for (j, k), z in np.ndenumerate(level.solution.impedance):
+                row([_label(study, i), m.names[j], m.names[k], z.real*1.e3,
+                     z.imag*1.e6/(2*np.pi*m.frequency_hz)])
+        row([])
     row(["Native copper regions", "One count per physical volume"])
     row(["Region", "Winding", "Kind", "Centroid x (mm)", "Centroid y (mm)", "Bottom z (mm)",
          "Top z (mm)", "Area (mm²)", "Loss (mW)"])
@@ -196,7 +226,7 @@ def export(study, drive, delimiter=","):
             row([r.label, m.names[i], m.names[j], x.real, x.imag])
     row([])
     row(["Selected drive by mesh (mW)", "PCB change includes each winding and the board total"])
-    row(["Region", *(_mesh_name(lv.mesh) for lv in study.levels)])
+    row(["Region", *(_label(study, i) for i in range(len(study.levels)))])
     loss = np.stack([lv.solution.heat_mw(u) for lv in study.levels])
     for r, values in zip(g.regions, loss.T):
         row([r.label, *values])

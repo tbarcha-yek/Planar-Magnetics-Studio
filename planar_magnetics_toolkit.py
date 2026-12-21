@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-TOOLKIT VERSION v7.33.0  (__version__ below)
+TOOLKIT VERSION v7.34.0  (__version__ below)
+  v7.34.0 Add adaptive Elmer 3D conductor-edge refinement and convergence checks.
   v7.33.0 Add optional Elmer 3D routed boards with physical barrels and wall terminals.
   v7.32.0 Add optional Elmer 3D ring studies with separate ER return legs.
   v7.31.0 Add optional Elmer harmonic ring studies and independent checks.
@@ -1001,7 +1002,7 @@ Usage:
 ================================================================================
 """
 
-__version__ = "7.33.0"
+__version__ = "7.34.0"
 
 from dataclasses import astuple, dataclass, field
 from functools import lru_cache

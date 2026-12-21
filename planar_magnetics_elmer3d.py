@@ -13,6 +13,7 @@ import time
 
 import numpy as np
 
+from planar_magnetics_elmer_adaptive import Adaptive
 from planar_magnetics_elmer import (
     Level, Solution, Study, _check_stop, _run, _terminals, find_solver,
 )
@@ -25,6 +26,8 @@ class Mesh3D:
     angular: int = 9
     air: int = 1
     far_mm: float = 120.
+    radii_mm: tuple = ()   # adaptive subdivision, including both fixed rims
+    seed_radial: int = 0   # preserve the seed's angular construction
 
 
 PRESETS = {"A": Mesh3D(), "B": Mesh3D(3, 20, 12, 1),
@@ -39,11 +42,16 @@ class Grid3D:
     yoke: np.ndarray  # covered by the plate at the top and bottom
     z_mm: np.ndarray
     ids: np.ndarray  # [slab, patch], bodies 1..N copper, N+1 air, N+2 ferrite
+    copper_bins: tuple = ()  # angular-major cell index for each copper patch
 
 
 @dataclass(frozen=True)
 class Study3D(Study):
     core: object
+    adaptive: Adaptive = None
+    stop_reason: str = ""
+    run_target_pct: float = 0.
+    adaptive_drive: tuple = ()
 
 
 def _drives(n):
@@ -149,23 +157,36 @@ def _check_basis(model, drives, current, voltage, loss, energy, z, mapped_grams,
 
 
 def _mesh_name(mesh):
+    if mesh.radii_mm:
+        return f"R{mesh.radial}"
     return next((key for key, value in PRESETS.items() if value == mesh),
                 f"{mesh.through}×{mesh.radial}×{mesh.angular} / {mesh.air}")
 
 
-def _reduce(folder, model, grid, drives):
+def _reduce(folder, model, grid, drives, *, elemental=False):
     from planar_magnetics_elmer3d_deck import read_results
     from planar_magnetics_elmer3d_fields import read_fields
 
     native = read_results(folder, model, drives)
-    fields = read_fields(folder, model, grid, drives)
+    fields = read_fields(folder, model, grid, drives, elemental=elemental)
     result, checks = _audit(model, drives, *native, fields)
     return result, checks, fields
 
 
+def _with_drive(drives, drive):
+    if drive is None:
+        return drives
+    u = np.asarray(drive, complex)
+    if u.shape != (len(drives),) or not np.isfinite(u).all():
+        raise ValueError("Use one finite complex peak current per port.")
+    return np.column_stack((drives, u))
+
+
 def solve(model, core, meshes=(PRESETS["A"],), *, executable="", output=None,
-          progress=None, cancel=None, timeout=3600., tolerance_pct=1., compare=True):
+          progress=None, cancel=None, timeout=3600., tolerance_pct=1., compare=True,
+          adaptive=None, adaptive_drive=None):
     """Run a fresh serial study. Keep raw decks under output only if requested."""
+    from planar_magnetics_elmer3d_adaptive import grade, refine
     from planar_magnetics_elmer3d_deck import write_deck
     from planar_magnetics_elmer3d_mesh import make_grid, write_mesh
     from planar_magnetics_elmer3d_reference import reference, reference_name
@@ -178,8 +199,19 @@ def solve(model, core, meshes=(PRESETS["A"],), *, executable="", output=None,
     meshes = tuple(meshes)
     if not meshes or len(set(meshes)) != len(meshes):
         raise ValueError("Use at least one mesh and omit duplicate settings.")
-    grids = [make_grid(model, core, mesh) for mesh in meshes]
+    if adaptive is not None:
+        if len(meshes) != 1 or not isinstance(adaptive, Adaptive):
+            raise ValueError("Use one seed mesh with adaptive 3D ring controls.")
+        adaptive.validate()
+    elif adaptive_drive is not None:
+        raise ValueError("An adaptive drive requires adaptive 3D ring controls.")
     drives = _drives(len(model.names))
+    tests = _with_drive(drives, adaptive_drive)
+    pending = [(m, make_grid(model, core, m)) for m in meshes]
+    if adaptive and pending[0][1].ids.size > adaptive.max_cells:
+        raise ValueError("Seed mesh exceeds the adaptive cell limit.")
+    stop_reason = ""
+    passes = adaptive.max_passes if adaptive else len(meshes)
     references = {}
     if compare:
         name = reference_name(model, core)
@@ -191,28 +223,55 @@ def solve(model, core, meshes=(PRESETS["A"],), *, executable="", output=None,
     ctx = (nullcontext(tempfile.mkdtemp(prefix=prefix, dir=Path(output).resolve())) if output
            else tempfile.TemporaryDirectory(prefix=prefix))
     with ctx as root:
-        for k, (mesh, grid) in enumerate(zip(meshes, grids), 1):
+        while pending:
+            k = len(history)+1
+            mesh, grid = pending.pop(0)
             _check_stop(cancel)
             folder = Path(root)/f"grid_{k:02d}"
             start = time.monotonic()
-            label = f"Mesh {_mesh_name(mesh)} ({k}/{len(meshes)})  ·  {grid.ids.size:,} cells"
+            label = f"Mesh {_mesh_name(mesh)} ({k}/{passes})  ·  {grid.ids.size:,} cells"
             report(f"{label}  ·  Writing mesh and circuit")
             write_mesh(folder/"mesh", grid)
-            write_deck(folder, model, drives)
+            write_deck(folder, model, drives, elemental=adaptive is not None)
             report(f"{label}  ·  Solving {drives.shape[1]} harmonic source steps")
             _run(path, folder, cancel, timeout, three_d=True)
             _check_stop(cancel)
             report(f"{label}  ·  Checking ports and integrating fields")
-            result, checks, fields = _reduce(folder, model, grid, drives)
+            result, checks, fields = _reduce(folder, model, grid, drives,
+                                              elemental=adaptive is not None)
             history.append(Level(mesh, grid.ids.size, result, checks, time.monotonic()-start))
+            if adaptive:
+                _check_stop(cancel)
+                _, status = grade(history, tests, tolerance_pct, {**_LIMITS, **_MAP_LIMITS})[-1]
+                if status == "Converged":
+                    stop_reason = "Radial target met on two consecutive changes"
+                elif k >= passes:
+                    stop_reason = "Pass limit reached"
+                else:
+                    report(f"{label}  ·  Locating radial field gradients")
+                    new, refined, stop_reason = refine(model, core, mesh, grid, fields,
+                                                       tests, adaptive)
+                    if new is not None:
+                        pending.append((new, refined))
+                if stop_reason:
+                    report(stop_reason)
         _check_stop(cancel)
-        return Study3D(model, tuple(history), grids[-1], fields, references, path,
-                       str(root) if output else "", tolerance_pct, core)
+        return Study3D(model, tuple(history), grid, fields, references, path,
+                       str(root) if output else "", tolerance_pct, core, adaptive,
+                       stop_reason, tolerance_pct,
+                       tuple(tests[:, -1]) if adaptive_drive is not None else ())
 
 
 def mesh_rows(study, drive):
     from planar_magnetics_elmer_report import mesh_rows as rows
-    return rows(study, drive, label=_mesh_name)
+    if not study.adaptive:
+        return rows(study, drive, label=_mesh_name)
+    from planar_magnetics_elmer3d_adaptive import grade
+    tests = _with_drive(_drives(len(study.model.names)), study.adaptive_drive or None)
+    grades = grade(study.levels, _with_drive(tests, drive), study.tolerance_pct,
+                   {**_LIMITS, **_MAP_LIMITS})
+    return [(_mesh_name(lv.mesh), lv.cells, lv.solution.heat_mw(drive).sum(), *diffs,
+             lv.seconds, status) for lv, (diffs, status) in zip(study.levels, grades)]
 
 
 def tables(study, drive):
@@ -229,7 +288,8 @@ def tables(study, drive):
         total = under+outside
         rows.append((label, under, outside, total, 100*outside/total if total > 0 else None))
     yield "Yoke exposure", ("Foil", "Under (mW)", "Outside (mW)", "Map total (mW)", "Outside %"), rows
-    yield "Convergence", ("Mesh", "Cells", "mW", "R %", "L %", "I %", "Foil %", "Total %",
+    extra = ("Drive L %",) if study.adaptive else ()
+    yield "Convergence", ("Mesh", "Cells", "mW", "R %", "L %", *extra, "I %", "Foil %", "Total %",
                           "Time (s)", "Change"), mesh_rows(study, drive)
     checks = []
     limits = {**_LIMITS, **_MAP_LIMITS}
@@ -252,6 +312,16 @@ def _geometry(study, row):
     for level in study.levels:
         m = level.mesh
         row([_mesh_name(m), m.through, m.radial, m.angular, m.air, m.far_mm])
+    if study.adaptive:
+        from planar_magnetics_elmer3d_mesh import copper_radii
+        a = study.adaptive
+        row(["Adaptive radial refinement", "Two successive changes", "All basis and selected drives"])
+        row(["Max passes", a.max_passes, "Max cells", a.max_cells, "Growth limit (%)", a.growth_pct])
+        row(["Run threshold (%)", study.run_target_pct, "Stop reason", study.stop_reason])
+        for port, amp in zip(study.model.names, study.adaptive_drive):
+            row(["Run drive (peak A)", port, amp.real, amp.imag])
+        for lv in study.levels:
+            row(["Copper radii (mm)", _mesh_name(lv.mesh), *copper_radii(study.model, lv.mesh)])
 
 
 def export(study, drive, delimiter=","):

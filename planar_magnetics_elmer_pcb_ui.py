@@ -18,7 +18,7 @@ class ElmerPCBWindow(Elmer3DWindow):
     heat_caption = "mW incl. leads"
     topic = "elmer_pcb"
     view_class = FieldView
-    tabs = ("Losses", "RAC & L", "Layers", "Vias", "Fields", "Convergence", "Checks")
+    tabs = ("Losses", "RAC & L", "Layers", "Vias", "Fields", "Convergence", "Refinement", "Checks")
     engine = report = pcb
     plans = {
         "A  ·  Coarse check": "A",
@@ -85,7 +85,9 @@ class ElmerPCBWindow(Elmer3DWindow):
         if len(meshes) > 1 and meshes[-1] == meshes[-2]:
             raise ValueError(f"Change at least one custom setting to compare with mesh {steps[0]}.")
         design = pcb.from_design(**self.design, frequency_hz=khz*1000, temperature_c=temperature)
+        adaptive = self._adaptive_settings(meshes)
         return dict(design=design, meshes=meshes, tolerance_pct=self._target(), compare=self.compare.get(),
+                    adaptive=adaptive, adaptive_drive=self._drive() if adaptive else None,
                     executable=self.path.get().strip())
 
     def _hide_preview(self):
@@ -114,6 +116,16 @@ class ElmerPCBWindow(Elmer3DWindow):
             for mesh in meshes:
                 grid = make_grid(design, mesh)
             last = meshes[-1]
+            adaptive = params["adaptive"]
+            plan = self._adaptive_note(adaptive, grid.ids.size)
+            if adaptive:
+                self.banner.configure(text="Review the starting mesh for adaptive refinement")
+                tip = ("Allow at least three passes to confirm convergence." if adaptive.max_passes < 3
+                       else "Check copper thickness resolution separately.")
+            else:
+                plan = (f"{grid.ids.size:,} cells on final mesh   ·   {len(meshes)} mesh"
+                        f"{'es' if len(meshes) > 1 else ''}")
+                tip = "A is a coarse first check."
             values = [f"{label}  ·  {model.names[p]}  ·  T{turn}"
                       for label, p, turn in zip(model.labels, model.ports, model.turns)]
             selected = self.preview_foil.current()
@@ -126,7 +138,7 @@ class ElmerPCBWindow(Elmer3DWindow):
             self.plan_note.configure(text=(
                 f"{last.through} through   ·   {last.radial} radial   ·   {last.angular} per circle\n"
                 f"{last.via_sides} sides per via   ·   surroundings {last.air}\n"
-                "A is a coarse first check. Finer meshes can exceed available RAM. Run one study at a time."
+                f"{tip} Finer meshes can exceed available RAM. Run one study at a time."
             ), fg=TONES["warn"])
             vias = sum(region.kind == "via" for region in grid.regions)
             via_type = "solid vias" if design.d.via_drill_mm is None else "plated barrels"
@@ -134,8 +146,7 @@ class ElmerPCBWindow(Elmer3DWindow):
             self.caption.configure(text=(
                 f"{len(model.labels)} layers with copper   ·   {thickness:g} µm   ·   {vias} {via_type}   ·   "
                 f"{len(model.names)} windings   ·   μr {model.mu_r:g}\n"
-                f"{grid.ids.size:,} cells on final mesh   ·   {len(meshes)} mesh"
-                f"{'es' if len(meshes) > 1 else ''}   ·   Positive current enters IN."
+                f"{plan}   ·   Positive current enters IN."
             ))
             fem.find_solver(params["executable"])
             self._status("Ready   ·   Ctrl+Enter to run")
@@ -149,6 +160,15 @@ class ElmerPCBWindow(Elmer3DWindow):
         title = self.tabs[self.book.index("current")]
         comparison = ("Δ is 100 × (Studio − Elmer) / |Elmer|." if self.result.references
                       else self.result.comparison_note or "Elmer results only.")
+        target = f"Target < {self.result.tolerance_pct:g}% change from the preceding mesh. "
+        if self.result.adaptive:
+            target += ("Two consecutive changes must pass across the basis and selected drive. "
+                       "Forms compares each region’s loss matrix.")
+            refinement = ("Streak counts consecutive passes within target. Inspect the largest change "
+                          "and its location. Changing the drive or target regrades these same meshes.")
+        else:
+            target += "Check matrix entries, drive inductance and loss changes."
+            refinement = "Check which entry, conductor or drive changed most at each mesh transition."
         self.caption.configure(text={
             "Losses": "Terminal loss includes both wall leads. PCB loss includes the vias. " + comparison,
             "RAC & L": "Wall matrices include both leads per winding. Drive L is referred to the "
@@ -159,9 +179,8 @@ class ElmerPCBWindow(Elmer3DWindow):
                     "largest current magnitude. Positive current flows up from the bottom of the PCB.",
             "Fields": "Choose a foil, via or lead and a depth. Select a bar to switch parts. "
                       "Loss is integrated from J. Full depth averages the selected part along z.",
-            "Convergence": f"Target < {self.result.tolerance_pct:g}% change from the preceding mesh. "
-                           "Check R and L entries, L for the selected drive and the largest loss changes "
-                           "across unit drives and the selected drive.",
+            "Convergence": target,
+            "Refinement": refinement,
             "Checks": "Inspect reciprocity, terminal power, energy and field residuals. "
                       "Use multiple meshes to assess sensitivity to refinement.",
         }[title])

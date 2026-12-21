@@ -1,6 +1,6 @@
-# Planar Magnetics Studio 7.33.0
+# Planar Magnetics Studio 7.34.0
 
-Design PCB windings, inspect the stack, calculate losses and export the same geometry to KiCad, DXF, Maxwell and Q3D. The [release audit](AUDIT_7_33.md) describes the checks and known limitations.
+Design PCB windings, inspect the stack, calculate losses and export the same geometry to KiCad, DXF, Maxwell and Q3D. The [release audit](AUDIT_7_34.md) describes the checks and known limitations.
 
 ## Run the app
 
@@ -15,7 +15,17 @@ On Linux or macOS, replace `py` with `python3`. On Linux, install your distribut
 
 Try the [three worked examples](examples/RUN_GUIDE.md). Start with the forward transformer for a balanced drive, the flyback for reset timing or the inductor for gap fringing.
 
-## New in 7.33.0 · Elmer 3D routed PCB
+## New in 7.34.0 · Adaptive Elmer 3D
+
+In **Design review → Analysis**, open either 3D study. Under **Mesh study**, choose a starting mesh, enable **Adaptive edge refinement** and set the change target and resource limits. Studio solves the seed, uses the computed fields to refine the conductor edges and repeats until it reaches the target or a limit. Existing fixed sequences remain available. A working 7.33 installation needs no additional packages.
+
+- [Routed PCB](ELMER_PCB.md#adaptive-edge-refinement) follows current crowding along foil, pad, via and terminal edges. **Refinement** identifies the largest change and its location and drive. Save the CSV for every step, including marked faces and the stop reason.
+- [Core and rings](ELMER_3D.md#adaptive-edge-refinement) refines radial bands across the continuous foils. **Convergence** tracks the resistance and inductance matrices, branch currents and losses.
+- **Converged** requires two consecutive changes below the target with passing field checks. This tests sensitivity to the selected refinement. Use separate studies to check conductor thickness, domain size and other mesh directions.
+
+The [X01 and X02 test results](AUDIT_7_34.md) show why a stable total loss can coexist with a larger change in an individual conductor.
+
+## 7.33.0 · Elmer 3D routed PCB
 
 Open **Design review → Analysis → Elmer 3D · routed PCB** to solve the actual foil outlines, pads, via clusters and terminal paths to the boundary. Inspect where each winding dissipates heat, compare terminal matrices against Studio, and check how a finer mesh changes individual foil and barrel losses. The 2D and 3D ring studies remain available.
 

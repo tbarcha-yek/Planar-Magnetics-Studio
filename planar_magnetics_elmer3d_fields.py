@@ -163,7 +163,7 @@ def _cuts(out, foil, coords, j):
             np.add.at(out[cut], foil[mask], area[:, None] * normal)
 
 
-def read_fields(folder, model, grid, drives):
+def read_fields(folder, model, grid, drives, *, elemental=False):
     """Integrate the unit-drive VTUs, retaining cross terms for arbitrary phase.
 
     Each subsequent pair excitation supplies native losses for comparison by
@@ -178,6 +178,8 @@ def read_fields(folder, model, grid, drives):
     for port in range(p):
         path = Path(folder) / "mesh" / f"fields_t{port+1:04}.vtu"
         xyz, conn, end, w, j, b = _vtu(path, grid)
+        if elemental and (len(xyz) != len(conn) or len(np.unique(conn)) != len(xyz)):
+            raise ValueError("Adaptive 3D ring analysis needs independent field vertices per element.")
         if port == 0:
             points, connectivity, offsets, potential = xyz, conn, end, w
             current = np.empty((len(xyz), p, 3), complex)

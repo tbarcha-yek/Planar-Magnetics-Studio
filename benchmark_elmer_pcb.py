@@ -2,6 +2,7 @@
 
 Example: python benchmark_elmer_pcb.py --case X01 --levels A --output report
 Use --levels A B to compare through-thickness refinement on both boards.
+Adaptive example: --levels D --adaptive --growth-pct 5 --max-passes 3 --max-cells 83000
 """
 import argparse
 from pathlib import Path
@@ -80,7 +81,7 @@ def _summary(case, study):
 
 
 def main():
-    from planar_magnetics_elmer_pcb import PRESETS, export, solve
+    from planar_magnetics_elmer_pcb import Adaptive, PRESETS, export, solve
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--case", choices=("X01", "X02"), help="Default runs both designs")
@@ -90,7 +91,23 @@ def main():
     parser.add_argument("--output", type=Path, help="New directory for CSV tables")
     parser.add_argument("--raw", action="store_true", help="Also retain solver files in --output")
     parser.add_argument("--no-studio", action="store_true", help="Skip Studio winding-field comparison")
+    parser.add_argument("--adaptive", action="store_true", help="Start from one seed, refine conductor sides")
+    parser.add_argument("--max-passes", type=int, default=4, help="Include the initial mesh in this count")
+    parser.add_argument("--max-cells", type=int, default=100000, help="Maximum adaptive prism count")
+    parser.add_argument("--growth-pct", type=float, default=10., help="Cell growth budget for each pass")
+    parser.add_argument("--target-pct", type=float, default=1., help="Successive change threshold in percent")
     args = parser.parse_args()
+    adaptive = None
+    if args.adaptive:
+        if len(args.levels) != 1:
+            parser.error("Adaptive runs start from one --levels value.")
+        adaptive = Adaptive(args.max_passes, args.max_cells, args.growth_pct)
+        try:
+            adaptive.validate()
+        except ValueError as exc:
+            parser.error(str(exc))
+    if not 0 < args.target_pct <= 100:
+        parser.error("Target must be positive and at most 100 percent.")
     if args.levels != sorted(set(args.levels)):
         parser.error("Choose meshes in increasing order, with no repeats.")
     if args.raw and not args.output:
@@ -104,7 +121,8 @@ def main():
             raw.mkdir()
         print(f"{case} ER23 PCB    500 kHz    100 °C    meshes {' '.join(args.levels)}", flush=True)
         study = solve(fixture(case), meshes, executable=args.solver, output=raw,
-                      progress=print, compare=not args.no_studio)
+                      progress=print, compare=not args.no_studio, tolerance_pct=args.target_pct,
+                      adaptive=adaptive, adaptive_drive=DRIVES["OPP"] if adaptive else None)
         verify(case, study)
         if args.output:
             for key, drive in DRIVES.items():
