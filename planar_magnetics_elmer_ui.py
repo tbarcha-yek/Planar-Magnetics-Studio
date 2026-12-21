@@ -11,6 +11,7 @@ from matplotlib.figure import Figure
 
 import planar_magnetics_help as guide
 import planar_magnetics_elmer as fem
+import planar_magnetics_elmer_report as report_2d
 from planar_magnetics_dialogs import (
     ERROR, LINE, MUTED, NAVY, PALE, PAPER, TONES, StudioFigureCanvas, _face, _label, _place,
     _scroll_body, _solve_numeric,
@@ -18,7 +19,6 @@ from planar_magnetics_dialogs import (
 from planar_magnetics_elmer_deck import make_grid
 from planar_magnetics_elmer_design import check_domain, from_design
 from planar_magnetics_elmer_plots import FieldView, mesh_preview
-from planar_magnetics_elmer_report import export, tables, mesh_rows
 
 
 def _note(parent, text="", bg=PAPER):
@@ -42,6 +42,12 @@ def _table(page, tab, header, rows, scale):
         width = 138 if i == 0 else 93
         if tab == "Convergence":
             width = 110 if i == len(header)-1 else (92 if i == 0 else 74)
+        elif text == "Residual":
+            width = 226
+        elif len(text) > 14:
+            width = 145
+        elif tab == "Yoke exposure":
+            width = 116
         tree.heading(i, text=text, anchor="w" if not i else "e")
         tree.column(i, minwidth=int(width*scale), width=int(width*scale),
                     anchor="w" if not i else "e")
@@ -79,9 +85,17 @@ def _phasors(values):
 class ElmerWindow(tk.Toplevel):
     """All Tk access stays on the main thread. Each solve owns its files."""
 
+    heading = "Elmer 2D · Ring analysis"
+    topic = "elmer"
+    view_class = FieldView
+    tabs = ("Losses", "RAC & L", "Foil currents", "Fields", "Convergence", "Checks")
+    engine = fem
+    report = report_2d
+    folder_key = "directory"
+
     def __init__(self, parent, design, context, khz, temp):
         super().__init__(parent, bg=PAPER)
-        self.title("Elmer 2D · ring analysis")
+        self.title(self.heading)
         self.design = design
         self.windings = design["plan"].windings
         self.scale = max(1., self.winfo_fpixels("1i")/96.)
@@ -100,14 +114,15 @@ class ElmerWindow(tk.Toplevel):
         self.bind("<Configure>", self._fit, add="+")
         self.bind("<Destroy>", self._disposed, add="+")
         self.bind("<Control-Return>", lambda _: self.run())
-        guide.bind_help(self, "elmer")
+        guide.bind_help(self, self.topic)
 
     def _layout(self, context):
         head = tk.Frame(self, bg=PAPER, padx=14, pady=8)
         head.pack(fill="x")
-        guide.button(head, "elmer", full=True).pack(side="right")
+        guide.button(head, self.topic, full=True).pack(side="right")
         self.switch = ttk.Button(head, text="Results →", command=self._toggle)
-        _label(head, "Elmer 2D  ·  Ring analysis", 15, NAVY, PAPER, True).pack(anchor="w")
+        self.title_label = _label(head, self.heading, 15, NAVY, PAPER, True)
+        self.title_label.pack(anchor="w")
         self.design_label = context
         self.context = context + "   ·   Linear ferrite and continuous copper rings"
         self.summary = _note(head, self.context)
@@ -140,11 +155,11 @@ class ElmerWindow(tk.Toplevel):
         self.book = ttk.Notebook(self.right)
         self.book.pack(fill="both", expand=True)
         self.pages = {}
-        for title in ("Losses", "RAC & L", "Foil currents", "Fields", "Convergence", "Checks"):
+        for title in self.tabs:
             page = tk.Frame(self.book, bg=PAPER)
             self.pages[title] = page
             self.book.add(page, text=title)
-        self.viewer = FieldView(self.pages["Fields"])
+        self.viewer = self.view_class(self.pages["Fields"])
         self.viewer.pack(fill="both", expand=True)
         self.book.bind("<<NotebookTabChanged>>", self._describe)
         style = ttk.Style(self)
@@ -172,7 +187,7 @@ class ElmerWindow(tk.Toplevel):
         self.main.columnconfigure(1, weight=0 if self._compact else 1)
         if self._compact:
             self.switch.configure(text="Results →" if self._show_form else "← Inputs")
-            self.switch.pack(side="right", padx=3)
+            self.switch.pack(side="right", padx=3, before=self.title_label)
             (self.left if self._show_form else self.right).grid(row=0, column=0, sticky="nsew")
         else:
             self.switch.pack_forget()
@@ -186,8 +201,8 @@ class ElmerWindow(tk.Toplevel):
         def section(text):
             _label(frame, text, 11, NAVY, PAPER, True).pack(fill="x", pady=(9, 3))
 
-        def row(key, label, value):
-            line = tk.Frame(frame, bg=PAPER)
+        def row(key, label, value, parent=frame):
+            line = tk.Frame(parent, bg=PAPER)
             line.pack(fill="x", pady=1)
             var = self.entries[key] = tk.StringVar(self, str(value))
             entry = ttk.Entry(line, width=9, textvariable=var, justify="right")
@@ -226,11 +241,7 @@ class ElmerWindow(tk.Toplevel):
                 v.trace_add("write", self._drive_changed)
         _note(frame, "Current and phase edits reuse the solved fields.").pack(fill="x", pady=3)
         section("Mesh study")
-        row("through", "Cells through copper", 2)
-        row("radial", "Cells across foil", 80)
-        row("grade", "Edge grading (0–0.95)", 0.7)
-        row("far", "Far boundary (mm)", 120)
-        row("levels", "Mesh levels (1–4)", 2)
+        self._mesh_form(frame, row)
         row("target", "Change target (%)", 1)
         self.plan_note = _note(frame)
         self.plan_note.pack(fill="x", pady=(4, 1))
@@ -254,6 +265,13 @@ class ElmerWindow(tk.Toplevel):
         for v in self.entries.values():
             v.trace_add("write", self._edited)
         self.path.trace_add("write", self._edited)
+
+    def _mesh_form(self, frame, row):
+        row("through", "Cells through copper", 2)
+        row("radial", "Cells across foil", 80)
+        row("grade", "Edge grading (0–0.95)", 0.7)
+        row("far", "Far boundary (mm)", 120)
+        row("levels", "Mesh levels (1–4)", 2)
 
     def _apply_preset(self, event=None):
         choice = self.preset.current()
@@ -371,7 +389,7 @@ class ElmerWindow(tk.Toplevel):
                 folder = filedialog.askdirectory(parent=self, title="Parent folder for a new Elmer study")
                 if not folder:
                     return
-                params["directory"] = folder
+                params[self.folder_key] = folder
         except (ValueError, OSError) as exc:
             self._status(str(exc), True)
             return
@@ -388,8 +406,9 @@ class ElmerWindow(tk.Toplevel):
         self.events = SimpleQueue()
         # Capture only ordinary Python data in the worker, never Tk variables.
         notify = self.events.put
+        solve = self.engine.solve
         def compute(cancel):
-            return fem.solve(**params, progress=notify, cancel=cancel)
+            return solve(**params, progress=notify, cancel=cancel)
         Thread(target=_solve_numeric, args=(compute, self.stop_event, self.future),
                name="Elmer ring study", daemon=False).start()
         self._poll_id = self.after(125, self._poll)
@@ -451,7 +470,7 @@ class ElmerWindow(tk.Toplevel):
             return
         self.preview.get_tk_widget().pack_forget()
         self.book.pack(fill="both", expand=True)
-        for tab, header, rows in tables(result, drive):
+        for tab, header, rows in self.report.tables(result, drive):
             page = self.pages[tab]
             for child in page.winfo_children():
                 child.destroy()
@@ -464,7 +483,7 @@ class ElmerWindow(tk.Toplevel):
                                     f"{m.frequency_hz/1000:g} kHz   ·   {m.temperature_c:g} °C   ·   "
                                     f"{amps} A peak")
         total = result.final.heat_mw(drive).sum()
-        change = mesh_rows(result, drive)[-1][-1]
+        change = self.report.mesh_rows(result, drive)[-1][-1]
         verdict = {"Within target": f"Mesh change < {result.tolerance_pct:g}%",
                    "Review": "Review mesh change", "Single mesh": "Single mesh"}[change]
         self.banner.configure(text=f"{total:.6g} mW   ·   {result.levels[-1].cells:,} cells   ·   {verdict}",
@@ -497,7 +516,7 @@ class ElmerWindow(tk.Toplevel):
 
     def _copy(self):
         self.clipboard_clear()
-        self.clipboard_append(export(self.result, self._drive(), "\t"))
+        self.clipboard_append(self.report.export(self.result, self._drive(), "\t"))
         self._status("Copied the study tables and solver checks.")
 
     def _save(self):
@@ -505,7 +524,7 @@ class ElmerWindow(tk.Toplevel):
                                             defaultextension=".csv", filetypes=[("CSV", "*.csv")])
         if path:
             try:
-                Path(path).write_text(export(self.result, self._drive()), encoding="utf-8-sig")
+                Path(path).write_text(self.report.export(self.result, self._drive()), encoding="utf-8-sig")
                 self._status(f"Saved {path}")
             except OSError as exc:
                 self._status(str(exc), True)

@@ -8,7 +8,7 @@ from planar_magnetics_elmer import changes
 from planar_magnetics_toolkit import __version__
 
 
-def mesh_rows(study, drive):
+def mesh_rows(study, drive, *, label=lambda mesh: f"{mesh.through} × {mesh.radial}"):
     rows = []
     last = None
     for level in study.levels:
@@ -16,7 +16,7 @@ def mesh_rows(study, drive):
         diffs = changes(last, s, drive) if last is not None else {}
         status = ("Single mesh" if len(study.levels) == 1 else "Baseline") if not diffs else (
             "Within target" if max(diffs.values()) < study.tolerance_pct else "Review")
-        rows.append((f"{level.mesh.through} × {level.mesh.radial}", level.cells,
+        rows.append((label(level.mesh), level.cells,
                      s.heat_mw(drive).sum(), *[diffs.get(k) for k in ("R", "L", "I", "Foil", "Total")],
                      level.seconds, status))
         last = s
@@ -27,7 +27,7 @@ def _percent(value, ref):
     return 100*(value-ref)/abs(ref) if abs(ref) > 1.e-12 else None
 
 
-def tables(study, drive):
+def comparison_tables(study, drive, *, current_names=("1D", "2D")):
     """Yield plain data. Display rounding never enters either numerical model."""
     m = study.model
     names = m.names
@@ -57,10 +57,13 @@ def tables(study, drive):
 
     shares = np.array([method.currents @ drive for method in methods])
     yield "Foil currents", ("Foil · turn", "Re (A)", "Im (A)", "|I| (A)", "Angle (°)",
-                            "1D |I| (A)", "2D |I| (A)"), [
+                            *(f"{name} |I| (A)" for name in current_names)), [
         (label, x.real, x.imag, abs(x), np.angle(x, deg=True) if abs(x) > 1e-10 else None,
-         abs(y), abs(z)) for label, (x, y, z) in zip(labels, shares.T)]
+         *map(abs, rest)) for label, (x, *rest) in zip(labels, shares.T)]
 
+
+def tables(study, drive):
+    yield from comparison_tables(study, drive)
     yield "Convergence", ("Min. t × r", "Cells", "mW", "R %", "L %", "I %", "Foil %", "Total %",
                           "Time (s)", "Change"), mesh_rows(study, drive)
     yield "Checks", ("Mesh", "Current (A)", "R sym. %", "L sym. %", "Power %", "Energy %"), [
@@ -69,27 +72,35 @@ def tables(study, drive):
 
 def export(study, drive, delimiter=","):
     """CSV sections include setup, drive, every port column and integrated foil loss forms."""
+    return export_report(study, drive, delimiter, tables, "Elmer 2D")
+
+
+def export_report(study, drive, delimiter, table_source, engine, geometry=None):
     drive = np.asarray(drive, complex)
     m = study.model
     out = StringIO()
     row = csv.writer(out, delimiter=delimiter, lineterminator="\n").writerow
-    row(["Planar Magnetics Studio", __version__, "Elmer 2D", "linear continuous annuli"])
+    row(["Planar Magnetics Studio", __version__, engine, "linear continuous annuli"])
     row(["Peak phasors, exp(+jωt)", "Average copper loss", "Ideal links, no vias or leads"])
     row(["Difference (%)", "100 × (Studio − Elmer) / |Elmer|"])
     row(["Frequency (Hz)", m.frequency_hz, "Temperature (°C)", m.temperature_c])
     row(["Conductivity (S/m)", m.sigma, "Relative permeability", m.mu_r])
-    row(["Post, window return and shell radii (mm)", m.pole_mm, m.return_mm, m.shell_mm])
+    if geometry is None:
+        row(["Post, window return and shell radii (mm)", m.pole_mm, m.return_mm, m.shell_mm])
+    else:
+        geometry(study, row)
     row(["Foil radii (mm)", m.inner_mm, m.outer_mm])
     for label, interval in (("Core", m.extent_mm), ("Window", m.window_mm),
                             ("Post gap", m.pole_gap_mm), ("Return gap", m.leg_gap_mm)):
         row([label + " z (mm)", *interval])
-    mesh = study.levels[-1].mesh
-    row(["Edge grading", mesh.grading, "Far radius and half height (mm)", mesh.far_mm])
+    if geometry is None:
+        mesh = study.levels[-1].mesh
+        row(["Edge grading", mesh.grading, "Far radius and half height (mm)", mesh.far_mm])
     row(["Mesh threshold (%)", study.tolerance_pct, "Compared with previous mesh, unit drives and selected drive"])
     row(["Port", "Re (A peak)", "Im (A peak)"])
     for name, amp in zip(m.names, drive):
         row([name, amp.real, amp.imag])
-    for name, header, rows in tables(study, drive):
+    for name, header, rows in table_source(study, drive):
         row([])
         row([name])
         row(header)

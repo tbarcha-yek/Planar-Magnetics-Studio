@@ -135,12 +135,13 @@ def _check_stop(cancel):
         raise Cancelled("Stopped. No partial solution was used.")
 
 
-def _run(executable, folder, cancel, timeout):
+def _run(executable, folder, cancel, timeout, *, three_d=False):
     """Use a local child environment. Reap the solver on cancellation or timeout."""
     _check_stop(cancel)
     log = folder / "solver.log"
-    env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
-               MKL_NUM_THREADS="1", LC_NUMERIC="C", LC_ALL="C")
+    threads = "2" if three_d else "1"
+    env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS=threads,
+               MKL_NUM_THREADS=threads, LC_NUMERIC="C", LC_ALL="C")
     binary = Path(executable).parent
     env["PATH"] = str(binary) + os.pathsep + env.get("PATH", "")
     # An explicit Windows installation may differ from the global one.
@@ -155,7 +156,8 @@ def _run(executable, folder, cancel, timeout):
                 while proc.poll() is None:
                     _check_stop(cancel)
                     if time.monotonic() - start > timeout:
-                        raise TimeoutError(f"Elmer exceeded {timeout:g} seconds per excitation.")
+                        unit = "mesh" if three_d else "excitation"
+                        raise TimeoutError(f"Elmer exceeded {timeout:g} seconds per {unit}.")
                     time.sleep(.12)
             finally:
                 if proc.poll() is None:
@@ -170,8 +172,15 @@ def _run(executable, folder, cancel, timeout):
         stream.seek(max(0, log.stat().st_size - 8192))
         tail = stream.read().decode("utf-8", errors="replace")
     if proc.returncode or "ELMER SOLVER FINISHED" not in tail:
+        if three_d and (proc.returncode in (-9, -1073741801, 3221225495)
+                        or "out of memory" in tail.lower() or "cannot allocate" in tail.lower()):
+            raise RuntimeError(f"Elmer stopped during {folder.name} (exit {proc.returncode}). "
+                               "Check free memory. Try mesh A and run one 3D study at a time.\n"
+                               + tail[-900:])
+        modules = ("WPotentialSolver, 3D MagnetoDynamics, UMFPACK and complex MUMPS"
+                   if three_d else "harmonic modules and UMFPACK")
         raise RuntimeError(f"Elmer did not finish {folder.name} (exit {proc.returncode}). "
-                           "Check the installation, harmonic modules and UMFPACK.\n" + tail[-1300:])
+                           f"Check the installation, {modules}.\n" + tail[-1300:])
 
 
 def _terminals(model, currents, voltages):

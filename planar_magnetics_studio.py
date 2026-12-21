@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.32.0 Add Elmer 3D split-core ring analysis and individual foil maps.
   v7.31.0 Add optional Elmer 2D ring analysis and interactive field maps.
   v7.30.0 Add field-based design checks, waveform-aware losses and model warnings.
   v7.29.0 Refine the magnetic return model and quadrature loss reporting.
@@ -2334,6 +2335,7 @@ class CoilApp(tk.Tk):
                          ("DC resistance", self.show_dcr),
                          ("AC resistance", self.show_acr),
                          ("Elmer 2D · ring analysis", self.show_elmer),
+                         ("Elmer 3D · core & rings", self.show_elmer3d),
                          ("Capacitances", self.show_caps),
                          ("Coupling / inductance matrix", self.show_coupling),
                          ("Operating point", self.show_op),
@@ -2839,14 +2841,21 @@ class CoilApp(tk.Tk):
             views=(("current", "Current density"), ("potential", "Potential")))
 
     def show_elmer(self):
-        from copy import deepcopy
         from planar_magnetics_elmer_ui import ElmerWindow
+        return self._open_elmer(ElmerWindow)
+
+    def show_elmer3d(self):
+        from planar_magnetics_elmer3d_ui import Elmer3DWindow
+        return self._open_elmer(Elmer3DWindow)
+
+    def _open_elmer(self, window):
+        from copy import deepcopy
         core, _, geometry, _ = self.coil_state
         inputs = deepcopy(dict(d=geometry, plan=self.winding_plan, stack=self.stackup,
                                core=core, mat=self._current_mat(), gap_mm=self.gap_mm,
                                t_adh_um=self.t_adh_um, pcb_bottom_clearance_mm=self.pcb_c_bot_mm))
         context = f"{self.core_var.get()}   ·   {self.core_material}   ·   {self.stackup.cu_weight}"
-        return ElmerWindow(self, inputs, context, self.default_f_khz, self.default_temp_C)
+        return window(self, inputs, context, self.default_f_khz, self.default_temp_C)
 
     def show_acr(self):
         from planar_magnetics_fixture import closure_resistances, shorted_copper_comparison
