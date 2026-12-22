@@ -1,5 +1,17 @@
 # Maxwell transformer tests
 
+## ER23 lighter mesh experiments R1 through R3
+
+[Download PM_ER23_Light.zip](er23_light/PM_ER23_Light.zip) and read [the operator guide](er23_light/GUIDE.md). These independent tests use the X01 closed rings with the original eight fixed currents at 500 kHz and 100 °C. Extract the entire folder and start with **PREVIEW_R1.py** in AEDT. The preview generates the mesh without a field solve. Inspect the element count before choosing **RUN_R1.py**. Each run launches a single experiment.
+
+| Test | Maximum foil length | Depth mesh on both broad faces | Compare with |
+| --- | --- | --- | --- |
+| R1 | 0.35 mm | None | Phase 2B base X01_FIX |
+| R2 | 0.50 mm | L04 | Phase 2B base X01_FIX |
+| R3 | 0.50 mm | L03 and L04 | R2 |
+
+The [original Phase 2B kit](er23_phase2b/README.md) remains separate. R1 and R2 change two settings relative to each other. Use the pairings above to isolate each change. The ZIP includes its runtime modules and frozen inputs. Rebuilding it from source uses the neighboring `er23_phase2b` folder.
+
 ## Extreme cases for Studio 7.30.0 preview
 
 [Download the extreme-case kit](extreme/PM_Extreme_Validation_r4.zip) or [update an existing r1–r3 kit](extreme/PM_Extreme_Update_r4.zip). Open **START_HERE.html** after extraction. The [run guide](extreme/README.md) covers the nine initial solves and optional matrix checks in AEDT 2026 R1.4. Use **04_run_overnight.py** for automatic serial builds, solves and reads. For manual operation use **01_build_next.py**, analyze and save **Setup1**, then run **02_read_active.py**. Use **03_build_selected.py** to repeat a specific drive.

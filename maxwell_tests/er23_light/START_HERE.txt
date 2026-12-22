@@ -1,0 +1,51 @@
+ER23 LIGHT    |    MAXWELL 3D AC MAGNETIC    |    X01_FIX ONLY
+500 kHz    100 C    8 closed rings    12 passes per full solve
+
+START WITH PREVIEW_R1.py
+
+1. Use a short writable local folder such as C:\ER\ER23Light. Extract
+   the complete ZIP before running any script. Keep shared beside the
+   launchers. There is no need for Studio, Elmer, PyAEDT, other projects
+   or a separate Python installation.
+
+2. Use a dedicated licensed AEDT 2026 R1.4 session. Finish any previous
+   queue first. Keep the same solver and beta settings as your original
+   X01_FIX run. Save any Fields Calculator work before starting.
+
+3. In Tools > Run Script, select PREVIEW_R1.py. This creates a new project,
+   validates it and requests only the initial mesh. No Analyze call is made.
+   Inspect Mesh Statistics, Mesh Feedback and the profile in AEDT. Check
+   runs\preview\R1\status.csv. The preview project stays open.
+
+4. If the mesh is manageable, close the preview project and select
+   RUN_R1.py. This starts ONE full solve in a fresh project. The preview
+   mesh is not reused. Leave the active design and calculator undisturbed.
+   Watch runs\R1\status.csv and queue.log. Allow space for saved fields.
+   Inspect overview.txt, quality.csv, losses.csv and comparisons.csv.
+
+5. Review R1 before deciding whether to preview and run R2 or R3.
+   Every launcher is independent. No script starts another experiment.
+
+   Preview           Full run       Interior length      Depth targets
+   PREVIEW_R1.py     RUN_R1.py         0.35 mm            none
+   PREVIEW_R2.py     RUN_R2.py         0.50 mm            L04
+   PREVIEW_R3.py     RUN_R3.py         0.50 mm            L03 and L04
+
+Depth targets use both broad faces of each selected foil. Inspect actual
+layer coverage. No runtime, RAM limit or maximum mesh count is guaranteed.
+
+OPTIONAL LOCAL COMPARISON
+
+If available, the original Phase 2B runs\base\reports.zip can stay in
+a neighboring er23_phase2b or PM2B folder. An explicit copy under this
+kit's runs\base\reports.zip takes precedence. No file transfer is needed.
+Run COMPARE.py to refresh saved comparisons without solving. See
+runs\comparison.csv. R2 versus R3 works without a base file.
+
+STOP AND RECOVERY
+
+STOP.txt beside these scripts prevents a new mesh or solve. It cannot
+interrupt a blocking AEDT call. Use AEDT's Stop command for a running job.
+Wait for Maxwell to stop before relaunching. See GUIDE.md for recovery.
+READ_ACTIVE.py retries extraction only for an original saved, completed
+ER23 Light solve. A rerun of the same RUN script reuses a saved result.
