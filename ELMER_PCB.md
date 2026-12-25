@@ -21,6 +21,29 @@ Studio imports Shapely only for PCB geometry and meshing. It needs Shapely 2.1 o
 
 Studio 7.34.1 also handles the [missing body losses reported by some serial Elmer builds](ELMER_3D.md#missing-copper-losses). Launch Studio normally and repeat the solve. Studio checks the elemental Joule heat for every foil with its pads, plated barrel and external lead. **Checks** shows the extra power and final-body residuals when this path is used. The CSV records **Copper heat source** per mesh. All PCB integrals refer to the full board and its wall leads, with no quadrant multiplier.
 
+## Isolate copper thickness
+
+Choose **Depth · 2 → 4**, **4 → 8**, or **2 → 4 → 8** under Mesh study. Set **Layers to refine** to **All** or enter physical labels such as `L02,L03,L04`. Blank layers have no copper. X02 uses L08 through L11 below its blank layers. Set **Cells through copper** to 2 for the other foils when reproducing the selective sweep.
+
+The first grid fixes the planar coordinates and triangle connectivity. Each successive level bisects only the selected foil intervals along z. Every material that crosses one of those planes is subdivided at the same location, including barrel segments. Material interfaces and other foil counts stay fixed. Use a separate run for adaptive edge refinement. A 70 µm foil has 35, 17.5 and 8.75 µm cells at the three levels.
+
+The following command checks both example grids without launching Elmer.
+
+```powershell
+py benchmark_elmer_pcb.py --levels B --depth 2,4,8 --layers L02,L03,L04 --preview
+```
+
+For a serial solve on X01 with the normal routed-board connection model, run
+
+```powershell
+py benchmark_elmer_pcb.py --case X01 --levels B --depth 2,4,8 --layers L02,L03,L04 --output X01_depth --no-studio
+```
+
+With the bundled examples and B seed the selective preview gives 44,892 → 54,180 → 72,756 prisms. This desktop mesh is distinct from the high-resolution research grids. Use **Depth** and the CSV to inspect signed steps in wall R12 and each foil including pads. For two windings the check spans five peak drives P, S, Q, OPP and CM, defined in the [current table](V3Z.md#currents-and-terminal-planes). With eight active foils this yields 41 checks per transition. Studio uses natural current sharing in connected PCB studies. Replaying the E3 branch commands in the comparison window does not change the connected Elmer problem.
+
+Read the field check separately. Studio integrates the full complex matrix of electric loss and magnetic energy from the exported current density and flux density in the swept prisms. It compares that matrix with measured IᴴV. A maximum entry discrepancy of 50 µΩ or more triggers review. The CSV also reports real and reactive relative extrema over complex current combinations when the terminal forms are positive definite. These extrema are diagnostic. Field work consistency, agreement between adjacent meshes and the 5% external accuracy goal measure three different things. The broader **Convergence** view also checks other regions and matrices.
+
+
 ## What the model includes
 
 - Studio's routed arcs, straight runs, fillets, pad copper and through connections follow the selected winding sense, turn order, stack spacing and blank layers. The core uses its nominal profiles, placement, mating gap and adhesive. All coordinates in the report use the board bottom as z = 0.

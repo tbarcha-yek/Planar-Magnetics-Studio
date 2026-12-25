@@ -15,7 +15,7 @@ class Change:
     drive: str
 
 
-def _samples(ports, drive, original=None):
+def _samples(ports, drive, original=None, depth=False):
     """Order must match the unit, quadrature and opposing solves in _drives."""
     n = len(ports)
     u = _drives(n)
@@ -23,6 +23,10 @@ def _samples(ports, drive, original=None):
     for a, b in combinations(ports, 2):
         pair = f" {a}/{b}" if n > 2 else ""
         names.extend(("Q"+pair, "OPP"+pair))
+    if depth and n == 2:
+        # The Hermitian regional forms already determine this drive exactly.
+        names.append("CM")
+        u = np.column_stack((u, (2., 1.)))
     for label, vector in (("As run", original), ("Selected", drive)):
         if vector is None:
             continue
@@ -37,6 +41,23 @@ def _samples(ports, drive, original=None):
             u = np.column_stack((u, x))
             names.append(label)
     return names, u
+
+
+def depth_values(grid, solution):
+    """Connected two-port R12 in mΩ and whole-foil heat in mW for five peak drives."""
+    if solution.impedance.shape != (2, 2):
+        raise ValueError("The five-drive thickness screen requires two wall ports.")
+    names, u = _samples(["P1", "S1"], None, depth=True)
+    heat = 500*np.einsum("is,kij,js->ks", u.conj(), solution.grams, u).real
+    if (len(heat) != len(grid.regions) or not np.isfinite(heat).all()
+            or not np.isfinite(solution.impedance).all()):
+        raise ValueError("Invalid PCB result for the thickness screen.")
+    values = {("R12", "Matrix", "mΩ"): solution.impedance[0, 1].real*1.e3}
+    for region, loss in zip(grid.regions, heat):
+        if region.kind == "foil":
+            for name, power in zip(names, loss):
+                values[region.label, name, "mW"] = power
+    return values
 
 
 def _peak(metric, labels, drives, before, after, *, delta=None, scale=None):
@@ -58,7 +79,7 @@ def _peak(metric, labels, drives, before, after, *, delta=None, scale=None):
     return Change(metric, float(values[i, j]), labels[i], drives[j])
 
 
-def compare(grid, previous, current, drive=None, *, original=None):
+def compare(grid, previous, current, drive=None, *, original=None, depth=False):
     """Compare two solutions on the same physical regions at fixed frequency.
 
     Test every impedance entry, projected inductance and regional heat on
@@ -84,7 +105,7 @@ def compare(grid, previous, current, drive=None, *, original=None):
             raise ValueError("Invalid PCB region owner.")
         if r.kind == "lead_in" and r.label.endswith("_IN"):
             ports[r.port] = r.label[:-3]
-    drives, u = _samples(ports, drive, original)
+    drives, u = _samples(ports, drive, original, depth)
     entries = [f"{a}, {b}" for a in ports for b in ports]
     changes = [_peak(metric, entries, ["Matrix"], a.reshape(-1, 1), b.reshape(-1, 1))
                for metric, a, b in (("R", z.real, w.real), ("L", z.imag, w.imag))]

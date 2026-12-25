@@ -12,6 +12,7 @@ Four-stage wizard for the single-turn-per-layer winding standard.
 
 VERSION HISTORY (GUI side; the engine's history is in the toolkit
 header, which is the authoritative record):
+  v7.35.0 Compare routed ER23 operators and refine selected copper layers.
   v7.34.1 Recover verified per-body losses from serial Elmer 3D field output.
   v7.34.0 Add adaptive Elmer 3D conductor-edge refinement and convergence checks.
   v7.33.0 Add Elmer 3D PCB analysis with physical connections and terminal routing.
@@ -2340,6 +2341,7 @@ class CoilApp(tk.Tk):
                          ("Elmer 2D · ring analysis", self.show_elmer),
                          ("Elmer 3D · core & rings", self.show_elmer3d),
                          ("Elmer 3D · routed PCB", self.show_elmer_pcb),
+                         ("V3z · ER23 comparison", self.show_v3z),
                          ("Capacitances", self.show_caps),
                          ("Coupling / inductance matrix", self.show_coupling),
                          ("Operating point", self.show_op),
@@ -2855,6 +2857,13 @@ class CoilApp(tk.Tk):
     def show_elmer_pcb(self):
         from planar_magnetics_elmer_pcb_ui import ElmerPCBWindow
         return self._open_elmer(ElmerPCBWindow)
+
+    def show_v3z(self):
+        from planar_magnetics_v3z_ui import V3zWindow
+        try:
+            return self._open_elmer(V3zWindow)
+        except (OSError, ValueError, ArithmeticError) as exc:
+            messagebox.showwarning("V3z comparison unavailable", str(exc), parent=self)
 
     def _open_elmer(self, window):
         from copy import deepcopy

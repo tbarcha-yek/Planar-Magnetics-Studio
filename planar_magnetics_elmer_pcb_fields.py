@@ -18,6 +18,7 @@ class PCBFields:
     cell_grams: np.ndarray     # [copper cell, winding, winding] Ω
     j: np.ndarray              # [copper cell, winding, xyz] vector mean A/m²
     b: np.ndarray              # vector mean T
+    magnetic: np.ndarray = None  # full-domain BᴴB/μ integral, H
 
     def average(self, drive):
         """Return density in mW/mm³ and complex vector means on the copper grid."""
@@ -33,6 +34,28 @@ class PCBFields:
             out.reshape(-1, 3)[self.cells] = np.einsum("kij,i->kj", values, u)
             return out
         return density, vector(self.j), vector(self.b)
+
+
+def _magnetic(grid, volume, conn, flux, mu_r):
+    """Integrate the complex flux-density Gram matrix on all affine prisms."""
+    if not np.isfinite(mu_r) or mu_r <= 0:
+        raise ValueError("Core permeability must be finite and positive.")
+    # Tensor product of the line and triangle mass matrices for unit volume.
+    mass = np.kron((np.eye(2)+1)/6., (np.eye(3)+1)/12.)
+    core = grid.ids.ravel() == len(grid.regions)+2
+    scale = volume.ravel()*1.e-9/(4.e-7*np.pi*np.where(core, mu_r, 1.))
+    p = flux.shape[1]
+    total = np.zeros((p, p), complex)
+    block = max(1, 8192//p)
+    for start in range(0, len(conn), block):
+        loc = slice(start, start+block)
+        b = flux[conn[loc]]
+        weighted = (mass @ b.reshape(len(b), 6, -1)).reshape(b.shape)
+        total += np.einsum("xtia,xtja,x->ij", b.conj(), weighted, scale[loc],
+                           optimize=True)
+    if not np.isfinite(total).all():
+        raise ValueError("Non-finite PCB magnetic work integral.")
+    return total
 
 
 def read_fields(folder, design, grid):
@@ -58,11 +81,11 @@ def read_fields(folder, design, grid):
         if len(xyz) != 6*grid.ids.size or len(np.unique(vertex)) != len(xyz):
             raise ValueError("PCB field output requires independent vertices on every prism.")
         if k == 0:
-            points, conn, w = xyz, vertex.reshape(-1, 6)[copper], pot
+            points, conn, w = xyz, vertex.reshape(-1, 6), pot
             js = np.empty((len(xyz), p, 3), complex)
             bs = np.empty_like(js)
         elif (not np.array_equal(points, xyz)
-              or not np.array_equal(conn, vertex.reshape(-1, 6)[copper])
+              or not np.array_equal(conn, vertex.reshape(-1, 6))
               or not np.allclose(w, pot, rtol=1.e-11, atol=1.e-13)):
             raise ValueError("The mesh or W changed between PCB drives.")
         js[:, k], bs[:, k] = current, flux
@@ -70,6 +93,8 @@ def read_fields(folder, design, grid):
     xy = grid.xy_mm[grid.triangles]
     area = .5*np.linalg.det(xy[:, 1:]-xy[:, :1])
     volume = np.diff(grid.z_mm)[:, None]*area
+    magnetic = _magnetic(grid, volume, conn, bs, design.model.mu_r)
+    conn = conn[copper]
     cell_grams = np.zeros((len(copper), p, p), complex)
     mean_j = np.empty((len(copper), p, 3), complex)
     mean_b = np.empty_like(mean_j)
@@ -114,4 +139,5 @@ def read_fields(folder, design, grid):
     np.add.at(grams, bodies, cell_grams)
     if not all(np.isfinite(x).all() for x in (grams, projected, cuts, axial, mean_j, mean_b)):
         raise ValueError("Non-finite PCB field integral.")
-    return PCBFields(grams, projected, cuts, axial, volume, copper, cell_grams, mean_j, mean_b)
+    return PCBFields(grams, projected, cuts, axial, volume, copper, cell_grams,
+                     mean_j, mean_b, magnetic)

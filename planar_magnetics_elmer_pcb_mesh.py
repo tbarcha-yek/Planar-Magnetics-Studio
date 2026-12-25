@@ -12,6 +12,7 @@ of plated vias (`via_sides`) and cosine-spaced winding bands (`radial`).
 subdivisions in each non-foil z interval. Terminal pins get `air` bands
 in the first skin depth, one fewer when `via_sides` is below eight.
 """
+from dataclasses import replace
 import numpy as np
 
 
@@ -25,6 +26,14 @@ def _check_mesh(mesh):
         count = getattr(mesh, name)
         if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or not low <= count <= high:
             raise ValueError(f"Use {low}–{high} divisions for {name}.")
+    labels, count = mesh.depth_labels, mesh.depth_count
+    if (not isinstance(labels, tuple)
+            or not all(isinstance(s, str) and s.strip() for s in labels)
+            or len(set(labels)) != len(labels)):
+        raise ValueError("Provide distinct, nonempty physical copper layer labels.")
+    if (isinstance(count, bool) or not isinstance(count, (int, np.integer))
+            or count not in ((2, 4, 8) if labels else (0,))):
+        raise ValueError("Use 2, 4 or 8 thickness cells on selected copper layers.")
 
 
 def _planes(layout, mesh):
@@ -32,13 +41,17 @@ def _planes(layout, mesh):
     z0, z1 = layout.bounds[2], layout.bounds[5]
     levels = [z0, z1]
     copper = []
+    missing = set(mesh.depth_labels) - {s.label for s in layout.solids if s.kind == "foil"}
+    if missing:
+        raise ValueError("Unknown copper layer(s) in depth study: " + ", ".join(sorted(missing)))
     for solid in layout.solids:
         low, high = solid.low, solid.high
         if not z0 <= low < high <= z1:
             raise ValueError(f"{solid.label} has invalid z dimensions for the Elmer box.")
         levels.extend((low, high))
         if solid.kind == "foil":
-            levels.extend(np.linspace(low, high, mesh.through+1)[1:-1])
+            count = mesh.depth_count if solid.label in mesh.depth_labels else mesh.through
+            levels.extend(np.linspace(low, high, count+1)[1:-1])
             copper.append((low, high))
     z = np.unique(np.round(levels, 10))
     if mesh.air > 1:
@@ -164,3 +177,37 @@ def make_grid(design, mesh):
     except geo.errors.GEOSException as exc:
         raise ValueError("Unable to triangulate the PCB. Check geometry and angular spacing.") from exc
     return PCBGrid(xy, tri, z, ids, copper)
+
+
+def depth_grids(design, meshes):
+    """Bisect selected copper slabs, keeping all material interfaces and XY nodes."""
+    from planar_magnetics_elmer_pcb import _depth_plan
+
+    meshes = tuple(meshes)
+    if not _depth_plan(meshes):
+        raise ValueError("Select copper layers for a thickness study.")
+    first = meshes[0]
+    grid = make_grid(design, first)
+    grids = [grid]
+    selected = np.zeros(len(grid.ids), bool)
+    for i, region in enumerate(grid.regions, 1):
+        if region.kind == "foil" and region.label in first.depth_labels:
+            rows = (grid.ids == i).any(axis=1)
+            heights = np.diff(grid.z_mm)[rows]
+            if len(heights) != first.depth_count or np.ptp(heights) > 2.e-10:
+                raise ValueError(f"An extra interface cuts {region.label}. "
+                                 "Cannot isolate the requested thickness refinement.")
+            selected |= rows
+    for mesh in meshes[1:]:
+        if (len(grid.ids)+int(selected.sum()))*len(grid.triangles) > 1_000_000:
+            raise ValueError(f"T{mesh.depth_count} exceeds 1,000,000 prisms. "
+                             "Reduce mesh density or choose fewer layers.")
+        mids = (grid.z_mm[1:]+grid.z_mm[:-1])*.5
+        z = np.sort(np.r_[grid.z_mm, mids[selected]])
+        if np.diff(z).min() < 1.e-8:
+            raise ValueError("Thickness subdivision creates nearly coincident planes.")
+        repeats = 1 + selected
+        grid = replace(grid, z_mm=z, ids=np.repeat(grid.ids, repeats, axis=0))
+        selected = np.repeat(selected, repeats)
+        grids.append(grid)
+    return tuple(grids)

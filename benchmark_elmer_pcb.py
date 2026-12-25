@@ -2,6 +2,7 @@
 
 Example: python benchmark_elmer_pcb.py --case X01 --levels A --output report
 Use --levels A B to compare through-thickness refinement on both boards.
+Depth example: --levels B --depth 2,4,8 --layers L02,L03,L04 --preview
 Adaptive example: --levels D --adaptive --growth-pct 5 --max-passes 3 --max-cells 83000
 """
 import argparse
@@ -92,11 +93,21 @@ def main():
     parser.add_argument("--raw", action="store_true", help="Also retain solver files in --output")
     parser.add_argument("--no-studio", action="store_true", help="Skip Studio winding-field comparison")
     parser.add_argument("--adaptive", action="store_true", help="Start from one seed, refine conductor sides")
+    parser.add_argument("--depth", choices=("2,4", "4,8", "2,4,8"),
+                        help="Double the through-copper count at fixed planar mesh")
+    parser.add_argument("--layers", help="Depth series physical layer names, e.g. L02,L03,L04. Default All")
+    parser.add_argument("--preview", action="store_true", help="Build depth grids and count cells without solving")
     parser.add_argument("--max-passes", type=int, default=4, help="Include the initial mesh in this count")
     parser.add_argument("--max-cells", type=int, default=100000, help="Maximum adaptive prism count")
     parser.add_argument("--growth-pct", type=float, default=10., help="Cell growth budget for each pass")
     parser.add_argument("--target-pct", type=float, default=1., help="Successive change threshold in percent")
     args = parser.parse_args()
+    if args.depth and (args.adaptive or len(args.levels) != 1):
+        parser.error("Depth studies need one mesh seed and fixed planar geometry.")
+    if not args.depth and (args.layers is not None or args.preview):
+        parser.error("Use --depth to select --layers or --preview.")
+    if args.preview and (args.output or args.raw):
+        parser.error("Preview prints grid sizes only. Omit --output and --raw.")
     adaptive = None
     if args.adaptive:
         if len(args.levels) != 1:
@@ -112,15 +123,36 @@ def main():
         parser.error("Choose meshes in increasing order, with no repeats.")
     if args.raw and not args.output:
         parser.error("Choose an --output directory with --raw.")
+    jobs = []
+    for case in [args.case] if args.case else ["X01", "X02"]:
+        board = fixture(case)
+        meshes = tuple(PRESETS[k] for k in args.levels)
+        if args.depth:
+            from planar_magnetics_elmer_pcb import depth_series
+            spec = args.layers.strip().upper() if args.layers is not None else "ALL"
+            labels = board.model.labels if spec == "ALL" else spec
+            try:
+                meshes = depth_series(meshes[0], labels, map(int, args.depth.split(",")))
+            except ValueError as exc:
+                parser.error(str(exc))
+            if set(meshes[0].depth_labels) - set(board.model.labels):
+                parser.error(f"Use physical copper layers on {case} from {', '.join(board.model.labels)}.")
+        jobs.append((case, board, meshes))
     if args.output:
         args.output.mkdir(parents=True, exist_ok=False)
-    meshes = tuple(PRESETS[k] for k in args.levels)
-    for case in [args.case] if args.case else ["X01", "X02"]:
+    for case, board, meshes in jobs:
+        if args.depth:
+            print(case, "seed", args.levels[0], "cells", args.depth, "on", ", ".join(meshes[0].depth_labels))
+        if args.preview:
+            from planar_magnetics_elmer_pcb_mesh import depth_grids
+            for mesh, grid in zip(meshes, depth_grids(board, meshes)):
+                print(f"{case} T{mesh.depth_count}    {len(grid.triangles):,} triangles    {grid.ids.size:,} prisms")
+            continue
         raw = args.output / case if args.raw else None
         if raw:
             raw.mkdir()
         print(f"{case} ER23 PCB    500 kHz    100 °C    meshes {' '.join(args.levels)}", flush=True)
-        study = solve(fixture(case), meshes, executable=args.solver, output=raw,
+        study = solve(board, meshes, executable=args.solver, output=raw,
                       progress=print, compare=not args.no_studio, tolerance_pct=args.target_pct,
                       adaptive=adaptive, adaptive_drive=DRIVES["OPP"] if adaptive else None)
         verify(case, study)

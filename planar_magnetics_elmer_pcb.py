@@ -4,7 +4,7 @@ PCB z = 0 is the bottom surface. Dimensions in mm unless noted. Positive
 peak phasors enter IN at the wall. Circuit matrices include both leads.
 """
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import tempfile
 import time
@@ -25,6 +25,38 @@ class PCBMesh:
     via_sides: int = 6
     radial: int = 2
     air: int = 1
+    # Optional physical foil labels. The remaining copper uses 'through'.
+    depth_labels: tuple = ()
+    depth_count: int = 0
+
+
+def depth_series(seed, labels, counts=(2, 4, 8)):
+    """Hold the planar seed and other foil depths fixed across a nested sweep."""
+    if not isinstance(seed, PCBMesh) or seed.depth_count or seed.depth_labels:
+        raise ValueError("Start the depth series with an untargeted PCB mesh.")
+    if isinstance(labels, str):
+        labels = tuple(x.strip().upper() for x in labels.split(","))
+    else:
+        labels = tuple(labels)
+    meshes = tuple(replace(seed, depth_labels=labels, depth_count=n) for n in counts)
+    if not labels or len(meshes) < 2:
+        raise ValueError("Choose at least one copper layer and two thickness resolutions.")
+    _depth_plan(meshes)
+    return meshes
+
+
+def _depth_plan(meshes):
+    from planar_magnetics_elmer_pcb_mesh import _check_mesh
+
+    for mesh in meshes:
+        _check_mesh(mesh)
+    if not any(m.depth_count for m in meshes):
+        return False
+    for a, b in zip(meshes, meshes[1:]):
+        if not a.depth_count or b != replace(a, depth_count=2*a.depth_count):
+            raise ValueError("Each depth step must double the count on the same layers "
+                             "and keep the remaining mesh settings fixed.")
+    return True
 
 
 PRESETS = {"A": PCBMesh(), "B": PCBMesh(2, 24, 6, 2, 1),
@@ -91,15 +123,41 @@ class PCBStudy(Study):
     run_target_pct: float = None
     stop_reason: str = ""
     marks: tuple = ()  # accepted conductor-side marks leading to each mesh
-
+    work_bounds: tuple = ()  # signed real/reactive power discrepancy ranges by mesh
 
 
 _MAP_HEAT = "Map vs region heat (%)"
 _MAP_LIMITS = {"Projected current (A)": .01, "Current at cuts (A)": .01, _MAP_HEAT: 1.}
+_WORK = "Complex work (µΩ)"
+_WORK_LIMIT = 50.
 
 
 def _mesh_name(mesh):
+    if mesh.depth_count:
+        return f"T{mesh.depth_count}"
     return next((key for key, value in PRESETS.items() if value == mesh), "Custom")
+
+
+def _work_bounds(model, solution, fields):
+    """All-drive relative power extrema. Singular reference forms have no grade."""
+    if getattr(fields, "magnetic", None) is None:
+        return ()
+    t = solution.currents.conj().T @ solution.impedance
+    g = fields.grams.sum(axis=0)
+    x = (2*np.pi*model.frequency_hz)*fields.magnetic
+    bounds = []
+    for volume, ref in ((g, (t+t.conj().T)/2), (x, (t-t.conj().T)/(2j))):
+        try:
+            with np.errstate(over="raise", invalid="raise", divide="raise"):
+                w = np.linalg.solve(np.linalg.cholesky(ref), np.eye(len(t)))
+                a = w @ (volume-ref) @ w.conj().T
+                values = 100*np.linalg.eigvalsh((a+a.conj().T)/2)
+                if not np.isfinite(values).all():
+                    raise FloatingPointError
+            bounds.append((float(values[0]), float(values[-1])))
+        except (np.linalg.LinAlgError, FloatingPointError):
+            bounds.append((None, None))
+    return tuple(bounds)
 
 
 def _reduce(folder, design, grid, drives):
@@ -115,6 +173,13 @@ def _reduce(folder, design, grid, drives):
     result, checks = _check_basis(design.model, drives, current, voltage, loss, energy,
                                   z, fields.grams, fields.projected, fields.cuts, _MAP_HEAT)
     verify_distribution(checks, diagnostics, _MAP_HEAT, _MAP_LIMITS[_MAP_HEAT])
+    # Validate cross terms as well as self terms using the full B and J
+    # fields. Circuit currents are measured, not assumed to be exactly 1 A.
+    work = fields.grams.sum(axis=0) + 2j*np.pi*design.model.frequency_hz*fields.magnetic
+    delta = float(np.max(abs(work - result.currents.conj().T @ z)) * 1.e6)
+    if not np.isfinite(delta):
+        raise ValueError("Non-finite PCB complex work discrepancy.")
+    checks[_WORK] = delta
     return result, checks, fields
 
 
@@ -124,13 +189,16 @@ def _label(study, index):
 
 
 def _fields_ok(level):
-    return all(0 <= level.checks.get(key, np.inf) <= limit
-               for key, limit in _MAP_LIMITS.items())
+    default = np.inf if level.mesh.depth_count else 0.
+    return (0 <= level.checks.get(_WORK, default) < _WORK_LIMIT
+            and all(0 <= level.checks.get(key, np.inf) <= limit
+                    for key, limit in _MAP_LIMITS.items()))
 
 
 def _grade(grid, before, after, drive, target, streak, original=None):
     """A mesh change is meaningful only when both field audits passed."""
-    changes = compare_levels(grid, before.solution, after.solution, drive, original=original)
+    changes = compare_levels(grid, before.solution, after.solution, drive, original=original,
+                             depth=bool(after.mesh.depth_count))
     clean = _fields_ok(before) and _fields_ok(after)
     stable = clean and after.cells > before.cells and max(c.percent for c in changes) < target
     return changes, streak+1 if stable else 0
@@ -152,11 +220,14 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
 
     _check_stop(cancel)
     meshes = tuple(meshes)
+    depth = _depth_plan(meshes)
     if not meshes or len(set(meshes)) != len(meshes):
         raise ValueError("Provide at least one mesh and omit duplicate settings.")
     if not (0 < tolerance_pct <= 100 and np.isfinite(timeout) and timeout > 0):
         raise ValueError("Use a positive timeout and a mesh tolerance between 0 and 100%.")
     if adaptive is not None:
+        if depth:
+            raise ValueError("Study through-thickness and adaptive edge refinement separately.")
         if not isinstance(adaptive, Adaptive) or len(meshes) != 1:
             raise ValueError("Adaptive PCB refinement requires one starting mesh and Adaptive limits.")
         adaptive.validate()
@@ -169,8 +240,14 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
         raise ValueError("An adaptive drive requires adaptive refinement.")
     path = find_solver(executable)
     report = progress or (lambda message: None)
+    if depth:
+        # Check every requested subdivision before paying for the first
+        # solve. Each transition reuses one triangulation and material map.
+        from planar_magnetics_elmer_pcb_mesh import depth_grids
+        _check_stop(cancel)
+        fixed_grids = depth_grids(design, meshes)
     drives = _drives(len(design.model.names))
-    refs, note, history = {}, "", []
+    refs, note, history, bounds = {}, "", [], []
     prefix = "studio-elmer-pcb-"
     ctx = (nullcontext(tempfile.mkdtemp(prefix=prefix, dir=Path(output).resolve())) if output
            else tempfile.TemporaryDirectory(prefix=prefix))
@@ -185,7 +262,7 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
             label = f"Mesh {_mesh_name(mesh)} ({k}/{total})"
             report(f"{label}  ·  Meshing routed conductors and checking connectivity")
             if not adaptive or k == 1:
-                grid = make_grid(design, mesh)
+                grid = fixed_grids[k-1] if depth else make_grid(design, mesh)
                 if adaptive and grid.ids.size > adaptive.max_cells:
                     raise ValueError(f"Starting mesh has {grid.ids.size:,} cells, above the "
                                      f"{adaptive.max_cells:,} cell limit. Choose a smaller seed.")
@@ -215,6 +292,10 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
             _check_stop(cancel)
             report(f"{label}  ·  Checking power and integrating fields")
             result, checks, fields = _reduce(folder, design, grid, drives)
+            bounds.append(_work_bounds(design.model, result, fields))
+            if checks.get(_WORK, 0.) >= _WORK_LIMIT:
+                report(f"{label}  ·  Review complex work discrepancy "
+                       f"({checks[_WORK]:.5g} µΩ, target < {_WORK_LIMIT:g} µΩ)")
             if elemental_heat(checks):
                 report(f"{label}  ·  Verified elemental heat against eddy power and loss.dat")
             history.append(Level(mesh, grid.ids.size, result, checks, time.monotonic()-start))
@@ -246,7 +327,7 @@ def solve(design, meshes=(PRESETS["A"],), *, executable="", output=None,
         _check_stop(cancel)
         return PCBStudy(design.model, tuple(history), grid, fields, refs, path,
                         str(root) if output else "", tolerance_pct, design, note,
-                        adaptive, adaptive_drive, tolerance_pct, reason, tuple(marks))
+                        adaptive, adaptive_drive, tolerance_pct, reason, tuple(marks), tuple(bounds))
 
 
 def mesh_rows(study, drive):

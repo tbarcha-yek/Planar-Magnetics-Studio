@@ -1,10 +1,10 @@
-# Planar Magnetics Studio 7.34.1
+# Planar Magnetics Studio 7.35.0
 
-Design PCB windings, inspect the stack, calculate losses and export the same geometry to KiCad, DXF, Maxwell and Q3D. The [release audit](AUDIT_7_34_1.md) describes the checks and known limitations.
+Design PCB windings, inspect the stack, calculate losses and export the same geometry to KiCad, DXF, Maxwell and Q3D. The [release audit](AUDIT_7_35.md) describes the checks and known limitations.
 
 ## Run the app
 
-Extract the full release folder. Keep all planar_magnetics Python modules and both JSON catalogs together. On Windows, open a terminal in the extracted folder and run
+Extract the full release folder. Keep all planar_magnetics Python modules and both JSON catalogs together with the v3z_models directory. On Windows, open a terminal in the extracted folder and run
 
 ```powershell
 py -m pip install numpy matplotlib scipy threadpoolctl pillow
@@ -15,7 +15,13 @@ On Linux or macOS, replace `py` with `python3`. On Linux, install your distribut
 
 Try the [three worked examples](examples/RUN_GUIDE.md). Start with the forward transformer for a balanced drive, the flyback for reset timing or the inductor for gap fringing.
 
-## New in 7.34.1 · Serial Elmer 3D on Windows
+## New in 7.35.0 · ER23 comparison and copper thickness
+
+- Open [X01](examples/elmer/X01.json) or [X02](examples/elmer/X02.json) at 500 kHz and 100 °C. Under **Design review → Analysis**, choose **V3z · ER23 comparison**. Inspect branch currents, passive RAC and L, foil heating, via and lead losses with [two current conventions](V3Z.md). This experimental comparison runs without an Elmer installation. Existing design and export calculations retain their prior defaults.
+- In **Elmer 3D · routed PCB**, use [Depth](ELMER_PCB.md#isolate-copper-thickness) for two, four and eight cells through selected foils. The new report separates changes with depth from a field-to-terminal work check. The comparison window and the connected Elmer study use different drive constraints when E3 is selected.
+- See the [validation results and limits](AUDIT_7_35.md) before interpreting a change between models as an accuracy improvement.
+
+## 7.34.1 · Serial Elmer 3D on Windows
 
 If a completed solve previously showed **Missing or duplicate copper body losses at Elmer step 1**, update the full Studio folder and run the study again with your existing serial Elmer executable. Launch Studio normally. Both 3D studies now recognize a [specific reporting issue](ELMER_3D.md#missing-copper-losses) and can verify the heat in each conductor from the elemental output. No compatibility launcher or extra package is needed.
 

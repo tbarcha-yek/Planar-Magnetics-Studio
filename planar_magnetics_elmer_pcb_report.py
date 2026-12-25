@@ -4,7 +4,9 @@ from io import StringIO
 
 import numpy as np
 
-from planar_magnetics_elmer_pcb import _LIMITS, _MAP_LIMITS, _label, _grade
+from planar_magnetics_elmer_pcb import (_LIMITS, _MAP_LIMITS, _WORK, _WORK_LIMIT,
+                                        _label, _grade, _fields_ok)
+from planar_magnetics_elmer_pcb_convergence import depth_values
 from planar_magnetics_elmer_report import _percent
 from planar_magnetics_elmer3d_heat import HEAT_LIMITS, heat_source, elemental_heat
 from planar_magnetics_toolkit import __version__
@@ -21,9 +23,44 @@ def _heat(grams, u):
     return 500*np.einsum('i,kij,j->k', u.conj(), grams, u).real
 
 
+def _depth_rows(study):
+    """Use the previous value as the reference. A new nonzero needs review."""
+    if len(study.model.names) != 2:
+        yield ("Two ports required", "—", "—", "—", None, None, "—", None, "Unavailable")
+        return
+    previous = {}
+    for i, level in enumerate(study.levels):
+        label = _label(study, i)
+        row = depth_values(study.grid, level.solution)
+        clean = _fields_ok(level) and (i == 0 or _fields_ok(study.levels[i-1]))
+        for key, value in row.items():
+            old = previous.get(key)
+            if old is None:
+                change, status = None, "Baseline"
+            else:
+                change = 100.*(value/old-1.) if old else (0. if value == 0 else None)
+                passed = change is not None and abs(change) < study.tolerance_pct
+                status = "OK" if passed else "Review"
+            yield (label, *key, old, value, "OK" if clean else "Review", change, status)
+        previous = row
+
+
+def depth_summary(study):
+    """Count per-step passes. Never hide an undefined change behind a zero floor."""
+    if len(study.model.names) != 2:
+        return {}
+    counts = {}
+    for row in _depth_rows(study):
+        if row[4] is not None:
+            ok, total = counts.get(row[0], (0, 0))
+            counts[row[0]] = (ok + int(row[-1] == "OK"), total+1)
+    return counts
+
+
 def _progress(study, drive):
     """Regrade the solved sequence without modifying the as-run stopping record."""
     streak = 0
+    screened = depth_summary(study) if study.levels[0].mesh.depth_count else {}
     for i, level in enumerate(study.levels):
         label = _label(study, i)
         if i == 0:
@@ -39,8 +76,14 @@ def _progress(study, drive):
                 # geometry and cannot establish adaptive convergence.
                 changes = changes[:-1]
                 streak = 0
-                status = ("Within target" if max(x.percent for x in changes) < study.tolerance_pct
-                          else "Review")
+                passed = max(x.percent for x in changes) < study.tolerance_pct
+                if level.mesh.depth_count:
+                    ok, total = screened.get(label, (0, 0))
+                    passed &= ok == total and _fields_ok(study.levels[i-1]) and _fields_ok(level)
+                else:
+                    passed &= all(lv.checks.get(_WORK, 0.) < _WORK_LIMIT
+                                  for lv in study.levels[i-1:i+1])
+                status = "Within target" if passed else "Review"
         yield label, level, changes, streak, status
 
 
@@ -146,8 +189,11 @@ def tables(study, drive):
                           "Lead %", "PCB %", "Total %", *extra, "Time (s)", "Change"), mesh_rows(study, u)
     yield "Refinement", ("Mesh", "Worst change", "Location", "Drive", "Max %", "Streak", "Status"), list(
         _worst_rows(study, u))
-    limits = {**_LIMITS, **_MAP_LIMITS, **HEAT_LIMITS}
-    checks = [(_label(study, i), key, val, limits[key], "OK" if val <= limits[key] else "Review")
+    yield "Depth", ("Mesh", "Item", "Drive", "Unit", "Previous", "Value", "Fields", "Step %", "Step"), list(
+        _depth_rows(study))
+    limits = {**_LIMITS, **_MAP_LIMITS, **HEAT_LIMITS, _WORK: _WORK_LIMIT}
+    checks = [(_label(study, i), key, val, limits[key],
+               "OK" if (val < limits[key] if key == _WORK else val <= limits[key]) else "Review")
               for i, lv in enumerate(study.levels) for key, val in lv.checks.items()]
     yield "Checks", ("Mesh", "Residual", "Maximum", "Limit", "Status"), checks
 
@@ -170,12 +216,33 @@ def export(study, drive, delimiter=","):
     row(["Comparison", study.comparison_note or ("100 × (Studio − Elmer) / |Elmer|" if study.references
                                                 else "Elmer only")])
     row(["Mesh threshold (%)", study.tolerance_pct, "Relative to prior mesh, full basis and selected drive"])
+    depth = study.levels[0].mesh.depth_count != 0
+    if depth:
+        row(["Copper depth", "Fixed planar mesh. Slabs split across the domain including vias and air.",
+             "Through applies to unselected layers.", "Depth counts grade mesh changes independently of field checks."])
+        for label, (ok, total) in depth_summary(study).items():
+            row(["Depth checks passed", label, ok, "of", total])
+    if len(m.names) == 2:
+        row(["Depth screen", "Passive wall R12 and foil + pads, natural current sharing",
+             "P=(1,0) S=(0,1) Q=(1,2j) OPP=(1,-2) CM=(2,1) peak A",
+             "Step % = 100 × (value / previous − 1). Both zero gives zero."])
+    row(["Complex work", "Maximum entry of integrated J and B work minus measured IᴴV",
+         f"Review at or above {_WORK_LIMIT:g} µΩ"])
+    if any(study.work_bounds):
+        row(["Relative work bounds", "Diagnostics over all complex drives",
+             "100 × (volume / terminal − 1). Requires a positive definite terminal form."])
+        row(["Mesh", "Power", "Min (%)", "Max (%)", "Availability"])
+        for i, bounds in enumerate(study.work_bounds):
+            for name, (low, high) in zip(("Real", "Reactive"), bounds):
+                row([_label(study, i), name, low, high, "Available" if low is not None else "Unavailable"])
     for i, level in enumerate(study.levels):
         row(["Copper heat source", _label(study, i), heat_source(level.checks)])
-    row(["Mesh", "Through", "Angular", "Via sides", "Radial", "Air"])
+    extra = ["Selected layers", "Selected through"] if depth else []
+    row(["Mesh", "Through", "Angular", "Via sides", "Radial", "Air", *extra])
     for i, lv in enumerate(study.levels):
         v = lv.mesh
-        row([_label(study, i), v.through, v.angular, v.via_sides, v.radial, v.air])
+        values = [" ".join(v.depth_labels), v.depth_count] if depth else []
+        row([_label(study, i), v.through, v.angular, v.via_sides, v.radial, v.air, *values])
     if study.adaptive:
         a = study.adaptive
         row(["Adaptive edge refinement", "Two consecutive changes below target with passing field checks"])
@@ -208,6 +275,7 @@ def export(study, drive, delimiter=","):
             for mark in marks:
                 row([_label(study, i), mark.body, mark.x_mm, mark.y_mm, mark.depth_um, mark.score])
         row([])
+    if study.adaptive or depth:
         row(["Wall impedance by mesh"])
         row(["Mesh", "Row", "Column", "R (mΩ)", "L (µH)"])
         for i, level in enumerate(study.levels):

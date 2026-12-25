@@ -6,6 +6,7 @@ import planar_magnetics_elmer as fem
 import planar_magnetics_elmer_pcb as pcb
 from planar_magnetics_dialogs import NAVY, PAPER, TONES, _label
 from planar_magnetics_elmer3d_ui import Elmer3DWindow
+from planar_magnetics_elmer_ui import _note
 from planar_magnetics_elmer_pcb_plots import PREVIEW_COLORS, FieldView, mesh_preview
 
 
@@ -18,7 +19,7 @@ class ElmerPCBWindow(Elmer3DWindow):
     heat_caption = "mW incl. leads"
     topic = "elmer_pcb"
     view_class = FieldView
-    tabs = ("Losses", "RAC & L", "Layers", "Vias", "Fields", "Convergence", "Refinement", "Checks")
+    tabs = ("Losses", "RAC & L", "Layers", "Vias", "Fields", "Convergence", "Refinement", "Depth", "Checks")
     engine = report = pcb
     plans = {
         "A  ·  Coarse check": "A",
@@ -34,6 +35,9 @@ class ElmerPCBWindow(Elmer3DWindow):
         "B → Custom": "B*",
         "C → Custom": "C*",
         "Custom": "*",
+        "Depth  ·  2 → 4": "T24*",
+        "Depth  ·  4 → 8": "T48*",
+        "Depth  ·  2 → 4 → 8": "T248*",
     }
     custom_default = "B"
     mesh_fields = (("through", "Cells through copper"), ("angular", "Divisions per circle"),
@@ -64,17 +68,33 @@ class ElmerPCBWindow(Elmer3DWindow):
 
     def _mesh_form(self, frame, row):
         super()._mesh_form(frame, row)
+        self.depth_form = tk.Frame(self.custom, bg=PAPER)
+        _label(self.depth_form, "Layers to refine", 9, NAVY).pack(anchor="w", pady=(4, 1))
+        var = self.entries["depth_labels"] = tk.StringVar(self, "All")
+        entry = ttk.Entry(self.depth_form, textvariable=var)
+        entry.pack(fill="x")
+        self.inputs.append(entry)
+        _note(self.depth_form, "Enter All or layer names such as L02,L03,L04. "
+              "Cells through copper applies to other layers.").pack(fill="x")
         self.compare = tk.BooleanVar(self, True)
         comparison = ttk.Checkbutton(frame, text="Compare with Studio on next run", variable=self.compare)
         comparison.pack(anchor="w", pady=(4, 2))
         self.inputs.append(comparison)
+
+    def _plan_changed(self, *_):
+        super()._plan_changed()
+        if self.plans[self.mesh_plan.get()].startswith("T"):
+            self.depth_form.pack(fill="x")
+        else:
+            self.depth_form.pack_forget()
 
     def _settings(self):
         try:
             khz = float(self.entries["khz"].get())
             temperature = float(self.entries["temp"].get())
             steps = self.plans[self.mesh_plan.get()]
-            meshes = tuple(pcb.PRESETS[k] for k in steps if k != "*")
+            depth = steps.startswith("T")
+            meshes = () if depth else tuple(pcb.PRESETS[k] for k in steps if k != "*")
             if "*" in steps:
                 values = {key: int(self.entries[key].get()) for key, _ in self.mesh_fields}
                 meshes += (pcb.PCBMesh(**values),)
@@ -85,6 +105,11 @@ class ElmerPCBWindow(Elmer3DWindow):
         if len(meshes) > 1 and meshes[-1] == meshes[-2]:
             raise ValueError(f"Change at least one custom setting to compare with mesh {steps[0]}.")
         design = pcb.from_design(**self.design, frequency_hz=khz*1000, temperature_c=temperature)
+        if depth:
+            labels = self.entries["depth_labels"].get().strip()
+            if labels.lower() == "all":
+                labels = design.model.labels
+            meshes = pcb.depth_series(meshes[0], labels, tuple(map(int, steps[1:-1])))
         adaptive = self._adaptive_settings(meshes)
         return dict(design=design, meshes=meshes, tolerance_pct=self._target(), compare=self.compare.get(),
                     adaptive=adaptive, adaptive_drive=self._drive() if adaptive else None,
@@ -109,13 +134,16 @@ class ElmerPCBWindow(Elmer3DWindow):
         self.banner.configure(text="Review the routed PCB mesh", fg=NAVY)
         self.plan_note.configure(text="")
         try:
-            from planar_magnetics_elmer_pcb_mesh import make_grid
+            from planar_magnetics_elmer_pcb_mesh import make_grid, depth_grids
             params = self._settings()
             design, meshes = params["design"], params["meshes"]
             model = design.model
-            for mesh in meshes:
-                grid = make_grid(design, mesh)
             last = meshes[-1]
+            if last.depth_count:
+                grid = depth_grids(design, meshes)[-1]
+            else:
+                for mesh in meshes:
+                    grid = make_grid(design, mesh)
             adaptive = params["adaptive"]
             plan = self._adaptive_note(adaptive, grid.ids.size)
             if adaptive:
@@ -135,8 +163,12 @@ class ElmerPCBWindow(Elmer3DWindow):
             self._display_mesh = model, grid
             self._view_layer()
             self.preview.get_tk_widget().pack(fill="both", expand=True)
+            through = f"{last.through} through"
+            if last.depth_count:
+                through = f"{last.depth_count} through on {len(last.depth_labels)} selected"
+                tip = "Fixed XY. Added planes also split vias and air."
             self.plan_note.configure(text=(
-                f"{last.through} through   ·   {last.radial} radial   ·   {last.angular} per circle\n"
+                f"{through}   ·   {last.radial} radial   ·   {last.angular} per circle\n"
                 f"{last.via_sides} sides per via   ·   surroundings {last.air}\n"
                 f"{tip} Finer meshes can exceed available RAM. Run one study at a time."
             ), fg=TONES["warn"])
@@ -154,6 +186,13 @@ class ElmerPCBWindow(Elmer3DWindow):
         except (ValueError, OSError, ImportError) as exc:
             self._status(str(exc), True)
 
+    def _draw(self):
+        super()._draw()
+        if (self.result and self.book.winfo_manager() and any(
+                lv.checks.get(pcb._WORK, 0.) >= pcb._WORK_LIMIT for lv in self.result.levels)):
+            self.banner.configure(text=self.banner.cget("text") + "   ·   Review complex work",
+                                  fg=TONES["warn"])
+
     def _describe(self, event=None):
         if not self.result or not self.book.winfo_manager():
             return
@@ -169,6 +208,22 @@ class ElmerPCBWindow(Elmer3DWindow):
         else:
             target += "Check matrix entries, drive inductance and loss changes."
             refinement = "Check which entry, conductor or drive changed most at each mesh transition."
+            if self.result.levels[0].mesh.depth_count:
+                target += " Depth steps only. Check planar refinement separately. See Depth and Checks for field warnings."
+        if len(self.result.model.names) == 2:
+            depth = ("Wall R12 and foil heat including pads, with natural current sharing. "
+                     "P (1,0), S (0,1), Q (1,2j), OPP (1,−2), CM (2,1) A peak. "
+                     f"Absolute step < {self.result.tolerance_pct:g}%. Fields checks both meshes.")
+            if not self.result.levels[0].mesh.depth_count:
+                depth += " Select a Depth plan to isolate thickness."
+            elif title == "Depth":
+                from planar_magnetics_elmer_pcb_report import depth_summary
+                counts = depth_summary(self.result)
+                if counts:
+                    summary = ", ".join(f"{label} {a}/{b}" for label, (a, b) in counts.items())
+                    depth += f" Steps passed by mesh — {summary}. Check planar refinement separately."
+        else:
+            depth = "The five-drive screen requires two windings. See Convergence for this port count."
         self.caption.configure(text={
             "Losses": "Terminal loss includes both wall leads. PCB loss includes the vias. "
                       + comparison + self._heat_note(),
@@ -182,6 +237,7 @@ class ElmerPCBWindow(Elmer3DWindow):
                       "Loss is integrated from J. Full depth averages the selected part along z.",
             "Convergence": target,
             "Refinement": refinement,
+            "Depth": depth,
             "Checks": "Inspect reciprocity, terminal power, energy and field residuals. "
-                      "Use multiple meshes to assess sensitivity to refinement.",
+                      f"Complex work compares integrated J and B against IᴴV. Target < {pcb._WORK_LIMIT:g} µΩ.",
         }[title])
